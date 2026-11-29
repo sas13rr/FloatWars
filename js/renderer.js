@@ -10,7 +10,13 @@ import {
   drawPort25D,
 } from './buildingsRenderer.js';
 import { TERRAIN } from './mapsConfig.js';
-import { BUILDING_MIN_SPACING, PLAYER_ID, formatTroops } from './simulation.js';
+import {
+  BUILDING_MIN_SPACING,
+  FORT_MIN_SPACING_FORT,
+  FORT_MIN_SPACING_OTHER,
+  PLAYER_ID,
+  formatTroops,
+} from './simulation.js';
 import { PORT_COAST_RADIUS, isCoastalLandCell } from './naval.js';
 
 /**
@@ -46,6 +52,13 @@ export class MapRenderer {
     this.railWidth = 0;
     this.railHeight = 0;
     this.cachedRailVersion = -1;
+
+    // Lekki bufor minimapy (odświeżany co ~300ms)
+    this.minimapBuffer = null;
+    this.minimapBufferCtx = null;
+    this.minimapImageData = null;
+    this.minimapLastRefreshMs = -1000;
+    this.minimapLastMapId = '';
   }
 
   resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
@@ -896,28 +909,39 @@ export class MapRenderer {
         const owner = simulation.factions.get(tr.ownerId);
         const ownerColor = owner ? owner.colorHex : tr.colorHex || '#38bdf8';
 
-        // Dyskretna przerywana linia kursu od statku do celu lądowania
+        // Dyskretna przerywana linia kursu od statku do celu lądowania (lub powrotu na brzeg startowy)
         if (tr.points && tr.points.length >= 2) {
           ctx.save();
           ctx.beginPath();
           const curPos = camera.worldToScreen(tr.x, tr.y);
           ctx.moveTo(curPos.x, curPos.y);
-          for (let j = 1; j < tr.points.length; j += 1) {
-            if (tr.cumLens && tr.cumLens[j] <= tr.distance) continue;
-            const pt = camera.worldToScreen(tr.points[j].x, tr.points[j].y);
-            ctx.lineTo(pt.x, pt.y);
+          if (tr.returning) {
+            for (let j = tr.points.length - 1; j >= 0; j -= 1) {
+              if (tr.cumLens && tr.cumLens[j] >= tr.distance) continue;
+              const pt = camera.worldToScreen(tr.points[j].x, tr.points[j].y);
+              ctx.lineTo(pt.x, pt.y);
+            }
+            const homePt = camera.worldToScreen(tr.points[0].x, tr.points[0].y);
+            ctx.lineTo(homePt.x, homePt.y);
+          } else {
+            for (let j = 1; j < tr.points.length; j += 1) {
+              if (tr.cumLens && tr.cumLens[j] <= tr.distance) continue;
+              const pt = camera.worldToScreen(tr.points[j].x, tr.points[j].y);
+              ctx.lineTo(pt.x, pt.y);
+            }
+            const landPt = camera.worldToScreen(tr.targetLandX, tr.targetLandY);
+            ctx.lineTo(landPt.x, landPt.y);
           }
-          const landPt = camera.worldToScreen(tr.targetLandX, tr.targetLandY);
-          ctx.lineTo(landPt.x, landPt.y);
 
-          ctx.strokeStyle = ownerColor;
+          ctx.strokeStyle = tr.returning ? '#fbbf24' : ownerColor;
           ctx.globalAlpha = isPlayer ? 0.68 : 0.42;
           ctx.lineWidth = isPlayer ? 1.8 : 1.25;
           ctx.setLineDash([5, 4]);
           ctx.stroke();
 
-          // Mały pierścień celu na wybrzeżu (tylko dla gracza)
-          if (isPlayer && inView(tr.targetLandX, tr.targetLandY)) {
+          // Mały pierścień celu na wybrzeżu (tylko dla aktywnego desantu gracza)
+          if (isPlayer && !tr.returning && inView(tr.targetLandX, tr.targetLandY)) {
+            const landPt = camera.worldToScreen(tr.targetLandX, tr.targetLandY);
             ctx.setLineDash([]);
             ctx.beginPath();
             ctx.arc(landPt.x, landPt.y, 4.5 + wakePulse * 1.5, 0, Math.PI * 2);
@@ -978,8 +1002,10 @@ export class MapRenderer {
 
         ctx.restore();
 
-        // Etykieta liczby wojsk "⚓ 2.4K" nad statkiem
-        const badgeLabel = `⚓ ${formatTroops(tr.troops)}`;
+        // Etykieta liczby wojsk "⚓ 2.4K" (lub "↩ ⚓ 2.4K" przy odwrocie) nad statkiem
+        const badgeLabel = tr.returning
+          ? `↩ ⚓ ${formatTroops(tr.troops)}`
+          : `⚓ ${formatTroops(tr.troops)}`;
         ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
         const tw = Math.ceil(ctx.measureText(badgeLabel).width);
         const bw = tw + 10;
@@ -987,13 +1013,17 @@ export class MapRenderer {
         const bx = Math.round(pos.x - bw * 0.5);
         const by = Math.round(pos.y - Math.max(18, 12 * s) - bh * 0.5);
 
-        ctx.fillStyle = isPlayer ? 'rgba(11, 27, 44, 0.94)' : 'rgba(18, 25, 36, 0.9)';
+        ctx.fillStyle = tr.returning
+          ? 'rgba(42, 31, 10, 0.94)'
+          : isPlayer
+            ? 'rgba(11, 27, 44, 0.94)'
+            : 'rgba(18, 25, 36, 0.9)';
         ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = isPlayer ? '#38bdf8' : ownerColor;
+        ctx.strokeStyle = tr.returning ? '#fbbf24' : isPlayer ? '#38bdf8' : ownerColor;
         ctx.lineWidth = 1.3;
         ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
-        ctx.fillStyle = isPlayer ? '#e0f2fe' : '#f1f5f9';
+        ctx.fillStyle = tr.returning ? '#fde68a' : isPlayer ? '#e0f2fe' : '#f1f5f9';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(badgeLabel, Math.round(pos.x), Math.round(by + bh * 0.5) + 0.5);
@@ -1234,7 +1264,7 @@ export class MapRenderer {
     const inBounds = gx >= 0 && gx < w && gy >= 0 && gy < h;
     const onOwnLand = Boolean(inBounds && simulation.ownerGrid && simulation.ownerGrid[gy * w + gx] === PLAYER_ID);
     const spacingCheck =
-      player && onOwnLand ? simulation.isSpotClearOfFactionBuildings(player, gx, gy) : { ok: false };
+      player && onOwnLand ? simulation.isSpotClearOfFactionBuildings(player, gx, gy, mode) : { ok: false };
 
     if (mode === 'fort' && simulation && camera) {
       const fortR = simulation.getFortRadiusForFaction(player) * camera.zoom;
@@ -1381,15 +1411,33 @@ export class MapRenderer {
       statusTone = isValidCoast ? 'ok' : 'error';
     }
 
-    // 4. Stawianie [2] Fortu: kontrola odstępu (czerwony środek przy kolizji)
+    // 4. Stawianie [2] Fortu: kontrola mniejszego odstępu (7 px od Miast/Fabryk/Portów, 12 px od Fortów)
     if (mode === 'fort' && simulation && camera) {
+      const isValid = onOwnLand && spacingCheck.ok;
+      const innerSpacingPx =
+        spacingCheck.requiredDist === FORT_MIN_SPACING_FORT
+          ? FORT_MIN_SPACING_FORT
+          : FORT_MIN_SPACING_OTHER;
+      const innerR = Math.max(8, innerSpacingPx * camera.zoom);
+      ctx.beginPath();
+      ctx.arc(screenX, screenY, innerR, 0, Math.PI * 2);
+      ctx.fillStyle = isValid ? 'rgba(74, 222, 128, 0.12)' : 'rgba(239, 68, 68, 0.22)';
+      ctx.strokeStyle = isValid ? '#4ade80' : '#ef4444';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.fill();
+      ctx.stroke();
+
       if (!onOwnLand) {
         color = '#ef4444';
         statusMsg = 'Wymaga własnego terenu';
         statusTone = 'error';
       } else if (!spacingCheck.ok) {
         color = '#ef4444';
-        statusMsg = 'Za blisko innego budynku';
+        statusMsg =
+          spacingCheck.requiredDist === FORT_MIN_SPACING_FORT
+            ? `Za blisko innego Fortu (min. ${FORT_MIN_SPACING_FORT} px)`
+            : `Za blisko innego budynku (min. ${FORT_MIN_SPACING_OTHER} px)`;
         statusTone = 'error';
       }
     }
@@ -1611,7 +1659,8 @@ export class MapRenderer {
       const isLeader = faction.id === leaderId;
       const isAllied =
         isNation && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
-      const nameText = faction.name;
+      const isTraitor = simulation.diplomacy.isTraitor(faction.id, simulation.elapsedSeconds);
+      const nameText = isTraitor ? `☠ ${faction.name}` : faction.name;
       const troopText = formatTroops(faction.soldiers);
 
       // Lekkie, dynamiczne skalowanie czcionki z wielkością terytorium i przybliżeniem (bez ciężkich ramek)
@@ -1662,22 +1711,32 @@ export class MapRenderer {
       }
 
       ctx.lineWidth = isBot ? 2.2 : 2.9;
-      ctx.strokeStyle = 'rgba(8, 15, 24, 0.9)';
+      ctx.strokeStyle = isTraitor ? 'rgba(90, 12, 16, 0.96)' : 'rgba(8, 15, 24, 0.9)';
       ctx.lineJoin = 'round';
       ctx.strokeText(nameText, textCenterX, sy - lineGap);
-      ctx.fillStyle = isPlayer
-        ? '#ffffff'
-        : isAllied
-          ? '#86efac'
-          : isNation
-            ? '#f3f7fb'
-            : '#d2dae2';
+      ctx.fillStyle = isTraitor
+        ? '#fca5a5'
+        : isPlayer
+          ? '#ffffff'
+          : isAllied
+            ? '#86efac'
+            : isNation
+              ? '#f3f7fb'
+              : '#d2dae2';
       ctx.fillText(nameText, textCenterX, sy - lineGap);
 
       ctx.font = `700 ${troopSize.toFixed(1)}px "JetBrains Mono", ui-monospace, monospace`;
       ctx.lineWidth = isBot ? 2.1 : 2.6;
       ctx.strokeText(troopText, sx, sy + lineGap);
-      ctx.fillStyle = isPlayer ? '#ffe28a' : isAllied ? '#bbf7d0' : isNation ? '#d8e6f4' : '#b7c3cf';
+      ctx.fillStyle = isTraitor
+        ? '#fecaca'
+        : isPlayer
+          ? '#ffe28a'
+          : isAllied
+            ? '#bbf7d0'
+            : isNation
+              ? '#d8e6f4'
+              : '#b7c3cf';
       ctx.fillText(troopText, sx, sy + lineGap);
 
       ctx.restore();
@@ -2094,5 +2153,125 @@ export class MapRenderer {
     ctx.fillText(subtitle, x + padX, y + padY + 17);
 
     return { x, y, w, h };
+  }
+
+  /**
+   * Renderuje lekką, klikalną Minimape (teren + kolory frakcji odświeżane co ~300 ms + biała ramka kamery).
+   */
+  renderMinimap(minimapCanvas, mapData, simulation, camera, nowMs = performance.now(), force = false) {
+    if (!minimapCanvas || !mapData || !camera) return;
+    const mctx = minimapCanvas.getContext('2d');
+    if (!mctx) return;
+
+    const mw = minimapCanvas.width;
+    const mh = minimapCanvas.height;
+    if (mw <= 0 || mh <= 0) return;
+
+    if (
+      !this.minimapBuffer ||
+      this.minimapBuffer.width !== mw ||
+      this.minimapBuffer.height !== mh
+    ) {
+      const buf = document.createElement('canvas');
+      buf.width = mw;
+      buf.height = mh;
+      this.minimapBuffer = buf;
+      this.minimapBufferCtx = buf.getContext('2d');
+      this.minimapImageData = this.minimapBufferCtx
+        ? this.minimapBufferCtx.createImageData(mw, mh)
+        : null;
+      this.minimapLastRefreshMs = -1000;
+    }
+
+    const mapId = mapData.config?.id || `${mapData.width}x${mapData.height}`;
+    const shouldRefreshBuffer =
+      force || mapId !== this.minimapLastMapId || nowMs - this.minimapLastRefreshMs >= 300;
+
+    if (shouldRefreshBuffer && this.minimapImageData && this.minimapBufferCtx) {
+      this.minimapLastMapId = mapId;
+      this.minimapLastRefreshMs = nowMs;
+
+      const data = this.minimapImageData.data;
+      const grid = mapData.grid;
+      const srcW = mapData.width;
+      const srcH = mapData.height;
+      const ownerGrid = simulation && simulation.active ? simulation.ownerGrid : null;
+      const factions = simulation && simulation.active ? simulation.factions : null;
+
+      // Szybka tablica kolorów RGB po ownerId (unikamy lookupu Map w gorącej pętli)
+      const rgbLookup = new Map();
+      if (factions) {
+        for (const fac of factions.values()) {
+          if (fac.tileCount > 0 && fac.rgb) {
+            rgbLookup.set(fac.id, fac.rgb);
+          }
+        }
+      }
+
+      for (let py = 0; py < mh; py += 1) {
+        const sy = Math.min(srcH - 1, Math.floor(((py + 0.5) * srcH) / mh));
+        const rowOffset = sy * srcW;
+        for (let px = 0; px < mw; px += 1) {
+          const sx = Math.min(srcW - 1, Math.floor(((px + 0.5) * srcW) / mw));
+          const idx = rowOffset + sx;
+          const off = (py * mw + px) * 4;
+          const terrain = grid[idx];
+
+          if (terrain === TERRAIN.WATER) {
+            data[off] = 16;
+            data[off + 1] = 36;
+            data[off + 2] = 56;
+            data[off + 3] = 255;
+            continue;
+          }
+
+          const ownerId = ownerGrid ? ownerGrid[idx] : 0;
+          const rgb = ownerId > 0 ? rgbLookup.get(ownerId) : null;
+          if (rgb) {
+            data[off] = rgb[0];
+            data[off + 1] = rgb[1];
+            data[off + 2] = rgb[2];
+            data[off + 3] = 255;
+          } else if (terrain === TERRAIN.HIGHLAND) {
+            data[off] = 88;
+            data[off + 1] = 98;
+            data[off + 2] = 90;
+            data[off + 3] = 255;
+          } else {
+            data[off] = 66;
+            data[off + 1] = 84;
+            data[off + 2] = 74;
+            data[off + 3] = 255;
+          }
+        }
+      }
+
+      this.minimapBufferCtx.putImageData(this.minimapImageData, 0, 0);
+    }
+
+    // Skopiuj zbuforowaną mapę na canvas minimapy
+    mctx.imageSmoothingEnabled = false;
+    mctx.clearRect(0, 0, mw, mh);
+    if (this.minimapBuffer) {
+      mctx.drawImage(this.minimapBuffer, 0, 0);
+    }
+
+    // Narysuj aktualną białą ramkę widoku kamery (viewport rect)
+    const topLeft = camera.screenToWorld(0, 0);
+    const botRight = camera.screenToWorld(camera.viewWidth, camera.viewHeight);
+    const scaleX = mw / Math.max(1, mapData.width);
+    const scaleY = mh / Math.max(1, mapData.height);
+
+    const rx = Math.max(0.5, Math.min(mw - 4, topLeft.x * scaleX));
+    const ry = Math.max(0.5, Math.min(mh - 4, topLeft.y * scaleY));
+    const rw = Math.max(5, Math.min(mw - rx - 0.5, (botRight.x - topLeft.x) * scaleX));
+    const rh = Math.max(4, Math.min(mh - ry - 0.5, (botRight.y - topLeft.y) * scaleY));
+
+    mctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+    mctx.lineWidth = 2.6;
+    mctx.strokeRect(rx, ry, rw, rh);
+    mctx.strokeStyle = '#ffffff';
+    mctx.lineWidth = 1.3;
+    mctx.strokeRect(rx, ry, rw, rh);
   }
 }

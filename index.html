@@ -306,24 +306,30 @@
                 <div class="setting-row">
                   <div class="setting-label-row">
                     <label for="nation-count-slider" class="field-label">Nacje (AI)</label>
-                    <span id="nation-count-value" class="setting-mono-value">16</span>
+                    <div class="setting-label-actions">
+                      <label class="inline-toggle-label" for="disable-nations-toggle">
+                        <input id="disable-nations-toggle" type="checkbox" class="inline-toggle-checkbox" />
+                        <span>Wyłącz Nacje</span>
+                      </label>
+                      <span id="nation-count-value" class="setting-mono-value">16</span>
+                    </div>
                   </div>
                   <input
                     id="nation-count-slider"
                     type="range"
                     class="range-slider"
                     min="0"
-                    max="80"
+                    max="75"
                     step="1"
                     value="16"
                   />
                   <div class="slider-ticks" aria-hidden="true">
                     <span>0</span>
-                    <span id="nation-tick-mid">40</span>
-                    <span id="nation-tick-max">80</span>
+                    <span id="nation-tick-mid">38</span>
+                    <span id="nation-tick-max">75</span>
                   </div>
                   <p class="setting-hint">
-                    Równy start na wolnym lądzie jak Gracz. Liczba i położenie Garnizonów Miast są losowane dynamicznie co mecz.
+                    Prawdziwe państwa dopasowane do mapy i slotów graczy (można wyłączyć). Liczba Garnizonów losowana dynamicznie.
                   </p>
                 </div>
 
@@ -593,6 +599,29 @@
           </div>
         </div>
 
+        <!-- Top-Center Slim Placement Mode Pill (non-blocking) -->
+        <div
+          id="hud-placement-banner"
+          class="hud-cluster placement-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+        >
+          <span id="hud-placement-text" class="placement-text">Budowa: kliknij swój teren</span>
+          <button id="hud-placement-cancel" type="button" class="placement-cancel-btn">
+            Anuluj
+          </button>
+        </div>
+
+        <!-- Top-Center Incoming Enemy Naval Landing Alerts (clickable to focus camera) -->
+        <div
+          id="hud-naval-alerts"
+          class="hud-cluster hud-naval-alerts"
+          role="region"
+          aria-label="Alerty wrogich desantów morskich"
+          hidden
+        ></div>
+
         <!-- Top-Center Multiplayer Save Vote Bar -->
         <div
           id="save-vote-bar"
@@ -767,17 +796,7 @@
           <!-- Incoming AI Alliance Offers -->
           <div id="hud-alliance-offers" class="hud-alliance-offers" hidden></div>
 
-          <!-- Placement Mode Banner -->
-          <div id="hud-placement-banner" class="placement-banner" hidden>
-            <span id="hud-placement-text" class="placement-text">
-              Tryb budowy: kliknij własne terytorium na mapie
-            </span>
-            <button id="hud-placement-cancel" type="button" class="placement-cancel-btn">
-              Anuluj (ESC)
-            </button>
-          </div>
-
-          <!-- Event Log -->
+          <!-- Event Log (max 2 on desktop, max 1 on mobile, auto-expires ~3.5s) -->
           <div id="hud-event-log" class="hud-event-log" aria-live="polite" hidden></div>
 
           <!-- Active Player Attacks (with immediate [x] cancel & troop refund) -->
@@ -785,7 +804,7 @@
 
           <!-- Main Warfront / FrontWars Command Dock -->
           <div class="fw-dock">
-            <!-- Row 1: Gold + 5 Building Tiles [1-5] + Tech Tree [T] -->
+            <!-- Row 1: Gold + Mobile Build Drawer Toggle + 5 Building Tiles [1-5] + Tech Tree [T] -->
             <div class="fw-dock-top">
               <div class="fw-gold-box" title="Złoto i przychód pasywny/s (Pracownicy + Fabryki + pociągi + handel morski)">
                 <span class="fw-gold-icon" aria-hidden="true">◈</span>
@@ -796,74 +815,89 @@
               </div>
 
               <button
-                id="hud-build-city-btn"
+                id="hud-mobile-build-toggle"
                 type="button"
-                class="fw-tile-btn"
-                disabled
-                title="Zbuduj Miasto [1] (+2.4K maxPop, stacja kolejowa; kliknij własne Miasto, aby ulepszyć do Dużego Miasta)"
+                class="fw-tile-btn fw-mobile-build-btn"
+                aria-expanded="false"
+                aria-controls="hud-build-drawer"
               >
                 <span class="fw-tile-head">
-                  <kbd class="fw-kbd">1</kbd>
-                  <span class="hud-action-title">Miasto</span>
+                  <span class="hud-action-title">🏗 Buduj</span>
                 </span>
-                <span id="hud-build-city-meta" class="hud-action-meta">2.4K zł · 0/1</span>
+                <span id="hud-mobile-build-meta" class="hud-action-meta">Budynki 1–5</span>
               </button>
 
-              <button
-                id="hud-build-fort-btn"
-                type="button"
-                class="fw-tile-btn"
-                disabled
-                title="Zbuduj Fort [2] (ostrzał obronny: 2.3× straty i −50% tempa wroga w zasięgu)"
-              >
-                <span class="fw-tile-head">
-                  <kbd class="fw-kbd">2</kbd>
-                  <span class="hud-action-title">Fort</span>
-                </span>
-                <span id="hud-build-fort-meta" class="hud-action-meta">1.85K zł · 0/1</span>
-              </button>
+              <div id="hud-build-drawer" class="fw-build-drawer">
+                <button
+                  id="hud-build-city-btn"
+                  type="button"
+                  class="fw-tile-btn"
+                  disabled
+                  title="Zbuduj Miasto [1] (+2.4K maxPop, stacja kolejowa; kliknij własne Miasto, aby ulepszyć do Dużego Miasta)"
+                >
+                  <span class="fw-tile-head">
+                    <kbd class="fw-kbd">1</kbd>
+                    <span class="hud-action-title">Miasto</span>
+                  </span>
+                  <span id="hud-build-city-meta" class="hud-action-meta">2.4K zł · 0/1</span>
+                </button>
 
-              <button
-                id="hud-build-factory-btn"
-                type="button"
-                class="fw-tile-btn"
-                disabled
-                title="Zbuduj Fabrykę [3] (lokalna kolej do maks. 3 pobliskich stacji, wyższy dochód z Dużych Miast)"
-              >
-                <span class="fw-tile-head">
-                  <kbd class="fw-kbd">3</kbd>
-                  <span class="hud-action-title">Fabryka</span>
-                </span>
-                <span id="hud-build-factory-meta" class="hud-action-meta">2.2K zł · 0/1</span>
-              </button>
+                <button
+                  id="hud-build-fort-btn"
+                  type="button"
+                  class="fw-tile-btn"
+                  disabled
+                  title="Zbuduj Fort [2] (ostrzał obronny: 2.3× straty i −50% tempa wroga; odstęp min. 7 px od innych budynków)"
+                >
+                  <span class="fw-tile-head">
+                    <kbd class="fw-kbd">2</kbd>
+                    <span class="hud-action-title">Fort</span>
+                  </span>
+                  <span id="hud-build-fort-meta" class="hud-action-meta">1.85K zł · 0/1</span>
+                </button>
 
-              <button
-                id="hud-found-capital-btn"
-                type="button"
-                class="fw-tile-btn fw-capital-btn"
-                disabled
-                title="Załóż Stolicę [4] (wymaga 3.5–4% mapy, 9K zł i min. 2 Miasta; odblokowuje główne Badania 3×3)"
-              >
-                <span class="fw-tile-head">
-                  <kbd class="fw-kbd">4</kbd>
-                  <span class="hud-action-title">Stolica</span>
-                </span>
-                <span id="hud-found-capital-meta" class="hud-action-meta">0/2M · 0/1200p</span>
-              </button>
+                <button
+                  id="hud-build-factory-btn"
+                  type="button"
+                  class="fw-tile-btn"
+                  disabled
+                  title="Zbuduj Fabrykę [3] (lokalna kolej do maks. 3 pobliskich stacji, wyższy dochód z Dużych Miast)"
+                >
+                  <span class="fw-tile-head">
+                    <kbd class="fw-kbd">3</kbd>
+                    <span class="hud-action-title">Fabryka</span>
+                  </span>
+                  <span id="hud-build-factory-meta" class="hud-action-meta">2.2K zł · 0/1</span>
+                </button>
 
-              <button
-                id="hud-build-port-btn"
-                type="button"
-                class="fw-tile-btn fw-port-btn is-locked-tech"
-                disabled
-                title="Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota"
-              >
-                <span class="fw-tile-head">
-                  <kbd class="fw-kbd">5</kbd>
-                  <span class="hud-action-title">Port</span>
-                </span>
-                <span id="hud-build-port-meta" class="hud-action-meta">🔒 Badania [T]</span>
-              </button>
+                <button
+                  id="hud-found-capital-btn"
+                  type="button"
+                  class="fw-tile-btn fw-capital-btn"
+                  disabled
+                  title="Załóż Stolicę [4] (wymaga 3.5–4% mapy, 9K zł i min. 2 Miasta; odblokowuje główne Badania 3×3)"
+                >
+                  <span class="fw-tile-head">
+                    <kbd class="fw-kbd">4</kbd>
+                    <span class="hud-action-title">Stolica</span>
+                  </span>
+                  <span id="hud-found-capital-meta" class="hud-action-meta">0/2M · 0/1200p</span>
+                </button>
+
+                <button
+                  id="hud-build-port-btn"
+                  type="button"
+                  class="fw-tile-btn fw-port-btn is-locked-tech"
+                  disabled
+                  title="Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota"
+                >
+                  <span class="fw-tile-head">
+                    <kbd class="fw-kbd">5</kbd>
+                    <span class="hud-action-title">Port</span>
+                  </span>
+                  <span id="hud-build-port-meta" class="hud-action-meta">🔒 Badania [T]</span>
+                </button>
+              </div>
 
               <button
                 id="hud-tech-btn"
@@ -931,9 +965,33 @@
           </div>
         </section>
 
-        <!-- Bottom-Right Camera Controls (guaranteed non-clipping) -->
+        <!-- Bottom-Right Minimap + Camera Controls (guaranteed non-clipping) -->
         <div class="hud-cluster hud-bottom-right">
-          <div class="camera-controls" role="group" aria-label="Sterowanie kamerą">
+          <div id="hud-minimap-wrap" class="hud-minimap-wrap" hidden>
+            <button
+              id="hud-minimap-toggle"
+              type="button"
+              class="minimap-toggle-btn"
+              aria-expanded="true"
+              aria-controls="hud-minimap-body"
+              aria-label="Pokaż lub ukryj minimapę"
+              title="Minimapa"
+            >
+              🗺
+            </button>
+            <div id="hud-minimap-body" class="minimap-body">
+              <canvas
+                id="hud-minimap-canvas"
+                class="minimap-canvas"
+                width="176"
+                height="104"
+                data-testid="minimap-canvas"
+                aria-label="Klikalna minimapa — kliknij lub przeciągnij, aby przesunąć kamerę"
+              ></canvas>
+            </div>
+          </div>
+
+          <div id="hud-zoom-controls" class="camera-controls" role="group" aria-label="Sterowanie kamerą">
             <button
               id="zoom-out-btn"
               type="button"
@@ -1064,12 +1122,42 @@
 
         <div class="dip-status-row">
           <span id="dip-status-text" class="dip-status-text is-neutral">Neutralna</span>
+          <span id="dip-traitor-badge" class="dip-traitor-badge" hidden>☠ Zdrajca</span>
           <span id="dip-attitude-badge" class="dip-attitude-badge is-neutral">Ostrożna</span>
         </div>
 
-        <button id="dip-alliance-btn" type="button" class="dip-alliance-btn">
-          Zaproponuj Sojusz (5 min)
-        </button>
+        <div class="dip-primary-actions">
+          <button id="dip-alliance-btn" type="button" class="dip-alliance-btn">
+            Zaproponuj Sojusz (5 min)
+          </button>
+          <button
+            id="dip-embargo-btn"
+            type="button"
+            class="dip-embargo-btn"
+            aria-pressed="false"
+            title="Blokuje pociągi i statki handlowe między wami"
+          >
+            🚫 Embargo
+          </button>
+        </div>
+
+        <div class="dip-quickchat-box" role="group" aria-label="Szybkie komunikaty dyplomatyczne">
+          <span class="dip-transfer-label">Szybki czat</span>
+          <div class="dip-quickchat-grid">
+            <button id="dip-qc-attack" type="button" class="dip-qc-btn" data-qc="attack">
+              ⚔ Zaatakujmy
+            </button>
+            <button id="dip-qc-help" type="button" class="dip-qc-btn" data-qc="help">
+              🛡 Pomóż!
+            </button>
+            <button id="dip-qc-truce" type="button" class="dip-qc-btn" data-qc="truce">
+              🕊 Rozejm?
+            </button>
+            <button id="dip-qc-thanks" type="button" class="dip-qc-btn" data-qc="thanks">
+              🤝 Dzięki
+            </button>
+          </div>
+        </div>
 
         <div class="dip-transfer-box">
           <div class="dip-transfer-head">

@@ -114,6 +114,9 @@ class FloatWarsApp {
     this.nationCountSlider = /** @type {HTMLInputElement | null} */ (
       document.getElementById('nation-count-slider')
     );
+    this.disableNationsToggle = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('disable-nations-toggle')
+    );
     this.nationCountValue = document.getElementById('nation-count-value');
     this.nationTickMid = document.getElementById('nation-tick-mid');
     this.nationTickMax = document.getElementById('nation-tick-max');
@@ -149,6 +152,16 @@ class FloatWarsApp {
     this.zoomInBtn = document.getElementById('zoom-in-btn');
     this.zoomOutBtn = document.getElementById('zoom-out-btn');
     this.resetCameraBtn = document.getElementById('reset-camera-btn');
+
+    // Klikalna Minimapa (prawy dolny róg)
+    this.minimapWrap = document.getElementById('hud-minimap-wrap');
+    this.minimapToggleBtn = document.getElementById('hud-minimap-toggle');
+    this.minimapBody = document.getElementById('hud-minimap-body');
+    this.minimapCanvas = /** @type {HTMLCanvasElement | null} */ (
+      document.getElementById('hud-minimap-canvas')
+    );
+    this.minimapCollapsed = false;
+    this.isDraggingMinimap = false;
 
     // Pasek głosowania za zapisem meczu (Lobby mode: vote)
     this.saveVoteBar = document.getElementById('save-vote-bar');
@@ -274,6 +287,23 @@ class FloatWarsApp {
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
       },
+      onToggleEmbargo: (nationId) => {
+        const res = this.simulation.toggleEmbargoWithNation(nationId);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return res;
+      },
+      onQuickChat: (nationId, type) => {
+        const res = this.simulation.sendQuickChatToNation(nationId, type);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return res;
+      },
+      onFocusWorldPoint: (wx, wy) => {
+        this.hasUserMovedCamera = true;
+        this.camera.centerOn(wx, wy, false);
+        this.needsRender = true;
+      },
       onEndgameLobby: () => this.returnToLobbyFromGame(),
       onEndgameMenu: () => this.returnToMainMenu(),
     });
@@ -326,6 +356,15 @@ class FloatWarsApp {
     this.pointerScreenY = -9999;
     this.pointerClientX = -9999;
     this.pointerClientY = -9999;
+
+    // Dedykowane gesty dotykowe Mobile (1 palec pan/tap, 2 palce pinch-to-zoom, long-press 450ms)
+    this.touchMode = 'none';
+    this.touchStartPos = null;
+    this.touchLastPos = null;
+    this.touchMovedEnough = false;
+    this.touchPinchDist = 0;
+    this.longPressTimerId = null;
+    this.longPressTriggered = false;
 
     this.lastFrameTime = performance.now();
     this.lastRenderedZoomText = '';
@@ -408,6 +447,12 @@ class FloatWarsApp {
     if (this.countdownBar) {
       this.countdownBar.hidden = nextState !== 'countdown';
     }
+    if (this.minimapWrap) {
+      this.minimapWrap.hidden = !isInGame;
+      if (isInGame) {
+        this.setMinimapCollapsed(typeof window !== 'undefined' && window.innerWidth <= 768);
+      }
+    }
     this.hud.setVisible(nextState === 'running');
 
     if (nextState !== 'running') {
@@ -420,6 +465,49 @@ class FloatWarsApp {
 
     this.updateReadoutPrompt();
     this.needsRender = true;
+  }
+
+  setMinimapCollapsed(collapsed) {
+    this.minimapCollapsed = Boolean(collapsed);
+    if (this.minimapWrap) {
+      this.minimapWrap.classList.toggle('is-collapsed', this.minimapCollapsed);
+    }
+    if (this.minimapBody) {
+      this.minimapBody.hidden = this.minimapCollapsed;
+    }
+    if (this.minimapToggleBtn) {
+      this.minimapToggleBtn.setAttribute('aria-expanded', this.minimapCollapsed ? 'false' : 'true');
+    }
+    if (!this.minimapCollapsed && this.minimapCanvas && this.currentMapData) {
+      this.renderer.renderMinimap(
+        this.minimapCanvas,
+        this.currentMapData,
+        this.state === 'running' ? this.simulation : null,
+        this.camera,
+        performance.now(),
+        true
+      );
+    }
+  }
+
+  panCameraFromMinimapEvent(clientX, clientY) {
+    if (!this.minimapCanvas || !this.currentMapData || !this.isMapInteractive()) return;
+    const rect = this.minimapCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const u = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const v = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const wx = u * this.currentMapData.width;
+    const wy = v * this.currentMapData.height;
+    this.hasUserMovedCamera = true;
+    this.camera.centerOn(wx, wy, true);
+    this.needsRender = true;
+  }
+
+  clearLongPressTimer() {
+    if (this.longPressTimerId !== null) {
+      window.clearTimeout(this.longPressTimerId);
+      this.longPressTimerId = null;
+    }
   }
 
   /**
@@ -805,14 +893,23 @@ class FloatWarsApp {
       this.botTickMax.textContent = String(maxBots);
     }
 
-    const maxNations = lobby.maxNationsForMap ?? 80;
+    const maxNations = lobby.maxNationsForMap ?? 75;
+    const nationsEnabled = lobby.settings.nationsEnabled !== false;
+    if (this.disableNationsToggle) {
+      this.disableNationsToggle.checked = !nationsEnabled;
+      this.disableNationsToggle.disabled = isSaved;
+    }
     if (this.nationCountSlider) {
       this.nationCountSlider.max = String(maxNations);
-      this.nationCountSlider.value = String(Math.min(maxNations, lobby.settings.nationCount));
-      this.nationCountSlider.disabled = isSaved;
+      this.nationCountSlider.value = String(
+        nationsEnabled ? Math.min(maxNations, lobby.settings.nationCount) : 0
+      );
+      this.nationCountSlider.disabled = isSaved || !nationsEnabled;
     }
     if (this.nationCountValue) {
-      this.nationCountValue.textContent = String(lobby.settings.nationCount);
+      this.nationCountValue.textContent = nationsEnabled
+        ? String(lobby.settings.nationCount)
+        : 'Wył.';
     }
     if (this.nationTickMid) {
       this.nationTickMid.textContent = String(Math.round(maxNations * 0.5));
@@ -2385,14 +2482,8 @@ class FloatWarsApp {
     });
 
     this.maxPlayersSlider?.addEventListener('input', () => {
-      const next = this.lobbyManager.setMaxPlayers(this.maxPlayersSlider?.value || 2);
-      if (this.maxPlayersValue) {
-        this.maxPlayersValue.textContent = String(next);
-      }
-      const lobby = this.lobbyManager.getActiveLobby();
-      if (lobby) {
-        this.renderLobbyPlayersList(lobby);
-      }
+      this.lobbyManager.setMaxPlayers(this.maxPlayersSlider?.value || 2);
+      this.renderLobbyState();
     });
 
     this.botCountSlider?.addEventListener('input', () => {
@@ -2403,10 +2494,14 @@ class FloatWarsApp {
     });
 
     this.nationCountSlider?.addEventListener('input', () => {
-      const next = this.lobbyManager.setNationCount(this.nationCountSlider?.value || 0);
-      if (this.nationCountValue) {
-        this.nationCountValue.textContent = String(next);
-      }
+      this.lobbyManager.setNationCount(this.nationCountSlider?.value || 0);
+      this.renderLobbyState();
+    });
+
+    this.disableNationsToggle?.addEventListener('change', () => {
+      const enabled = !this.disableNationsToggle?.checked;
+      this.lobbyManager.setNationsEnabled(enabled);
+      this.renderLobbyState();
     });
 
     for (const btn of this.difficultyButtons) {
@@ -2544,6 +2639,35 @@ class FloatWarsApp {
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
 
+    // Klikalna Minimapa (zwijanie + klik / przeciąganie kamery)
+    this.minimapToggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setMinimapCollapsed(!this.minimapCollapsed);
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.minimapCanvas?.addEventListener('pointerdown', (e) => {
+      if (!this.isMapInteractive()) return;
+      e.stopPropagation();
+      this.isDraggingMinimap = true;
+      this.minimapCanvas?.setPointerCapture?.(e.pointerId);
+      this.panCameraFromMinimapEvent(e.clientX, e.clientY);
+    });
+
+    this.minimapCanvas?.addEventListener('pointermove', (e) => {
+      if (!this.isDraggingMinimap) return;
+      e.stopPropagation();
+      this.panCameraFromMinimapEvent(e.clientX, e.clientY);
+    });
+
+    const stopMinimapDrag = (e) => {
+      if (!this.isDraggingMinimap) return;
+      e.stopPropagation();
+      this.isDraggingMinimap = false;
+    };
+    this.minimapCanvas?.addEventListener('pointerup', stopMinimapDrag);
+    this.minimapCanvas?.addEventListener('pointercancel', stopMinimapDrag);
+
     // Prawy przycisk myszy: anuluje tryb budowy lub otwiera panel Dyplomacji na terytorium Nacji
     this.canvas.addEventListener('contextmenu', (e) => {
       if (this.state === 'running' || this.placementMode !== 'none') {
@@ -2566,8 +2690,9 @@ class FloatWarsApp {
       { passive: false }
     );
 
-    // Przeciąganie mapy oraz krótkie kliknięcie LPM (spawn / ekspansja / budowa)
+    // Przeciąganie mapy oraz krótkie kliknięcie LPM (mysz/rysik; dotyk obsługują dedykowane Touch Events poniżej)
     this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') return;
       if (!this.isMapInteractive()) return;
       if (e.button === 2) {
         if (this.placementMode !== 'none') {
@@ -2596,6 +2721,7 @@ class FloatWarsApp {
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
       const pos = this.getCanvasLocalCoords(e.clientX, e.clientY);
       this.pointerScreenX = pos.x;
       this.pointerScreenY = pos.y;
@@ -2646,6 +2772,7 @@ class FloatWarsApp {
     });
 
     const endPointer = (e, isCancel = false) => {
+      if (e.pointerType === 'touch') return;
       const wasShortLeftClick =
         !isCancel &&
         this.activePointers.size === 1 &&
@@ -2682,6 +2809,138 @@ class FloatWarsApp {
 
     this.canvas.addEventListener('pointerup', (e) => endPointer(e, false));
     this.canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
+
+    // Dedykowane Touch Events dla Mobile: 1 palec pan/tap, 2 palce pinch-to-zoom, long-press (~450ms) = Dyplomacja / Ulepsz Miasto
+    this.canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!this.isMapInteractive()) return;
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          const local = this.getCanvasLocalCoords(t.clientX, t.clientY);
+          this.touchMode = 'pan';
+          this.touchStartPos = { x: local.x, y: local.y, clientX: t.clientX, clientY: t.clientY };
+          this.touchLastPos = { x: local.x, y: local.y };
+          this.touchMovedEnough = false;
+          this.longPressTriggered = false;
+          this.pointerScreenX = local.x;
+          this.pointerScreenY = local.y;
+          this.pointerClientX = t.clientX;
+          this.pointerClientY = t.clientY;
+
+          this.clearLongPressTimer();
+          if (this.state === 'running') {
+            const lpLocalX = local.x;
+            const lpLocalY = local.y;
+            const lpClientX = t.clientX;
+            const lpClientY = t.clientY;
+            this.longPressTimerId = window.setTimeout(() => {
+              this.longPressTimerId = null;
+              if (this.touchMovedEnough || this.touchMode !== 'pan' || this.state !== 'running') {
+                return;
+              }
+              this.longPressTriggered = true;
+              const ownCity = this.findOwnRegularCityAtScreen(lpLocalX, lpLocalY);
+              if (ownCity) {
+                this.hud.openCityUpgradePopover(ownCity, lpClientX, lpClientY, this.simulation);
+              } else {
+                this.handleRunningRightClick(lpClientX, lpClientY);
+              }
+            }, 450);
+          }
+        } else if (e.touches.length >= 2) {
+          this.clearLongPressTimer();
+          this.touchMode = 'pinch';
+          this.touchMovedEnough = true;
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          const p0 = this.getCanvasLocalCoords(t0.clientX, t0.clientY);
+          const p1 = this.getCanvasLocalCoords(t1.clientX, t1.clientY);
+          this.touchPinchDist = Math.hypot(p0.x - p1.x, p0.y - p1.y);
+        }
+      },
+      { passive: true }
+    );
+
+    this.canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!this.isMapInteractive()) return;
+        e.preventDefault();
+        if (e.touches.length === 1 && this.touchMode === 'pan' && this.touchLastPos) {
+          const t = e.touches[0];
+          const local = this.getCanvasLocalCoords(t.clientX, t.clientY);
+          const dx = local.x - this.touchLastPos.x;
+          const dy = local.y - this.touchLastPos.y;
+          this.touchLastPos = { x: local.x, y: local.y };
+
+          if (this.touchStartPos && !this.touchMovedEnough) {
+            const total = Math.hypot(local.x - this.touchStartPos.x, local.y - this.touchStartPos.y);
+            if (total >= 10) {
+              this.touchMovedEnough = true;
+              this.clearLongPressTimer();
+            }
+          }
+
+          if (this.touchMovedEnough && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
+            this.hasUserMovedCamera = true;
+            this.camera.panByScreenDelta(dx, dy);
+          }
+        } else if (e.touches.length >= 2) {
+          this.clearLongPressTimer();
+          this.touchMode = 'pinch';
+          this.touchMovedEnough = true;
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          const p0 = this.getCanvasLocalCoords(t0.clientX, t0.clientY);
+          const p1 = this.getCanvasLocalCoords(t1.clientX, t1.clientY);
+          const dist = Math.hypot(p0.x - p1.x, p0.y - p1.y);
+          const midX = (p0.x + p1.x) * 0.5;
+          const midY = (p0.y + p1.y) * 0.5;
+          if (this.touchPinchDist > 4 && dist > 4) {
+            this.hasUserMovedCamera = true;
+            this.camera.zoomAtScreenPoint(midX, midY, dist / this.touchPinchDist);
+          }
+          this.touchPinchDist = dist;
+        }
+      },
+      { passive: false }
+    );
+
+    const endTouch = (e, isCancel = false) => {
+      this.clearLongPressTimer();
+      if (e.touches.length === 0) {
+        const wasTap =
+          !isCancel &&
+          this.touchMode === 'pan' &&
+          !this.touchMovedEnough &&
+          !this.longPressTriggered &&
+          this.touchStartPos &&
+          !this.isEscapeModalOpen;
+        const tapPos = this.touchStartPos;
+        this.touchMode = 'none';
+        this.touchStartPos = null;
+        this.touchLastPos = null;
+        this.touchPinchDist = 0;
+
+        if (wasTap && tapPos) {
+          if (this.state === 'countdown') {
+            this.handleSpawnSelectionClick(tapPos.x, tapPos.y);
+          } else if (this.state === 'running') {
+            this.handleRunningMapClick(tapPos.x, tapPos.y);
+          }
+        }
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        const local = this.getCanvasLocalCoords(t.clientX, t.clientY);
+        this.touchMode = 'pan';
+        this.touchLastPos = { x: local.x, y: local.y };
+        this.touchPinchDist = 0;
+      }
+    };
+    this.canvas.addEventListener('touchend', (e) => endTouch(e, false), { passive: true });
+    this.canvas.addEventListener('touchcancel', (e) => endTouch(e, true), { passive: true });
+
     this.canvas.addEventListener('pointerleave', () => {
       if (!this.isDragging) {
         this.pointerScreenX = -9999;
@@ -2965,6 +3224,21 @@ class FloatWarsApp {
           this.zoomReadout.textContent = zoomText;
         }
       }
+    }
+
+    if (
+      (this.state === 'running' || this.state === 'countdown') &&
+      this.currentMapData &&
+      this.minimapCanvas &&
+      !this.minimapCollapsed
+    ) {
+      this.renderer.renderMinimap(
+        this.minimapCanvas,
+        this.currentMapData,
+        this.state === 'running' ? this.simulation : null,
+        this.camera,
+        timestamp
+      );
     }
 
     requestAnimationFrame((ts) => this.loop(ts));

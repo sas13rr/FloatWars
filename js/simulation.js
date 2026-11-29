@@ -67,7 +67,13 @@ export const GRAND_CITY_LAND_PCT_STEP = 5.5;
 export const FORT_BASE_RADIUS = 22;
 export const FACTORY_GOLD_STEP = 0.05;
 export const FARM_GOLD_STEP = FACTORY_GOLD_STEP;
-export const BUILDING_MIN_SPACING = 17;
+export const BUILDING_MIN_SPACING = 15;
+export const FORT_MIN_SPACING_OTHER = 7;
+export const FORT_MIN_SPACING_FORT = 12;
+export const TINY_FACTION_COLLAPSE_TILES = 30;
+export const RETREAT_TROOP_LOSS_RATIO = 0.25;
+export const TRAITOR_DEFENSE_MULT = 0.5;
+export const TRAITOR_ADVANCE_SPEED_MULT = 0.72;
 
 // Limity liczby budynków przeskalowane pod mapy -12% (1 bazowy + 1 za każde N pól)
 export const BUILDING_TILE_LIMIT_STEP = Object.freeze({
@@ -183,17 +189,17 @@ export function computeMaxPop(
 }
 
 /**
- * Dynamiczna krzywa logistyczna regeneracji populacji (Cegła 5.5: +22% względem Cegły 5).
+ * Krzywa wzrostu populacji „Sweet Spot” (FrontWars):
+ * `(base + troops^0.73 * k) * (1 - troops / maxPop)` — szczyt przyrostu przy ok. 41–42% zapełnienia.
  */
 export function computeTroopGrowthPerSec(totalPop, maxPop, hasCapital, growthMult = 1.0) {
   if (maxPop <= 0 || totalPop >= maxPop) return 0;
-  const ratio = Math.max(0, Math.min(1, totalPop / maxPop));
-  const bell = 4 * ratio * (1 - ratio);
-  const peakBias = 1 + 0.16 * (1 - Math.min(1, Math.abs(ratio - 0.45) / 0.45));
-  const curve = 0.18 + 1.42 * bell * peakBias;
-  const baseRate = maxPop * 0.0127 * curve;
-  const withCap = hasCapital ? baseRate * CAPITAL_GROWTH_MULT : baseRate;
-  return withCap * growthMult;
+  const pop = Math.max(0, Math.min(maxPop, totalPop));
+  const base = maxPop * 0.0012;
+  const k = 0.07 * Math.pow(maxPop, 0.27);
+  const rawRate = (base + Math.pow(pop, 0.73) * k) * (1 - pop / maxPop);
+  const withCap = hasCapital ? rawRate * CAPITAL_GROWTH_MULT : rawRate;
+  return Math.max(0, withCap * growthMult);
 }
 
 /**
@@ -217,15 +223,6 @@ export function computeGoldPerSec(
     Math.max(0, grandCityCount) * GRAND_CITY_PASSIVE_GOLD;
   const total = taxIncome + workerIncome;
   return hasCapital ? total * CAPITAL_GOLD_MULT : total;
-}
-
-/**
- * Deterministyczny szum przestrzenny [0..1] do bardzo delikatnego zmiękczania łuków ekspansji.
- */
-function spatialNoise(x, y) {
-  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 function createRng(seed = 1337) {
@@ -323,6 +320,7 @@ export class GameSimulation {
     this.nextTracerId = 1;
 
     this.elapsedSeconds = 0;
+    this.simTickCount = 0;
     this.spawnShieldRemaining = SPAWN_SHIELD_SECONDS;
     this.tickAccumulator = 0;
     this.speedMultiplier = 1;
@@ -455,6 +453,7 @@ export class GameSimulation {
     this.nextTracerId = 1;
 
     this.elapsedSeconds = 0;
+    this.simTickCount = 0;
     this.spawnShieldRemaining = SPAWN_SHIELD_SECONDS;
     this.tickAccumulator = 0;
     const speedCfg = getGameSpeedConfig(gameSpeed);
@@ -692,6 +691,18 @@ export class GameSimulation {
       lastDamageTextAt: -999,
       pendingBlockedDmg: 0,
       personality: base.personality || 'expansionist',
+      triggerRatio:
+        Number.isFinite(base.triggerRatio)
+          ? base.triggerRatio
+          : 0.5 + this.rng() * 0.1,
+      reserveRatio:
+        Number.isFinite(base.reserveRatio)
+          ? base.reserveRatio
+          : 0.3 + this.rng() * 0.1,
+      allyTargetId: null,
+      allyTargetUntil: 0,
+      lastHelpSentAt: -999,
+      lastQuickChatAt: -999,
       techs: new Set(),
       activeAttackCount: 0,
       nextThinkAt: 2.0,
@@ -1679,6 +1690,7 @@ export class GameSimulation {
         f.id !== PLAYER_ID &&
         f.type === 'nation' &&
         this.diplomacy.isAllied(PLAYER_ID, f.id, this.elapsedSeconds),
+      isTraitor: this.diplomacy.isTraitor(f.id, this.elapsedSeconds),
     });
 
     const top = [];
@@ -1815,6 +1827,7 @@ export class GameSimulation {
     this.events.unshift({
       id: this.nextEventId++,
       timeSec: Math.floor(this.elapsedSeconds),
+      createdAtMs: Date.now(),
       text,
       tone,
     });
@@ -2107,10 +2120,13 @@ export class GameSimulation {
       return { ok: true, accepted: true, message: `${target.name} zaakceptowała sojusz!` };
     }
 
+    const traitorRem = Math.ceil(this.diplomacy.getTraitorRemaining(PLAYER_ID, this.elapsedSeconds));
     const reasonMsg =
-      evalRes.reason === 'at-war'
-        ? `${target.name} odrzuca sojusz — jesteście w stanie wojny (wyślij złoto lub wojsko).`
-        : `${target.name} odrzuciła propozycję sojuszu (popraw relacje darowizną).`;
+      evalRes.reason === 'traitor'
+        ? `${target.name} odrzuca sojusz — masz status Zdrajcy (jeszcze ${traitorRem}s)!`
+        : evalRes.reason === 'at-war'
+          ? `${target.name} odrzuca sojusz — jesteście w stanie wojny (wyślij złoto lub wojsko).`
+          : `${target.name} odrzuciła propozycję sojuszu (popraw relacje darowizną).`;
     this.pushEvent(reasonMsg, 'info');
     return { ok: true, accepted: false, message: reasonMsg };
   }
@@ -2121,10 +2137,182 @@ export class GameSimulation {
     const broken = this.diplomacy.breakAlliance(PLAYER_ID, targetId, this.elapsedSeconds);
     if (broken) {
       this.fullOverlayDirty = true;
-      this.pushEvent(`Zerwano sojusz z: ${target.name}.`, 'warning');
-      return { ok: true };
+      this.pushEvent(
+        `☠ Zerwano sojusz z ${target.name}! Status Zdrajcy (30s, -50% obrony).`,
+        'warning'
+      );
+      return { ok: true, traitorSeconds: 30 };
     }
     return { ok: false };
+  }
+
+  toggleEmbargoWithNation(targetId) {
+    const target = this.factions.get(targetId);
+    if (!target || target.type !== 'nation' || target.tileCount <= 0) {
+      return { ok: false, message: 'Embargo dotyczy wyłącznie aktywnych Nacji' };
+    }
+    const currentlyActive = this.diplomacy.hasEmbargo(PLAYER_ID, targetId);
+    const nextState = !currentlyActive;
+    this.diplomacy.setEmbargo(PLAYER_ID, targetId, nextState);
+    if (nextState) {
+      this.diplomacy.adjustAttitude(PLAYER_ID, targetId, -12);
+      this.pushEvent(
+        `🚫 Nałożono embargo handlowe na ${target.name} (kolej i statki zablokowane).`,
+        'warning'
+      );
+    } else {
+      this.diplomacy.adjustAttitude(PLAYER_ID, targetId, 6);
+      this.pushEvent(`✅ Zniesiono embargo handlowe wobec ${target.name}.`, 'diplomacy');
+    }
+    return { ok: true, active: nextState };
+  }
+
+  /**
+   * Znajduje domyślny cel dla QuickChatu „Zaatakujmy [Cel]” (wspólny wróg lub najsilniejszy nie-sojuszniczy sąsiad).
+   */
+  findSuggestedCoopTarget(nationId) {
+    const nation = this.factions.get(nationId);
+    if (!nation || nation.tileCount <= 0) return null;
+
+    // 1. Najpierw sprawdź, kto obecnie walczy z graczem lub z daną Nacją
+    for (let i = 0; i < this.attacks.length; i += 1) {
+      const a = this.attacks[i];
+      if (a.attackerId === PLAYER_ID && a.targetOwnerId > 0 && a.targetOwnerId !== nationId) {
+        const f = this.factions.get(a.targetOwnerId);
+        if (f && f.tileCount > 0 && f.type === 'nation') return f;
+      }
+      if (a.targetOwnerId === PLAYER_ID && a.attackerId > 0 && a.attackerId !== nationId) {
+        const f = this.factions.get(a.attackerId);
+        if (f && f.tileCount > 0 && f.type === 'nation') return f;
+      }
+    }
+
+    // 2. Wybierz największą Nację niebędącą sojusznikiem gracza ani tej Nacji
+    let best = null;
+    for (const f of this.factions.values()) {
+      if (f.id === PLAYER_ID || f.id === nationId || f.type !== 'nation' || f.tileCount <= 0) {
+        continue;
+      }
+      if (this.diplomacy.isAllied(PLAYER_ID, f.id, this.elapsedSeconds)) continue;
+      if (this.diplomacy.isAllied(nationId, f.id, this.elapsedSeconds)) continue;
+      if (!best || f.tileCount > best.tileCount) {
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Obsługuje 4 komendy QuickChatu z panelu Dyplomacji (attack / help / truce / thanks).
+   */
+  sendQuickChatToNation(targetId, kind, extraTargetId = null) {
+    const player = this.getPlayerFaction();
+    const target = this.factions.get(targetId);
+    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+      return { ok: false, message: 'Nieprawidłowy odbiorca wiadomości' };
+    }
+
+    const nowSec = this.elapsedSeconds;
+    const isAllied = this.diplomacy.isAllied(PLAYER_ID, targetId, nowSec);
+    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
+
+    if (kind === 'attack') {
+      const enemy =
+        (extraTargetId ? this.factions.get(extraTargetId) : null) ||
+        this.findSuggestedCoopTarget(targetId);
+      if (!enemy) {
+        return { ok: false, message: 'Brak wspólnego celu do wskazania' };
+      }
+      if (isAllied || rel.attitude >= 28) {
+        target.allyTargetId = enemy.id;
+        target.allyTargetUntil = nowSec + 90;
+        target.nextThinkAt = Math.min(target.nextThinkAt, nowSec + 0.5);
+        this.pushEvent(`💬 ${target.name}: „Przyjęto! Atakujemy ${enemy.name}!”`, 'diplomacy');
+        return { ok: true, accepted: true, enemyName: enemy.name };
+      }
+      this.pushEvent(`💬 ${target.name}: „Najpierw zawrzyj z nami sojusz.”`, 'info');
+      return { ok: true, accepted: false };
+    }
+
+    if (kind === 'help') {
+      if (!isAllied) {
+        this.pushEvent(`💬 ${target.name}: „Nie jesteśmy sojusznikami — radź sobie sam.”`, 'info');
+        return { ok: true, accepted: false };
+      }
+      if (nowSec - (target.lastHelpSentAt || -999) < 40) {
+        this.pushEvent(`💬 ${target.name}: „Niedawno wysłaliśmy wsparcie — przegrupowujemy siły.”`, 'info');
+        return { ok: true, accepted: false };
+      }
+      target.lastHelpSentAt = nowSec;
+      // Wskaż sojusznikowi agresora atakującego gracza, a dodatkowo prześlij wsparcie żołnierzy lub złota
+      const aggressorAttack = this.attacks.find(
+        (a) => a.targetOwnerId === PLAYER_ID && a.attackerId !== targetId && a.troopsRemaining > 10
+      );
+      if (aggressorAttack) {
+        target.allyTargetId = aggressorAttack.attackerId;
+        target.allyTargetUntil = nowSec + 75;
+        target.nextThinkAt = Math.min(target.nextThinkAt, nowSec + 0.4);
+      }
+      const sendSoldiers = Math.floor(target.soldiers * 0.12);
+      if (sendSoldiers >= 40) {
+        target.soldiers -= sendSoldiers;
+        player.soldiers = Math.min(player.maxSoldiers * 1.15, player.soldiers + sendSoldiers);
+        this.recomputeFactionStats(target);
+        this.recomputeFactionStats(player);
+        this.pushEvent(
+          `💬 ${target.name}: „Wysyłamy posiłki (+${formatTroops(sendSoldiers)} żołnierzy)!”`,
+          'diplomacy'
+        );
+        return { ok: true, accepted: true, troopsSent: sendSoldiers };
+      }
+      const sendGold = Math.floor(target.gold * 0.16);
+      if (sendGold >= 50) {
+        target.gold -= sendGold;
+        player.gold += sendGold;
+        this.recordGoldEarned(player, sendGold);
+        this.pushEvent(
+          `💬 ${target.name}: „Przesyłamy wsparcie finansowe (+${formatGold(sendGold)} złota)!”`,
+          'diplomacy'
+        );
+        return { ok: true, accepted: true, goldSent: sendGold };
+      }
+      this.pushEvent(`💬 ${target.name}: „Wiążemy wroga na granicy — trzymaj się!”`, 'diplomacy');
+      return { ok: true, accepted: true };
+    }
+
+    if (kind === 'truce') {
+      if (rel.status !== 'war') {
+        this.pushEvent(`💬 ${target.name}: „Nie jesteśmy w stanie wojny.”`, 'info');
+        return { ok: true, accepted: false };
+      }
+      if (this.diplomacy.isTraitor(PLAYER_ID, nowSec)) {
+        this.pushEvent(`💬 ${target.name}: „Nie podpisujemy rozejmu ze Zdrajcą!”`, 'warning');
+        return { ok: true, accepted: false };
+      }
+      const playerStrongEnough = player.soldiers >= target.soldiers * 0.78;
+      if (rel.attitude >= -42 || playerStrongEnough || target.activeAttackCount >= 2) {
+        rel.status = 'neutral';
+        rel.attitude = Math.max(-5, rel.attitude + 24);
+        this.diplomacy.setEmbargo(PLAYER_ID, targetId, false);
+        this.diplomacy.setEmbargo(targetId, PLAYER_ID, false);
+        this.cancelMutualAttacks(PLAYER_ID, targetId);
+        this.pushEvent(`🕊 ${target.name} zgodziła się na rozejm — walki wstrzymane!`, 'diplomacy');
+        return { ok: true, accepted: true };
+      }
+      this.pushEvent(`💬 ${target.name}: „Odrzucamy rozejm — walka trwa!”`, 'warning');
+      return { ok: true, accepted: false };
+    }
+
+    if (kind === 'thanks') {
+      if (nowSec - (target.lastQuickChatAt || -999) >= 25) {
+        target.lastQuickChatAt = nowSec;
+        this.diplomacy.adjustAttitude(PLAYER_ID, targetId, 6);
+      }
+      this.pushEvent(`💬 ${target.name}: „Do usług, dowódco!” (+relacje)`, 'diplomacy');
+      return { ok: true, accepted: true };
+    }
+
+    return { ok: false, message: 'Nieznana wiadomość QuickChat' };
   }
 
   sendTroopsToNation(targetId, percent) {
@@ -2209,7 +2397,7 @@ export class GameSimulation {
         (a.attackerId === idA && a.targetOwnerId === idB) ||
         (a.attackerId === idB && a.targetOwnerId === idA)
       ) {
-        this.cancelAttack(a.id);
+        this.cancelAttack(a.id, { noPenalty: true });
       }
     }
   }
@@ -2375,7 +2563,7 @@ export class GameSimulation {
           attack: null,
         };
       }
-      if (borderSeeds.length === 0) {
+      if (borderSeeds.length === 0 || navalRes.reason === 'max-transports' || wantsOverseasLanding) {
         return {
           ok: false,
           reason: navalRes.reason || 'no-route',
@@ -2476,34 +2664,27 @@ export class GameSimulation {
   }
 
   /**
-   * Oblicza priorytet pola w kolejce frontu (niższy = przejęty wcześniej):
-   * - Minimalny szum (0.35), brak kolczastej szachownicy.
-   * - Silny bonus za wklęsłości (pola przylegające do 2–4 własnych pikseli są wypełniane natychmiast!).
+   * Priorytet pola w kolejce frontu wzorowany na kodzie źródłowym FrontWars (niższy = przejęty wcześniej):
+   * `(rand(0..7) + 10) * (1 - ownNeighbors * 0.5 + terrainMag / 2) + tick`
    */
   computeFrontierScore(nx, ny, nextDepth, attackerId, originX, originY) {
     const w = this.width;
     const h = this.height;
     const owner = this.ownerGrid;
+    const idx = ny * w + nx;
 
     let ownCardinal = 0;
-    if (nx > 0 && owner[ny * w + (nx - 1)] === attackerId) ownCardinal += 1;
-    if (nx + 1 < w && owner[ny * w + (nx + 1)] === attackerId) ownCardinal += 1;
-    if (ny > 0 && owner[(ny - 1) * w + nx] === attackerId) ownCardinal += 1;
-    if (ny + 1 < h && owner[(ny + 1) * w + nx] === attackerId) ownCardinal += 1;
+    if (nx > 0 && owner[idx - 1] === attackerId) ownCardinal += 1;
+    if (nx + 1 < w && owner[idx + 1] === attackerId) ownCardinal += 1;
+    if (ny > 0 && owner[idx - w] === attackerId) ownCardinal += 1;
+    if (ny + 1 < h && owner[idx + w] === attackerId) ownCardinal += 1;
 
-    let ownDiag = 0;
-    if (nx > 0 && ny > 0 && owner[(ny - 1) * w + (nx - 1)] === attackerId) ownDiag += 1;
-    if (nx + 1 < w && ny > 0 && owner[(ny - 1) * w + (nx + 1)] === attackerId) ownDiag += 1;
-    if (nx > 0 && ny + 1 < h && owner[(ny + 1) * w + (nx - 1)] === attackerId) ownDiag += 1;
-    if (nx + 1 < w && ny + 1 < h && owner[(ny + 1) * w + (nx + 1)] === attackerId) ownDiag += 1;
-
-    const distToOrigin = Math.hypot(nx - originX, ny - originY);
-    return (
-      nextDepth * 1.0 +
-      distToOrigin * 0.25 +
-      spatialNoise(nx, ny) * 0.35 -
-      (ownCardinal * 2.15 + ownDiag * 0.55)
-    );
+    const cell = this.mapData.grid[idx];
+    const terrainMag = cell === TERRAIN.HIGHLAND ? 2.0 : cell === TERRAIN.COAST ? 0.35 : 0;
+    const randFactor = Math.floor(this.rng() * 8) + 10;
+    const basePriority = randFactor * (1 - ownCardinal * 0.5 + terrainMag / 2) + (this.simTickCount || 0);
+    const distBias = Math.hypot(nx - originX, ny - originY) * 0.05 + nextDepth * 0.12;
+    return basePriority + distBias;
   }
 
   isInsideGarrisonHomeCircle(faction, x, y) {
@@ -2608,15 +2789,26 @@ export class GameSimulation {
     attack.frontSumY = 0;
   }
 
-  cancelAttack(attackId) {
+  /**
+   * Anuluje aktywny atak.
+   * Odwrót z frontu przeciwko innej frakcji kosztuje 25% pozostałego wojska (`0%` na pustym lądzie lub przy sojuszu).
+   */
+  cancelAttack(attackId, { noPenalty = false } = {}) {
     const index = this.attacks.findIndex((a) => a.id === attackId);
-    if (index === -1) return { ok: false, refunded: 0 };
+    if (index === -1) return { ok: false, refunded: 0, lost: 0 };
 
     const [attack] = this.attacks.splice(index, 1);
+    const frontCenter = this.getAttackFrontCenter(attack);
     this.clearAttackFront(attack);
 
     const attacker = this.factions.get(attack.attackerId);
-    const refunded = Math.max(0, Math.floor(attack.troopsRemaining));
+    const totalLeft = Math.max(0, Math.floor(attack.troopsRemaining));
+    const applyPenalty = !noPenalty && attack.targetOwnerId > 0;
+    const refunded = applyPenalty
+      ? Math.max(0, Math.floor(totalLeft * (1 - RETREAT_TROOP_LOSS_RATIO)))
+      : totalLeft;
+    const lost = Math.max(0, totalLeft - refunded);
+
     if (attacker) {
       attacker.activeAttackCount = Math.max(0, attacker.activeAttackCount - 1);
       if (refunded > 0) {
@@ -2625,10 +2817,13 @@ export class GameSimulation {
           attacker.soldiers + refunded
         );
       }
+      if (attacker.id === PLAYER_ID && lost >= 10) {
+        this.pushFloatingText(frontCenter.x, frontCenter.y, `-${formatTroops(lost)} odwrót`, '#fca5a5');
+      }
       this.recomputeFactionStats(attacker);
     }
 
-    return { ok: true, refunded };
+    return { ok: true, refunded, lost };
   }
 
   cancelNavalTransport(transportId) {
@@ -2710,8 +2905,14 @@ export class GameSimulation {
           const def = this.factions.get(cellOwner);
           if (def && def.tileCount > 0) {
             const fortMult = this.getFortDefenseMultiplierAt(def, x, y);
+            const traitorMult = this.diplomacy.isTraitor(def.id, this.elapsedSeconds)
+              ? TRAITOR_DEFENSE_MULT
+              : 1.0;
             const defDensity = def.soldiers / Math.max(40, def.tileCount);
-            pixelCost = Math.max(3.5, (3.2 + defDensity * 1.1) * fortMult / atkMods.attackPowerMult);
+            pixelCost = Math.max(
+              2.5,
+              ((3.2 + defDensity * 1.1) * fortMult * traitorMult) / atkMods.attackPowerMult
+            );
             const defLoss = Math.min(def.soldiers, Math.max(1.2, defDensity * 0.85));
             def.soldiers = Math.max(0, def.soldiers - defLoss);
             def.troops = def.soldiers;
@@ -2724,8 +2925,12 @@ export class GameSimulation {
         beachheadClaimed += 1;
         if (prevOwner > 0) {
           const victim = this.factions.get(prevOwner);
-          if (victim && victim.tileCount === 0) {
-            this.onFactionEliminated(attacker, victim, x, y);
+          if (victim) {
+            if (victim.tileCount === 0) {
+              this.onFactionEliminated(attacker, victim, x, y);
+            } else if (victim.tileCount < TINY_FACTION_COLLAPSE_TILES) {
+              this.collapseTinyFaction(victim, attacker);
+            }
           }
         }
       }
@@ -2842,24 +3047,40 @@ export class GameSimulation {
 
   // --- Budynki: Miasto, Fort, Gospodarstwo, Stolica ---
 
-  isSpotClearOfFactionBuildings(faction, gx, gy) {
-    const minSq = BUILDING_MIN_SPACING * BUILDING_MIN_SPACING;
+  isSpotClearOfFactionBuildings(faction, gx, gy, buildingType = 'city') {
+    const normType = buildingType === 'farm' ? 'factory' : buildingType;
+    const isFort = normType === 'fort';
+    const stdSq = BUILDING_MIN_SPACING * BUILDING_MIN_SPACING;
+    const fortOtherSq = FORT_MIN_SPACING_OTHER * FORT_MIN_SPACING_OTHER;
+    const fortFortSq = FORT_MIN_SPACING_FORT * FORT_MIN_SPACING_FORT;
+
+    const otherReqSq = isFort ? fortOtherSq : stdSq;
+    const fortReqSq = isFort ? fortFortSq : fortOtherSq;
+
     if (faction.capital) {
-      if ((gx - faction.capital.x) ** 2 + (gy - faction.capital.y) ** 2 < minSq) {
+      if ((gx - faction.capital.x) ** 2 + (gy - faction.capital.y) ** 2 < otherReqSq) {
         return { ok: false, message: 'Zbyt blisko Stolicy' };
       }
     }
     for (const b of faction.cities) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innego Miasta' };
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < otherReqSq) {
+        return { ok: false, message: 'Zbyt blisko innego Miasta' };
+      }
     }
     for (const b of faction.forts) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innego Fortu' };
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < fortReqSq) {
+        return { ok: false, message: 'Zbyt blisko innego Fortu' };
+      }
     }
     for (const b of faction.factories) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innej Fabryki' };
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < otherReqSq) {
+        return { ok: false, message: 'Zbyt blisko innej Fabryki' };
+      }
     }
     for (const b of faction.ports || []) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innego Portu' };
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < otherReqSq) {
+        return { ok: false, message: 'Zbyt blisko innego Portu' };
+      }
     }
     return { ok: true };
   }
@@ -2918,7 +3139,7 @@ export class GameSimulation {
       }
     }
 
-    const spacing = this.isSpotClearOfFactionBuildings(faction, gx, gy);
+    const spacing = this.isSpotClearOfFactionBuildings(faction, gx, gy, type);
     if (!spacing.ok) return spacing;
 
     faction.gold -= cost;
@@ -3106,7 +3327,7 @@ export class GameSimulation {
   /**
    * Pomocniki dla AI Nacji do wybierania miejsca na Miasta i Forty bez skanowania mapy.
    */
-  findInteriorSpotForFaction(faction, attempts = 14) {
+  findInteriorSpotForFaction(faction, attempts = 14, buildingType = 'city') {
     const centroid = this.getFactionCentroid(faction);
     if (!centroid) return null;
     const spread = Math.max(10, Math.sqrt(faction.tileCount) * 0.45);
@@ -3115,7 +3336,7 @@ export class GameSimulation {
       const gy = Math.round(centroid.y + (this.rng() - 0.5) * spread * 2);
       if (gx < 2 || gx >= this.width - 2 || gy < 2 || gy >= this.height - 2) continue;
       if (this.ownerGrid[gy * this.width + gx] !== faction.id) continue;
-      if (this.isSpotClearOfFactionBuildings(faction, gx, gy).ok) {
+      if (this.isSpotClearOfFactionBuildings(faction, gx, gy, buildingType).ok) {
         return { x: gx, y: gy };
       }
     }
@@ -3130,7 +3351,7 @@ export class GameSimulation {
       const idx = border[Math.floor(this.rng() * border.length)];
       const gx = idx % w;
       const gy = (idx - gx) / w;
-      if (this.isSpotClearOfFactionBuildings(faction, gx, gy).ok) {
+      if (this.isSpotClearOfFactionBuildings(faction, gx, gy, 'fort').ok) {
         return { x: gx, y: gy };
       }
     }
@@ -3152,7 +3373,7 @@ export class GameSimulation {
         const gy = (idx - gx) / w;
         if (
           isCoastalLandCell(grid, w, h, gx, gy, 2) &&
-          this.isSpotClearOfFactionBuildings(faction, gx, gy).ok
+          this.isSpotClearOfFactionBuildings(faction, gx, gy, 'port').ok
         ) {
           return { x: gx, y: gy };
         }
@@ -3169,7 +3390,7 @@ export class GameSimulation {
       if (this.ownerGrid[gy * w + gx] !== faction.id) continue;
       if (
         isCoastalLandCell(grid, w, h, gx, gy, 2) &&
-        this.isSpotClearOfFactionBuildings(faction, gx, gy).ok
+        this.isSpotClearOfFactionBuildings(faction, gx, gy, 'port').ok
       ) {
         return { x: gx, y: gy };
       }
@@ -3491,6 +3712,7 @@ export class GameSimulation {
   stepSimulation(tickDt = SIM_TICK_DT) {
     if (!this.active || this.matchResult !== 'none') return;
 
+    this.simTickCount += 1;
     this.elapsedSeconds += tickDt;
     if (this.spawnShieldRemaining > 0) {
       this.spawnShieldRemaining = Math.max(0, this.spawnShieldRemaining - tickDt);
@@ -3664,7 +3886,11 @@ export class GameSimulation {
 
           const defMods = getTechModifiers(defender.techs);
           const defCityBonuses = this.getFactionCityBonuses(defender);
-          const defTotalMult = defMods.defenseMult * (1 + defCityBonuses.defensePct);
+          const defenderIsTraitor = this.diplomacy.isTraitor(defender.id, this.elapsedSeconds);
+          const defTotalMult =
+            defMods.defenseMult *
+            (1 + defCityBonuses.defensePct) *
+            (defenderIsTraitor ? TRAITOR_DEFENSE_MULT : 1.0);
           const fortInfo = this.getFortDefenseInfoAt(defender, x, y);
           const fortMult = fortInfo.mult;
 
@@ -3677,9 +3903,12 @@ export class GameSimulation {
 
           const rawDefPower = (3.0 + defDensity * 1.15) * highlandMult * defTotalMult * fortMult;
           const rawAtkPower = atkPowerMult * (0.78 + 0.34 * strengthAdvantage);
-          troopCost = Math.max(3.2, rawDefPower / rawAtkPower);
+          troopCost = Math.max(defenderIsTraitor ? 1.8 : 3.2, rawDefPower / rawAtkPower);
           // Wyraźne spowolnienie wrogiego frontu o -50% do -55% w polu aktywnego Fortu lub Garnizonu
           speedCost *= fortMult > 1 ? fortInfo.slowMult : 1.16;
+          if (defenderIsTraitor) {
+            speedCost *= TRAITOR_ADVANCE_SPEED_MULT;
+          }
 
           // Widoczny ostrzał Fortu / Garnizonu, statystyki powstrzymanych wrogów i wyskakujące 🛡 -XXX
           if (fortMult > 1 && fortInfo.source) {
@@ -3732,8 +3961,12 @@ export class GameSimulation {
 
         if (prevOwnerId > 0) {
           const victim = this.factions.get(prevOwnerId);
-          if (victim && victim.tileCount === 0) {
-            this.onFactionEliminated(attacker, victim, x, y);
+          if (victim) {
+            if (victim.tileCount === 0) {
+              this.onFactionEliminated(attacker, victim, x, y);
+            } else if (victim.tileCount < TINY_FACTION_COLLAPSE_TILES) {
+              this.collapseTinyFaction(victim, attacker);
+            }
           }
         }
 
@@ -3846,14 +4079,101 @@ export class GameSimulation {
 
         if (prevOwnerId > 0) {
           const victim = this.factions.get(prevOwnerId);
-          if (victim && victim.tileCount === 0) {
-            this.onFactionEliminated(attacker, victim, nx, ny);
+          if (victim) {
+            if (victim.tileCount === 0) {
+              this.onFactionEliminated(attacker, victim, nx, ny);
+            } else if (victim.tileCount < TINY_FACTION_COLLAPSE_TILES) {
+              this.collapseTinyFaction(victim, attacker);
+            }
           }
         }
 
         this.pushAttackNeighbors(attack, nx, ny, depth + 0.5);
       }
     }
+  }
+
+  /**
+   * Natychmiastowy upadek obrońcy spadającego poniżej `< 30` pól (FrontWars collapse):
+   * jego pozostałe piksele i budynki są natychmiast wchłaniane przez sąsiadów/atakującego.
+   */
+  collapseTinyFaction(victim, primaryAttacker) {
+    if (!victim || !primaryAttacker || victim._collapsing) return false;
+    if (victim.tileCount <= 0 || victim.tileCount >= TINY_FACTION_COLLAPSE_TILES) return false;
+    if (victim.id === primaryAttacker.id) return false;
+
+    victim._collapsing = true;
+    const w = this.width;
+    const h = this.height;
+    const owner = this.ownerGrid;
+    const minX = Math.max(0, Math.min(w - 1, Math.floor(victim.bboxMinX)));
+    const maxX = Math.max(0, Math.min(w - 1, Math.ceil(victim.bboxMaxX)));
+    const minY = Math.max(0, Math.min(h - 1, Math.floor(victim.bboxMinY)));
+    const maxY = Math.max(0, Math.min(h - 1, Math.ceil(victim.bboxMaxY)));
+
+    const remaining = [];
+    for (let y = minY; y <= maxY; y += 1) {
+      const row = y * w;
+      for (let x = minX; x <= maxX; x += 1) {
+        if (owner[row + x] === victim.id) {
+          remaining.push({ idx: row + x, x, y });
+        }
+      }
+    }
+
+    // Jeśli bbox był lekko nieaktualny i nie znaleziono wszystkich pól, dozbieraj z borderList
+    if (remaining.length < victim.tileCount && victim.borderList.length > 0) {
+      const seen = new Set(remaining.map((r) => r.idx));
+      for (let i = 0; i < victim.borderList.length; i += 1) {
+        const idx = victim.borderList[i];
+        if (!seen.has(idx) && owner[idx] === victim.id) {
+          const x = idx % w;
+          const y = (idx - x) / w;
+          remaining.push({ idx, x, y });
+          seen.add(idx);
+        }
+      }
+    }
+
+    let lastX = primaryAttacker.sumX / Math.max(1, primaryAttacker.tileCount);
+    let lastY = primaryAttacker.sumY / Math.max(1, primaryAttacker.tileCount);
+
+    for (let i = 0; i < remaining.length; i += 1) {
+      const cell = remaining[i];
+      lastX = cell.x;
+      lastY = cell.y;
+
+      // Wybierz sąsiada przejmującego piksel (preferuj primaryAttacker, w przeciwnym razie sąsiada wroga)
+      let conqueror = primaryAttacker;
+      const nIds = [];
+      if (cell.x > 0) nIds.push(owner[cell.idx - 1]);
+      if (cell.x + 1 < w) nIds.push(owner[cell.idx + 1]);
+      if (cell.y > 0) nIds.push(owner[cell.idx - w]);
+      if (cell.y + 1 < h) nIds.push(owner[cell.idx + w]);
+
+      if (!nIds.includes(primaryAttacker.id)) {
+        for (let k = 0; k < nIds.length; k += 1) {
+          const nid = nIds[k];
+          if (nid > 0 && nid !== victim.id) {
+            const alt = this.factions.get(nid);
+            if (alt && alt.tileCount > 0 && alt.type !== 'garrison') {
+              conqueror = alt;
+              break;
+            }
+          }
+        }
+      }
+
+      this.handleBuildingCaptureAt(cell.x, cell.y, conqueror, victim);
+      this.claimPixel(cell.idx, conqueror.id, true);
+    }
+
+    victim._collapsing = false;
+    if (victim.tileCount === 0) {
+      this.onFactionEliminated(primaryAttacker, victim, lastX, lastY);
+      return true;
+    }
+    return false;
   }
 
   onFactionEliminated(conqueror, victim, x, y) {
@@ -3964,6 +4284,8 @@ export class GameSimulation {
         historicalCap: f.historicalCap ? { ...f.historicalCap } : null,
         enemiesStopped: Math.round(f.enemiesStopped || 0),
         personality: f.personality,
+        triggerRatio: f.triggerRatio,
+        reserveRatio: f.reserveRatio,
         techs: Array.from(f.techs || []),
       });
     }
@@ -4072,6 +4394,7 @@ export class GameSimulation {
     this.nextFloatingId = 1;
     this.nextTracerId = 1;
 
+    this.simTickCount = Math.round((this.elapsedSeconds || 0) * 20);
     this.stats = {
       botsConquered: Number(payload.stats?.botsConquered) || 0,
       nationsConquered: Number(payload.stats?.nationsConquered) || 0,
@@ -4106,6 +4429,8 @@ export class GameSimulation {
         historicalCap: raw.historicalCap ? { ...raw.historicalCap } : null,
         enemiesStopped: Number(raw.enemiesStopped) || 0,
         personality: raw.personality || 'expansionist',
+        triggerRatio: Number.isFinite(raw.triggerRatio) ? raw.triggerRatio : undefined,
+        reserveRatio: Number.isFinite(raw.reserveRatio) ? raw.reserveRatio : undefined,
       });
       rec.peakTiles = Number(raw.peakTiles) || 0;
       rec.soldiers = Number(raw.soldiers) || 0;

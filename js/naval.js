@@ -12,10 +12,11 @@ import { getTechModifiers } from './techTree.js';
 
 export const WATER_GRID_STEP = 5;
 export const MAX_WATER_ASTAR_PER_TICK = 2;
-export const TRANSPORT_BASE_SPEED = 24;
+export const TRANSPORT_BASE_SPEED = 12;
 export const PORT_SPEED_BONUS_MULT = 1.35;
 export const PORT_DEPARTURE_BONUS_RADIUS = 46;
-export const TRADE_SHIP_SPEED = 18;
+export const TRADE_SHIP_SPEED = 9;
+export const MAX_TRANSPORTS_PER_FACTION = 3;
 export const MAX_TRADE_ROUTES_PER_PORT = 3;
 export const PORT_COAST_RADIUS = 2;
 export const NAVAL_CANCEL_REFUND_RATIO = 0.85;
@@ -641,11 +642,45 @@ export class NavalManager {
   }
 
   /**
+   * Zwraca aktywne, nieodwrócone wrogie desanty płynące w stronę terytorium frakcji `factionId`.
+   */
+  getIncomingTransportsForFaction(factionId) {
+    if (!factionId || factionId <= 0) return [];
+    const list = [];
+    for (let i = 0; i < this.transports.length; i += 1) {
+      const tr = this.transports[i];
+      if (tr.returning) continue;
+      if (tr.targetOwnerId !== factionId || tr.ownerId === factionId) continue;
+      const etaSec = Math.max(1, Math.ceil((tr.totalLen - tr.distance) / Math.max(1, tr.speed)));
+      list.push({
+        id: tr.id,
+        ownerId: tr.ownerId,
+        troops: tr.troops,
+        x: tr.x,
+        y: tr.y,
+        targetLandX: tr.targetLandX,
+        targetLandY: tr.targetLandY,
+        etaSec,
+        colorHex: tr.colorHex,
+      });
+    }
+    list.sort((a, b) => a.etaSec - b.etaSec);
+    return list;
+  }
+
+  /**
    * Wysyła Statek Transportowy z wybraną liczbą wojska na wybrzeże celu po drugiej stronie wody.
    */
   launchTransport(sim, attacker, targetOwnerId, clickX, clickY, troops) {
     if (!sim || !sim.mapData || !attacker) {
       return { ok: false, reason: 'invalid', message: 'Nie można wysłać desantu' };
+    }
+    if (this.countActiveTransportsForFaction(attacker.id) >= MAX_TRANSPORTS_PER_FACTION) {
+      return {
+        ok: false,
+        reason: 'max-transports',
+        message: `Limit aktywnych desantów morskich: maks. ${MAX_TRANSPORTS_PER_FACTION} statki naraz`,
+      };
     }
     const grid = sim.mapData.grid;
     const w = sim.width;
@@ -724,6 +759,8 @@ export class NavalManager {
       targetLandX: landingCoast.x,
       targetLandY: landingCoast.y,
       colorHex: attacker.colorHex,
+      returning: false,
+      refundRatio: NAVAL_CANCEL_REFUND_RATIO,
     };
 
     this.transports.push(transport);
@@ -731,15 +768,26 @@ export class NavalManager {
   }
 
   /**
-   * Anuluje płynący desant morski i natychmiast zwraca ~85% zaokrętowanych żołnierzy.
+   * Anuluje płynący desant morski: statek fizycznie zawraca po swojej trasie do wybrzeża startowego
+   * i zwraca wojsko dopiero po dopłynięciu do brzegu.
    */
-  cancelTransport(sim, transportId) {
-    const idx = this.transports.findIndex((t) => t.id === transportId);
-    if (idx === -1) return { ok: false, refunded: 0 };
+  cancelTransport(sim, transportId, { fullRefund = false } = {}) {
+    const tr = this.transports.find((t) => t.id === transportId);
+    if (!tr) return { ok: false, refunded: 0 };
+    if (tr.returning) {
+      return { ok: true, returning: true, refunded: 0, transport: tr };
+    }
 
-    const [tr] = this.transports.splice(idx, 1);
+    tr.returning = true;
+    tr.refundRatio = fullRefund ? 1.0 : NAVAL_CANCEL_REFUND_RATIO;
+    tr.angle += Math.PI;
+    return { ok: true, returning: true, refunded: 0, transport: tr };
+  }
+
+  completeTransportReturn(sim, tr) {
     const owner = sim.factions.get(tr.ownerId);
-    const refunded = Math.max(0, Math.floor(tr.troops * NAVAL_CANCEL_REFUND_RATIO));
+    const ratio = Number.isFinite(tr.refundRatio) ? tr.refundRatio : NAVAL_CANCEL_REFUND_RATIO;
+    const refunded = Math.max(0, Math.floor(tr.troops * ratio));
     if (owner && owner.tileCount > 0 && refunded > 0) {
       owner.soldiers = Math.min(
         Math.max(owner.maxSoldiers, owner.soldiers + refunded),
@@ -747,8 +795,12 @@ export class NavalManager {
       );
       owner.troops = owner.soldiers;
       sim.recomputeFactionStats(owner);
+      if (owner.id === sim.playerId) {
+        const p0 = tr.points[0] || { x: tr.x, y: tr.y };
+        sim.pushFloatingText(p0.x, p0.y, `+${refunded} ⚓`, '#7dd3fc');
+      }
     }
-    return { ok: true, refunded, transport: tr };
+    return refunded;
   }
 
   // --- Porty i Handel Morski ---
@@ -800,10 +852,9 @@ export class NavalManager {
       const distSq = dx * dx + dy * dy;
       if (distSq < minDistSq || distSq > maxRangeSq) continue;
 
-      // Omijaj wrogów w stanie wojny
+      // Omijaj wrogów w stanie wojny lub objętych embargiem
       if (other.ownerId !== ownerFaction.id) {
-        const rel = sim.diplomacy.getRelation(ownerFaction.id, other.ownerId);
-        if (rel && rel.status === 'war') continue;
+        if (sim.diplomacy?.isTradeBlocked?.(ownerFaction.id, other.ownerId)) continue;
       }
 
       const pairKey = this.makePortPairKey(port.id, other.port.id);
@@ -920,8 +971,7 @@ export class NavalManager {
       if (!facB.ports?.some((p) => p.id === job.portBId)) continue;
 
       if (facA.id !== facB.id) {
-        const rel = sim.diplomacy.getRelation(facA.id, facB.id);
-        if (rel && rel.status === 'war') continue;
+        if (sim.diplomacy?.isTradeBlocked?.(facA.id, facB.id)) continue;
       }
 
       processed += 1;
@@ -1002,12 +1052,26 @@ export class NavalManager {
         continue;
       }
 
-      // Jeśli w międzyczasie zawarto sojusz z celem, zawróć wojsko bezpiecznie
+      // Jeśli w międzyczasie zawarto sojusz z celem, zawróć statek bezpiecznie z pełnym zwrotem
       if (
+        !tr.returning &&
         tr.targetOwnerId > 0 &&
         sim.diplomacy.isAllied(tr.ownerId, tr.targetOwnerId, sim.elapsedSeconds)
       ) {
-        this.cancelTransport(sim, tr.id);
+        this.cancelTransport(sim, tr.id, { fullRefund: true });
+      }
+
+      if (tr.returning) {
+        tr.distance -= tr.speed * tickDt;
+        if (tr.distance <= 0) {
+          this.transports.splice(i, 1);
+          this.completeTransportReturn(sim, tr);
+          continue;
+        }
+        const pose = samplePolyline(tr.points, tr.cumLens, tr.totalLen, tr.distance);
+        tr.x = pose.x;
+        tr.y = pose.y;
+        tr.angle = pose.angle + Math.PI;
         continue;
       }
 
@@ -1040,12 +1104,12 @@ export class NavalManager {
         facA.ports?.some((p) => p.id === route.portAId) &&
         facB.ports?.some((p) => p.id === route.portBId);
 
-      const atWar =
+      const tradeBlocked =
         validPorts &&
         facA.id !== facB.id &&
-        sim.diplomacy.getRelation(facA.id, facB.id)?.status === 'war';
+        sim.diplomacy?.isTradeBlocked?.(facA.id, facB.id);
 
-      if (!validPorts || atWar) {
+      if (!validPorts || tradeBlocked) {
         const rid = route.id;
         this.routeKeys.delete(route.pairKey);
         this.tradeRoutes.splice(i, 1);
@@ -1160,6 +1224,8 @@ export class NavalManager {
         targetLandX: tr.targetLandX,
         targetLandY: tr.targetLandY,
         colorHex: tr.colorHex,
+        returning: Boolean(tr.returning),
+        refundRatio: Number.isFinite(tr.refundRatio) ? tr.refundRatio : NAVAL_CANCEL_REFUND_RATIO,
       })),
       tradeRoutes: this.tradeRoutes.map((r) => ({
         id: r.id,

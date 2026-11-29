@@ -120,6 +120,17 @@ export class Camera {
     this.clampCurrent();
   }
 
+  centerOn(worldX, worldY, immediate = false) {
+    this.targetX = worldX;
+    this.targetY = worldY;
+    this.clampTargets();
+    if (immediate) {
+      this.x = this.targetX;
+      this.y = this.targetY;
+      this.clampCurrent();
+    }
+  }
+
   setKeyState(code, isDown) {
     if (isDown) {
       this.keys.add(code);

@@ -205,8 +205,11 @@ export class AIController {
   }
 
   /**
-   * Logika Nacji: równe zasady, stonowane tempo rozwoju (bez uciekania graczowi 9×),
-   * zakładanie Stolicy po osiągnięciu wymagań, budowa w ramach limitów oraz wojny osobowościowe.
+   * Logika Nacji (FrontWars-aligned):
+   * - Każda Nacja losuje własny `triggerRatio` (0.50–0.60) oraz `reserveRatio` (0.30–0.40) i zawsze zostawia rezerwę w ataku.
+   * - Priorytetyzuje czyszczenie sąsiednich Botów o najniższej gęstości wojska (`soldiers / tiles`).
+   * - Budynki ocenia wg kosztu z buforem `cost * Math.min(owned + 1, 5)`.
+   * - Unika sojuszy ze Zdrajcami, chętniej ich atakuje i reaguje na pingi celu z QuickChatu sojusznika.
    */
   thinkNation(sim, nation) {
     if (sim.elapsedSeconds < nation.nextThinkAt) return;
@@ -224,51 +227,66 @@ export class AIController {
     if (nation.activeAttackCount >= 2) return;
 
     const fillRatio = nation.maxSoldiers > 0 ? nation.soldiers / nation.maxSoldiers : 0;
-    if (fillRatio < 0.38 || nation.soldiers < 110) return;
+    const triggerRatio = Number.isFinite(nation.triggerRatio) ? nation.triggerRatio : 0.55;
+    const reserveRatio = Number.isFinite(nation.reserveRatio) ? nation.reserveRatio : 0.35;
+    const minReserveSoldiers = nation.maxSoldiers * reserveRatio;
+    const disposableSoldiers = Math.max(0, nation.soldiers - minReserveSoldiers);
+    const maxSafeSendPct =
+      nation.soldiers > 0 ? Math.max(0, Math.min(0.5, disposableSoldiers / nation.soldiers)) : 0;
 
-    // 3. Ekspansja na wolny ląd
-    if (neutralTarget && fillRatio >= 0.38) {
-      const pct = fillRatio > 0.7 ? 0.33 : 0.26;
+    if (nation.soldiers < 110) return;
+
+    // 3. Ekspansja na wolny ląd (wczesna ekspansja może startować nieco niżej, z zachowaniem rezerwy)
+    const neutralTrigger = nation.tileCount < 220 ? Math.min(0.44, triggerRatio) : triggerRatio * 0.85;
+    if (neutralTarget && fillRatio >= neutralTrigger && maxSafeSendPct >= 0.14) {
+      const pct = Math.min(maxSafeSendPct, fillRatio > 0.72 ? 0.34 : 0.26);
       sim.launchAttackForFaction(nation.id, neutralTarget.x, neutralTarget.y, pct);
       return;
     }
 
-    // 4. Podbój sąsiednich Zwykłych Botów
+    // Wymagaj osiągnięcia progu `triggerRatio` (50–60%) oraz zapasu ponad `reserveRatio` (30–40%)
+    if (fillRatio < triggerRatio || maxSafeSendPct < 0.16) return;
+
+    // 4. Priorytetowe czyszczenie sąsiednich Zwykłych Botów o NAJNIŻSZEJ gęstości (`troops / tiles`)
     let bestBotContact = null;
-    let bestBotScore = -Infinity;
+    let lowestBotDensity = Infinity;
     for (const [targetId, contact] of neighbors.entries()) {
       const target = sim.factions.get(targetId);
       if (!target || target.type !== 'bot' || target.tileCount <= 0) continue;
-      const ratio = nation.soldiers / Math.max(50, target.soldiers);
-      if (ratio >= 1.22 && ratio > bestBotScore) {
-        bestBotScore = ratio;
+      const ratio = disposableSoldiers / Math.max(45, target.soldiers);
+      if (ratio < 1.05) continue;
+      const density = target.soldiers / Math.max(1, target.tileCount);
+      if (density < lowestBotDensity) {
+        lowestBotDensity = density;
         bestBotContact = contact;
       }
     }
 
-    if (bestBotContact && fillRatio >= 0.42) {
-      sim.launchAttackForFaction(nation.id, bestBotContact.x, bestBotContact.y, 0.38);
+    if (bestBotContact) {
+      const sendPct = Math.min(maxSafeSendPct, 0.38);
+      sim.launchAttackForFaction(nation.id, bestBotContact.x, bestBotContact.y, sendPct);
       return;
     }
 
-    // 5. Realne wojny między Nacjami kierowane osobowością (aggressive / expansionist / diplomatic)
-    if (fillRatio < 0.48) return;
-
+    // 5. Realne wojny między Nacjami (z uwzględnieniem Zdrajców i wskazanego celu QuickChatu sojusznika)
     const personality = nation.personality || 'expansionist';
     const personalityBias =
       personality === 'aggressive' ? -0.14 : personality === 'diplomatic' ? 0.12 : -0.05;
+    const nowSec = sim.elapsedSeconds;
+    const activeAllyTarget =
+      nation.allyTargetId && nowSec < (nation.allyTargetUntil || 0) ? nation.allyTargetId : null;
 
     let bestEnemyContact = null;
     let bestEnemyScore = -Infinity;
     let bestEnemyIsNation = false;
     const isShieldActive = sim.spawnShieldRemaining > 0;
     const baseThreshold = (isShieldActive ? 1.24 : 1.14) + personalityBias;
-    const minAdvantage = Math.max(0.95, baseThreshold / Math.max(0.8, aggression));
+    const minAdvantage = Math.max(0.92, baseThreshold / Math.max(0.8, aggression));
 
     for (const [targetId, contact] of neighbors.entries()) {
       const target = sim.factions.get(targetId);
       if (!target || target.tileCount <= 0) continue;
-      if (sim.diplomacy.isAllied(nation.id, targetId, sim.elapsedSeconds)) continue;
+      if (sim.diplomacy.isAllied(nation.id, targetId, nowSec)) continue;
       if (targetId === PLAYER_ID && isShieldActive) continue;
 
       // Garnizony Miast to twierdze mid/late-game: Nacja atakuje je dopiero gdy jest wyraźnie silniejsza
@@ -279,15 +297,17 @@ export class AIController {
       const rel = sim.diplomacy.getRelation(nation.id, targetId);
       const warBonus = rel.status === 'war' ? 0.4 : 0;
       const targetBusyBonus = target.activeAttackCount > 0 ? 0.18 : 0;
+      const traitorBonus = sim.diplomacy.isTraitor(targetId, nowSec) ? 0.65 : 0;
+      const coopPingBonus = activeAllyTarget === targetId ? 1.05 : 0;
       const ratio = nation.soldiers / Math.max(85, target.soldiers);
-      const effectiveRatio = ratio + warBonus + targetBusyBonus;
+      const effectiveRatio = ratio + warBonus + targetBusyBonus + traitorBonus + coopPingBonus;
       const borderWeight = Math.min(0.4, contact.contacts * 0.024);
       const score = effectiveRatio + borderWeight;
 
       const desperateExpand =
         target.type !== 'garrison' &&
         personality !== 'diplomatic' &&
-        fillRatio >= 0.76 &&
+        fillRatio >= 0.78 &&
         ratio >= 0.98;
 
       if ((effectiveRatio >= minAdvantage || desperateExpand) && score > bestEnemyScore) {
@@ -298,18 +318,19 @@ export class AIController {
     }
 
     if (bestEnemyContact) {
-      const sendPct = fillRatio >= 0.76 ? 0.5 : bestEnemyIsNation ? 0.44 : 0.42;
+      const desiredPct = fillRatio >= 0.76 ? 0.46 : bestEnemyIsNation ? 0.4 : 0.36;
+      const sendPct = Math.min(maxSafeSendPct, desiredPct);
       sim.launchAttackForFaction(nation.id, bestEnemyContact.x, bestEnemyContact.y, sendPct);
       return;
     }
 
     // 6. Desanty morskie AI (nadmorskie Nacje potrafią przepływać cieśniny na pobliskie wyspy i brzegi!)
-    this.considerNationNavalLanding(sim, nation, fillRatio, neutralTarget);
+    this.considerNationNavalLanding(sim, nation, fillRatio, neutralTarget, maxSafeSendPct);
   }
 
-  considerNationNavalLanding(sim, nation, fillRatio, hasNeutralBorder) {
+  considerNationNavalLanding(sim, nation, fillRatio, hasNeutralBorder, maxSafeSendPct = 0.35) {
     if (!sim.naval || !sim.mapData) return;
-    if (fillRatio < 0.54 || nation.soldiers < 240) return;
+    if (fillRatio < 0.56 || nation.soldiers < 240 || maxSafeSendPct < 0.16) return;
     if (sim.naval.countActiveTransportsForFaction(nation.id) >= 1) return;
     if (sim.naval.transports.length >= 16) return;
 
@@ -350,13 +371,22 @@ export class AIController {
         if (targetFac.type === 'nation' && targetFac.soldiers > nation.soldiers * 0.92) continue;
       }
 
-      const res = sim.launchAttackForFaction(nation.id, tx, ty, 0.36);
+      const sendPct = Math.min(maxSafeSendPct, 0.34);
+      const res = sim.launchAttackForFaction(nation.id, tx, ty, sendPct);
       if (res.ok) return;
     }
   }
 
+  /**
+   * Ocena opłacalności budynku AI (FrontWars): `gold >= cost * Math.min(owned + 1, 5)`.
+   */
+  canNationAffordBuilding(gold, cost, ownedCount) {
+    const mult = Math.min(Math.max(0, ownedCount) + 1, 5);
+    return gold >= cost * mult;
+  }
+
   considerNationBuildings(sim, nation) {
-    // 0. Jeśli Nacja spełniła pełne wymagania (terytorium + 2 Miasta + 4200 złota), zakłada Stolicę!
+    // 0. Jeśli Nacja spełniła pełne wymagania (terytorium + 2 Miasta + 9000 złota), zakłada Stolicę!
     if (sim.canFactionFoundCapital(nation)) {
       let spot = null;
       if (
@@ -366,7 +396,7 @@ export class AIController {
       ) {
         spot = { x: nation.homeLandmark.x, y: nation.homeLandmark.y };
       } else {
-        spot = sim.findInteriorSpotForFaction(nation, 14);
+        spot = sim.findInteriorSpotForFaction(nation, 14, 'city');
       }
       if (spot) {
         sim.foundCapitalForFaction(nation.id, spot.x, spot.y);
@@ -376,11 +406,14 @@ export class AIController {
 
     if (nation.tileCount < 240) return;
 
-    // 1. Miasta (priorytet na pierwsze 2 Miasta, żeby otworzyć drogę do Stolicy)
+    // 1. Miasta (ocena `cost * Math.min(owned + 1, 5)`)
     const cityLimit = sim.getBuildingLimitForFaction(nation, 'city');
     const cityCost = sim.getBuildingCostForFaction(nation, 'city');
-    if (nation.cities.length < cityLimit && nation.gold >= cityCost * 1.05) {
-      const spot = sim.findInteriorSpotForFaction(nation, 14);
+    if (
+      nation.cities.length < cityLimit &&
+      this.canNationAffordBuilding(nation.gold, cityCost, nation.cities.length)
+    ) {
+      const spot = sim.findInteriorSpotForFaction(nation, 14, 'city');
       if (spot) {
         sim.buildStructureForFaction(nation.id, 'city', spot.x, spot.y);
         return;
@@ -393,9 +426,9 @@ export class AIController {
     if (
       nation.cities.length >= 1 &&
       nation.factories.length < factoryLimit &&
-      nation.gold >= factoryCost * 1.1
+      this.canNationAffordBuilding(nation.gold, factoryCost, nation.factories.length)
     ) {
-      const spot = sim.findInteriorSpotForFaction(nation, 14);
+      const spot = sim.findInteriorSpotForFaction(nation, 14, 'factory');
       if (spot) {
         sim.buildStructureForFaction(nation.id, 'factory', spot.x, spot.y);
         return;
@@ -423,7 +456,7 @@ export class AIController {
       nation.techs.has('naval_ports') &&
       nation.cities.length >= 1 &&
       portCount < portLimit &&
-      nation.gold >= portCost * 1.12
+      this.canNationAffordBuilding(nation.gold, portCost, portCount)
     ) {
       const coastalSpot = sim.findCoastalPortSpotForFaction(nation);
       if (coastalSpot) {
@@ -435,7 +468,11 @@ export class AIController {
     // 3. Forty przy granicy (w ramach limitu terytorialnego)
     const fortLimit = sim.getBuildingLimitForFaction(nation, 'fort');
     const fortCost = sim.getBuildingCostForFaction(nation, 'fort');
-    if (nation.forts.length < fortLimit && nation.tileCount >= 380 && nation.gold >= fortCost * 1.15) {
+    if (
+      nation.forts.length < fortLimit &&
+      nation.tileCount >= 380 &&
+      this.canNationAffordBuilding(nation.gold, fortCost, nation.forts.length)
+    ) {
       const spot = sim.findBorderFortSpotForFaction(nation);
       if (spot) {
         sim.buildStructureForFaction(nation.id, 'fort', spot.x, spot.y);
@@ -450,13 +487,14 @@ export class AIController {
     const maxAllies = nation.personality === 'diplomatic' ? 2 : 1;
     if (sim.diplomacy.countAllies(nation.id, nowSec) >= maxAllies) return;
 
-    // 1. Oferta sojuszu dla Gracza — WYŁĄCZNIE od graniczącej Nacji!
+    // 1. Oferta sojuszu dla Gracza — WYŁĄCZNIE od graniczącej Nacji (i nigdy dla Zdrajcy!)
     const player = sim.getPlayerFaction();
     if (
       player &&
       player.tileCount > 0 &&
       neighbors.has(PLAYER_ID) &&
-      !sim.diplomacy.isAllied(nation.id, PLAYER_ID, nowSec)
+      !sim.diplomacy.isAllied(nation.id, PLAYER_ID, nowSec) &&
+      !sim.diplomacy.isTraitor(PLAYER_ID, nowSec)
     ) {
       const rel = sim.diplomacy.getRelation(nation.id, PLAYER_ID);
       if (rel.status !== 'war' && rel.attitude >= 0) {
@@ -476,13 +514,14 @@ export class AIController {
       }
     }
 
-    // 2. Sporadyczne naturalne sojusze między sąsiednimi dyplomatycznymi Nacjami (maks. 1–2 sojuszników)
+    // 2. Sporadyczne naturalne sojusze między sąsiednimi dyplomatycznymi Nacjami (bez Zdrajców)
     if (nation.personality === 'diplomatic' && sim.rng() < 0.012) {
       for (const targetId of neighbors.keys()) {
         if (targetId === PLAYER_ID) continue;
         const other = sim.factions.get(targetId);
         if (!other || other.type !== 'nation' || other.tileCount <= 0) continue;
         if (sim.diplomacy.isAllied(nation.id, other.id, nowSec)) continue;
+        if (sim.diplomacy.isTraitor(other.id, nowSec)) continue;
         const otherMax = other.personality === 'diplomatic' ? 2 : 1;
         if (sim.diplomacy.countAllies(other.id, nowSec) >= otherMax) continue;
         const rel = sim.diplomacy.getRelation(nation.id, other.id);

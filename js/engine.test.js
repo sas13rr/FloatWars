@@ -36,6 +36,7 @@ import {
   generateExtraNationName,
   getDefaultBotCountForMap,
   getDefaultNationCountForMap,
+  getMapParticipantLimits,
   getMaxNationsForMap,
   getMinBotCountForMap,
   getPlayerSlotsConfigForMap,
@@ -76,6 +77,7 @@ import {
   GLOBAL_OFFER_COOLDOWN_SEC,
   MAX_PENDING_OFFERS,
   REJECT_COOLDOWN_SEC,
+  TRAITOR_DURATION_SEC,
   formatAllianceTimer,
 } from './diplomacy.js';
 import {
@@ -86,9 +88,11 @@ import {
   findLandRailPath,
 } from './railways.js';
 import {
+  MAX_TRANSPORTS_PER_FACTION,
   MAX_WATER_ASTAR_PER_TICK,
   NAVAL_CANCEL_REFUND_RATIO,
   PORT_SPEED_BONUS_MULT,
+  TRADE_SHIP_SPEED,
   TRANSPORT_BASE_SPEED,
   computeTradeShipGold,
   findWaterPath,
@@ -120,10 +124,16 @@ import {
   CITY_POP_BONUS,
   FACTORY_GOLD_STEP,
   FORT_BASE_RADIUS,
+  FORT_MIN_SPACING_FORT,
+  FORT_MIN_SPACING_OTHER,
   GRAND_CITY_UPGRADE_COST,
   GameSimulation,
   PLAYER_ID,
+  RETREAT_TROOP_LOSS_RATIO,
   SPAWN_SHIELD_SECONDS,
+  TINY_FACTION_COLLAPSE_TILES,
+  TRAITOR_ADVANCE_SPEED_MULT,
+  TRAITOR_DEFENSE_MULT,
   VICTORY_LAND_PERCENT,
   computeBuildingCost,
   computeBuildingLimit,
@@ -410,33 +420,35 @@ test('formatCapitalsCountPl and room code helpers work accurately', () => {
   assert.equal(isValidRoomCode(code), true);
 });
 
-test('aiConfig scales up to 400 Bots (with per-map minimums), 80 Nations, 4 AI difficulties, real countries, and rebalanced Bot/Nation stats', () => {
+test('aiConfig scales up to 400 Bots (with dynamic per-map limits), 75 Nations, 4 AI difficulties, real countries, and rebalanced Bot/Nation stats', () => {
   assert.equal(MAX_BOT_COUNT, 400);
-  assert.equal(MAX_NATION_COUNT, 80);
+  assert.equal(MAX_NATION_COUNT, 75);
   assert.equal(Object.keys(AI_DIFFICULTIES).length, 4);
   assert.equal(AI_DIFFICULTIES.peaceful.statMultiplier, 0.8);
   assert.equal(AI_DIFFICULTIES.balanced.statMultiplier, 1.0);
   assert.equal(AI_DIFFICULTIES.hard.statMultiplier, 1.3);
   assert.equal(AI_DIFFICULTIES.impossible.statMultiplier, 1.65);
 
-  assert.equal(getMinBotCountForMap('world-large'), 80);
-  assert.equal(getMinBotCountForMap('europe-large'), 80);
-  assert.equal(getMinBotCountForMap('europe-west'), 40);
-  assert.equal(getMinBotCountForMap('europe-east'), 40);
-  assert.equal(getMinBotCountForMap('oceania'), 40);
-  assert.equal(getMinBotCountForMap('world-small'), 20);
+  const worldLargeLim = getMapParticipantLimits('world-large', 1);
+  const europeLargeLim = getMapParticipantLimits('europe-large', 1);
+  const europeWestLim = getMapParticipantLimits('europe-west', 1);
+  const oceaniaLim = getMapParticipantLimits('oceania', 1);
+  const worldSmallLim = getMapParticipantLimits('world-small', 1);
 
-  assert.equal(getDefaultBotCountForMap('world-large'), 220);
-  assert.equal(getDefaultBotCountForMap('europe-large'), 180);
-  assert.equal(getDefaultBotCountForMap('europe'), 180);
-  assert.equal(getDefaultBotCountForMap('europe-west'), 90);
-  assert.equal(getDefaultBotCountForMap('world-small'), 60);
+  assert.ok(worldLargeLim.minBots >= 15 && worldLargeLim.minBots <= 60);
+  assert.ok(worldLargeLim.maxBots >= 300 && worldLargeLim.maxBots <= MAX_BOT_COUNT);
+  assert.ok(europeLargeLim.maxBots >= 260 && europeLargeLim.maxBots <= MAX_BOT_COUNT);
+  assert.ok(oceaniaLim.maxBots <= 190 && oceaniaLim.maxBots >= oceaniaLim.minBots);
+  assert.ok(oceaniaLim.maxNations >= 10 && oceaniaLim.maxNations <= 18);
+  assert.ok(europeWestLim.maxNations >= 16 && europeWestLim.maxNations <= 32);
+  assert.ok(worldLargeLim.maxNations >= 50 && worldLargeLim.maxNations <= MAX_NATION_COUNT);
+  assert.equal(worldSmallLim.minNations, 0);
 
-  assert.equal(getMaxNationsForMap(), 80);
-  assert.equal(getDefaultNationCountForMap('world-large'), 35);
-  assert.equal(getDefaultNationCountForMap('europe-large'), 30);
-  assert.equal(getDefaultNationCountForMap('europe-west'), 18);
-  assert.equal(getDefaultNationCountForMap('world-small'), 16);
+  assert.equal(getMinBotCountForMap('world-large'), worldLargeLim.minBots);
+  assert.equal(getDefaultBotCountForMap('world-large'), worldLargeLim.defaultBots);
+  assert.equal(getDefaultBotCountForMap('europe'), europeLargeLim.defaultBots);
+  assert.equal(getMaxNationsForMap('world-large'), worldLargeLim.maxNations);
+  assert.equal(getDefaultNationCountForMap('world-large'), worldLargeLim.defaultNations);
 
   const pColor = pickAutoPlayerColor('Dowódca');
   assert.equal(pColor.flag.length, 3);
@@ -466,7 +478,7 @@ test('aiConfig scales up to 400 Bots (with per-map minimums), 80 Nations, 4 AI d
   assert.equal(selectNationCapitals(europeCaps, 6).length, 6);
 });
 
-test('LobbyManager supports per-map min..400 bots, 0-80 nations, scaled maxPlayers (up to 100), and 4 AI difficulty tiers', () => {
+test('LobbyManager dynamically enforces per-map bot/nation limits from land area + player slots and supports disabling Nations', () => {
   const store = new Map();
   const fakeStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -482,53 +494,58 @@ test('LobbyManager supports per-map min..400 bots, 0-80 nations, scaled maxPlaye
   const lobby = mgr.openLobby({ mode: 'create', mapId: 'europe-large' });
   assert.equal(lobby.showPlayerSlots, true, 'Create lobby must show multiplayer player slots');
   assert.equal(lobby.visibility, 'private');
-  assert.equal(lobby.settings.botCount, 180);
-  assert.equal(lobby.minBotsForMap, 80);
-  assert.equal(lobby.settings.nationCount, 30);
   assert.equal(lobby.settings.difficulty, 'balanced');
-  assert.equal(lobby.maxNationsForMap, MAX_NATION_COUNT);
   assert.equal(lobby.minPlayersForMap, 2);
   assert.equal(lobby.maxPlayersForMap, 80);
   assert.equal(lobby.maxSlots, 40);
   assert.equal(lobby.settings.maxPlayers, 40);
 
-  mgr.setMaxPlayers(48);
-  assert.equal(lobby.maxSlots, 48);
-  assert.equal(lobby.settings.maxPlayers, 48);
+  const euExpected = getMapParticipantLimits('europe-large', 40);
+  assert.equal(lobby.minBotsForMap, euExpected.minBots);
+  assert.equal(lobby.maxNationsForMap, euExpected.maxNations);
+  assert.equal(lobby.settings.nationCount, euExpected.defaultNations);
+  assert.ok(lobby.settings.botCount >= lobby.minBotsForMap && lobby.settings.botCount <= lobby.maxBotsForMap);
+
+  const maxNationsAt40 = lobby.maxNationsForMap;
+  mgr.setMaxPlayers(80);
+  assert.equal(lobby.maxSlots, 80);
+  assert.ok(lobby.maxNationsForMap <= maxNationsAt40, 'More player slots must shrink or cap max Nations');
   mgr.setMaxPlayers(999);
   assert.equal(lobby.maxSlots, 80);
   mgr.setMaxPlayers(1);
   assert.equal(lobby.maxSlots, 2);
 
   mgr.setBotCount(500);
-  assert.equal(lobby.settings.botCount, MAX_BOT_COUNT);
+  assert.equal(lobby.settings.botCount, lobby.maxBotsForMap);
   mgr.setBotCount(-5);
-  assert.equal(lobby.settings.botCount, 80, 'europe-large must enforce minBotsForMap=80');
+  assert.equal(lobby.settings.botCount, lobby.minBotsForMap, 'Bots can never be disabled below map minBots');
+
+  // Przełącznik Wyłącz Nacje (0 Nacji) + ponowne włączenie
+  mgr.setNationsEnabled(false);
+  assert.equal(lobby.settings.nationCount, 0);
+  assert.equal(lobby.settings.nationsDisabled, true);
+  mgr.setNationsEnabled(true);
+  assert.ok(lobby.settings.nationCount >= 1);
+  assert.equal(lobby.settings.nationsDisabled, false);
 
   mgr.setNationCount(99);
-  assert.equal(lobby.settings.nationCount, 80);
-  mgr.setNationCount(65);
-  assert.equal(lobby.settings.nationCount, 65);
+  assert.equal(lobby.settings.nationCount, lobby.maxNationsForMap);
+
+  mgr.setMapId('oceania');
+  assert.ok(lobby.maxNationsForMap <= 18, `Oceania must cap Nations realistically, got ${lobby.maxNationsForMap}`);
+  assert.ok(lobby.maxBotsForMap <= 190, `Oceania must cap Bots realistically, got ${lobby.maxBotsForMap}`);
 
   mgr.setMapId('world-large');
-  assert.equal(lobby.settings.botCount, 220);
-  assert.equal(lobby.minBotsForMap, 80);
-  assert.equal(lobby.settings.nationCount, 35);
-  assert.equal(lobby.maxNationsForMap, 80);
   assert.equal(lobby.maxPlayersForMap, 100);
   assert.equal(lobby.maxSlots, 50);
   mgr.setMaxPlayers(100);
   assert.equal(lobby.maxSlots, 100);
 
   mgr.setMapId('world-small');
-  assert.equal(lobby.minBotsForMap, 20);
-  assert.equal(lobby.maxNationsForMap, 80);
   assert.equal(lobby.maxPlayersForMap, 30);
   assert.equal(lobby.maxSlots, 16);
   mgr.setBotCount(0);
-  assert.equal(lobby.settings.botCount, 20, 'world-small must enforce minBotsForMap=20');
-  mgr.setNationCount(80);
-  assert.equal(lobby.settings.nationCount, 80);
+  assert.equal(lobby.settings.botCount, lobby.minBotsForMap, 'world-small must enforce minBotsForMap');
 
   mgr.setDifficulty('impossible');
   assert.equal(lobby.settings.difficulty, 'impossible');
@@ -671,9 +688,11 @@ test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher build
   assert.equal(formatRate(1110), '+1.11K/s');
   assert.equal(formatMatchTime(76), '1m 16s');
 
-  // Wyraźnie wyższe ceny bazowe Cegły 5.5 + skalowanie ×2.1 oraz rabat -15% z eco_3
+  // Wyraźnie wyższe ceny bazowe Cegły 5.5 + skalowanie ×2.1 oraz odstęp 15px (Patch 5.6)
   assert.equal(BUILDING_COST_SCALING, 2.1);
-  assert.equal(BUILDING_MIN_SPACING, 17);
+  assert.equal(BUILDING_MIN_SPACING, 15);
+  assert.equal(FORT_MIN_SPACING_OTHER, 7);
+  assert.equal(FORT_MIN_SPACING_FORT, 12);
   assert.equal(BUILDING_BASE_COSTS.city, 2400);
   assert.equal(BUILDING_BASE_COSTS.fort, 1850);
   assert.equal(BUILDING_BASE_COSTS.factory, 2200);
@@ -719,16 +738,16 @@ test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher build
   assert.equal(gain1, CITY_POP_BONUS);
   assert.ok(gain2 < gain1, 'Additional Cities must have diminishing returns');
 
-  // Dynamiczna krzywa logistyczna (+22% względem Cegły 5): przy maxPop=10000 szczyt ~195/s
+  // Krzywa sweet-spot FrontWars (szczyt przy ~41–42% zapełnienia)
   const growthLow = computeTroopGrowthPerSec(10000 * 0.05, 10000, false);
-  const growthMid = computeTroopGrowthPerSec(10000 * 0.45, 10000, false);
+  const growthSweet = computeTroopGrowthPerSec(10000 * 0.42, 10000, false);
   const growthHigh = computeTroopGrowthPerSec(10000 * 0.95, 10000, false);
-  assert.ok(growthMid > growthLow * 2);
-  assert.ok(growthMid > growthHigh * 2);
-  assert.ok(growthMid >= 165 && growthMid <= 255, `Brick 5.5 peak growth at 10K maxPop should be ~195/s, got ${growthMid}`);
+  assert.ok(growthSweet > growthLow * 1.5, 'Sweet spot ~42% should grow much faster than 5% fill');
+  assert.ok(growthSweet > growthHigh * 2.5, 'Sweet spot ~42% should grow much faster than 95% fill');
+  assert.ok(growthSweet >= 145 && growthSweet <= 260, `Sweet-spot growth at 10K maxPop should be ~190/s, got ${growthSweet}`);
 
-  const growthWithCap = computeTroopGrowthPerSec(10000 * 0.45, 10000, true);
-  assert.ok(Math.abs(growthWithCap - growthMid * CAPITAL_GROWTH_MULT) < 0.05);
+  const growthWithCap = computeTroopGrowthPerSec(10000 * 0.42, 10000, true);
+  assert.ok(Math.abs(growthWithCap - growthSweet * CAPITAL_GROWTH_MULT) < 0.05);
 
   // Dynamiczniejszy przychód złota (+23% względem Cegły 5)
   const goldNoFac = computeGoldPerSec(3000, 4000, 0, false, 1.0);
@@ -797,11 +816,11 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   assert.equal(city1.cost, BUILDING_BASE_COSTS.city);
   assert.equal(sim.getNextBuildingCost('city'), 5040);
 
-  // Zbyt blisko pierwszego Miasta (< 17 px) -> zablokowane
+  // Zbyt blisko pierwszego Miasta (< 15 px) -> zablokowane
   const tooClose = sim.buildPlayerCity(30, 45);
   assert.equal(tooClose.ok, false);
 
-  // Drugie Miasto w prawidłowym odstępie (>= 17 px)
+  // Drugie Miasto w prawidłowym odstępie (>= 15 px)
   const city2 = sim.buildPlayerCity(56, 45);
   assert.equal(city2.ok, true);
 
@@ -1245,10 +1264,23 @@ test('Brick 4: Water A* routing, coastal Port validation, Naval Landings + 85% c
   const sentTroops = landing1.transport.troops;
   assert.equal(player.soldiers, soldiersBeforeLaunch - sentTroops);
 
+  // Anulowanie statku desantowego: statek fizycznie zawraca do brzegu startowego i zwraca wojsko po powrocie (Patch 5.6)
+  const soldiersBeforeReturn = player.soldiers;
   const cancelRes = sim.cancelNavalTransport(landing1.transport.id);
   assert.equal(cancelRes.ok, true);
-  assert.equal(cancelRes.refunded, Math.floor(sentTroops * NAVAL_CANCEL_REFUND_RATIO));
-  assert.equal(sim.naval.transports.length, 0);
+  assert.equal(cancelRes.returning, true);
+  assert.equal(sim.naval.transports.length, 1);
+  assert.equal(sim.naval.transports[0].returning, true);
+
+  for (let i = 0; i < 60; i += 1) {
+    sim.stepSimulation(0.1);
+    if (sim.naval.transports.length === 0) break;
+  }
+  assert.equal(sim.naval.transports.length, 0, 'Returning transport must finish docking at home shore');
+  assert.ok(
+    player.soldiers >= soldiersBeforeReturn + Math.floor(sentTroops * NAVAL_CANCEL_REFUND_RATIO) - 5,
+    'Returning transport must refund troops upon reaching home shore'
+  );
 
   // 4. Zbuduj 2 Porty na wybrzeżu -> premia +35% prędkości desantu oraz kolejkowany szlak handlu morskiego
   const portA = sim.buildPlayerPort(54, 24);
@@ -1275,9 +1307,9 @@ test('Brick 4: Water A* routing, coastal Port validation, Naval Landings + 85% c
   assert.ok(sim.naval.tradeRoutes.length >= 1, 'Two coastal Ports connected by sea should establish a trade route');
   assert.ok(sim.naval.tradeShips.length >= 1, 'Active maritime trade route should dispatch a merchant ship');
 
-  // Symuluj rejs statku desantowego przez cieśninę aż do lądowania oraz dostawę handlową
+  // Symuluj rejs statku desantowego (o 50% wolniejszego w Patch 5.6) przez cieśninę aż do lądowania oraz dostawę handlową
   let reachedEastContinent = false;
-  for (let i = 0; i < 80; i += 1) {
+  for (let i = 0; i < 180; i += 1) {
     sim.stepSimulation(0.1);
     if (sim.ownerGrid[24 * width + 86] === PLAYER_ID || sim.ownerGrid[24 * width + 87] === PLAYER_ID) {
       reachedEastContinent = true;
@@ -1996,15 +2028,23 @@ test('Pre-Brick-6 Patch: Real Geography for Nations (lat/lon -> true countries +
   const au = pickRealCountryForLocation(-33.86, 151.2, null, usedIds, usedNames);
   assert.equal(au.name, 'Australia');
 
-  // Gdy wszystkie państwa w regionie są zużyte, fallback tworzy regionalny kierunek (np. Północna Francja), a NIE kraj z innego kontynentu
-  const allCountryIds = new Set(REAL_COUNTRIES.map((c) => c.id));
-  const allCountryNames = new Set(REAL_COUNTRIES.map((c) => c.name));
-  const regionalFallback = pickRealCountryForLocation(49.5, 2.5, euWest.bounds, allCountryIds, allCountryNames);
-  assert.ok(
-    regionalFallback.name.includes('Francja') || regionalFallback.name.includes('Belgia') || regionalFallback.name.includes('Luksemburg'),
-    `Expected Western European directional fallback near Paris, got "${regionalFallback.name}"`
+  // Gdy pula regionu jest pełna, wybiera najbliższe wolne prawdziwe państwo bez numerowanych/kierunkowych klonów (Patch 5.6)
+  const euRegional = new Set(
+    REAL_COUNTRIES.filter(
+      (c) =>
+        c.lon >= euWest.bounds.minLon - 5 &&
+        c.lon <= euWest.bounds.maxLon + 5 &&
+        c.lat >= euWest.bounds.minLat - 5 &&
+        c.lat <= euWest.bounds.maxLat + 5
+    ).map((c) => c.id)
   );
-  assert.ok(!regionalFallback.name.includes('Australia') && !regionalFallback.name.includes('Japonia'));
+  const euRegionalNames = new Set(
+    REAL_COUNTRIES.filter((c) => euRegional.has(c.id)).map((c) => c.name)
+  );
+  const neighborFallback = pickRealCountryForLocation(49.5, 2.5, euWest.bounds, euRegional, euRegionalNames);
+  assert.ok(neighborFallback.name.length > 0);
+  assert.ok(!/\d+$/.test(neighborFallback.name), `Fallback country must not have numeric suffix: "${neighborFallback.name}"`);
+  assert.ok(!neighborFallback.name.startsWith('Północna '), `Fallback country must not have directional clone prefix: "${neighborFallback.name}"`);
 
   // 3. Losowane Garnizony stoją na prawdziwych współrzędnych geograficznych (bez rozrzucania Warszawy na środek Hiszpanii)
   const euWestMap = {
@@ -2036,5 +2076,233 @@ test('Pre-Brick-6 Patch: Real Geography for Nations (lat/lon -> true countries +
   assert.equal(cloud.label, 'Tryb lokalny');
 });
 
+test('Patch 5.6: Retreat 25% penalty, <30 tile instant collapse, 30s Traitor status, Embargo, and QuickChat', () => {
+  assert.equal(TINY_FACTION_COLLAPSE_TILES, 30);
+  assert.equal(RETREAT_TROOP_LOSS_RATIO, 0.25);
+  assert.equal(TRAITOR_DURATION_SEC, 30);
+  assert.equal(TRAITOR_DEFENSE_MULT, 0.5);
+  assert.equal(TRAITOR_ADVANCE_SPEED_MULT, 0.72);
 
+  const map = createSyntheticMap(140, 120, 2);
+  const sim = new GameSimulation();
+  sim.startMatch(map, {
+    playerNick: 'Strateg56',
+    spawnPoint: { x: 26, y: 60 },
+    botCount: 2,
+    nationCount: 2,
+    difficulty: 'balanced',
+    gameSpeed: 'normal',
+    seed: 5601,
+    randomizeGarrisons: false,
+  });
+  sim.spawnShieldRemaining = 0;
 
+  const player = sim.getPlayerFaction();
+  const nations = [...sim.factions.values()].filter((f) => f.type === 'nation');
+  assert.ok(nations.length >= 2);
+  const enemy = nations[0];
+  const ally = nations[1];
+
+  // Stwórz wspólną granicę z enemy oraz zachowaj neutralny teren na południu i osobne terytorium dla ally
+  for (let y = 30; y <= 72; y += 1) {
+    for (let x = 15; x <= 50; x += 1) sim.claimPixel(y * map.width + x, PLAYER_ID, false);
+    for (let x = 51; x <= 82; x += 1) sim.claimPixel(y * map.width + x, enemy.id, false);
+  }
+  for (let y = 30; y <= 60; y += 1) {
+    for (let x = 92; x <= 112; x += 1) sim.claimPixel(y * map.width + x, ally.id, false);
+  }
+  sim.recomputeFactionStats(player);
+  sim.recomputeFactionStats(enemy);
+  sim.recomputeFactionStats(ally);
+
+  // 1. Kara 25% przy wycofaniu ataku przeciwko innej frakcji vs 0% na neutralnym lądzie
+  player.soldiers = 4000;
+  const enemyAtk = sim.launchAttackForFaction(PLAYER_ID, 56, 50, 0.25); // 1000 żołnierzy
+  assert.equal(enemyAtk.ok, true);
+  const sentEnemy = enemyAtk.attack.troopsRemaining;
+  const soldiersAfterEnemyLaunch = player.soldiers;
+  const retreatRes = sim.cancelAttack(enemyAtk.attack.id);
+  assert.equal(retreatRes.ok, true);
+  assert.equal(retreatRes.lost, Math.floor(sentEnemy * 0.25));
+  assert.equal(retreatRes.refunded, sentEnemy - retreatRes.lost);
+  assert.equal(player.soldiers, Math.min(player.maxSoldiers, soldiersAfterEnemyLaunch + retreatRes.refunded));
+
+  // Neutralny atak -> brak kary przy anulowaniu
+  const neutralAtk = sim.launchAttackForFaction(PLAYER_ID, 30, 95, 0.25);
+  assert.equal(neutralAtk.ok, true);
+  const neutralCancel = sim.cancelAttack(neutralAtk.attack.id);
+  assert.equal(neutralCancel.ok, true);
+  assert.equal(neutralCancel.lost, 0, 'Canceling attack against neutral land must not lose troops');
+
+  // 2. Zerwanie sojuszu nadaje 30s status Zdrajcy (Traitor), blokuje kolejne sojusze i nakłada embargo/karę obrony
+  sim.diplomacy.formAlliance(PLAYER_ID, ally.id, sim.elapsedSeconds);
+  assert.equal(sim.diplomacy.isAllied(PLAYER_ID, ally.id, sim.elapsedSeconds), true);
+  const breakRes = sim.breakAllianceWithNation(ally.id);
+  assert.equal(breakRes.ok, true);
+  assert.equal(sim.diplomacy.isTraitor(PLAYER_ID, sim.elapsedSeconds), true);
+  assert.ok(sim.diplomacy.getTraitorRemaining(PLAYER_ID, sim.elapsedSeconds) >= 29);
+
+  // AI odrzuca ofertę sojuszu od Zdrajcy
+  const traitorOffer = sim.proposeAllianceToNation(enemy.id);
+  assert.equal(traitorOffer.accepted, false);
+  assert.ok(traitorOffer.message.includes('Zdrajcy'), `Expected traitor rejection message, got: ${traitorOffer.message}`);
+
+  // 3. Wojna z enemy automatycznie nakłada Embargo i blokuje handel; ręczne Embargo na neutralnej Nacji przełącza blokadę handlu
+  assert.equal(sim.diplomacy.hasEmbargo(PLAYER_ID, enemy.id), true, 'War with enemy must auto-enable Embargo');
+  assert.equal(sim.diplomacy.isTradeBlocked(PLAYER_ID, enemy.id), true);
+
+  // Zresetuj relację z ally do neutralnej, aby zweryfikować ręczne Embargo 0 -> 1 -> 0
+  sim.diplomacy.setEmbargo(ally.id, PLAYER_ID, false);
+  sim.diplomacy.setEmbargo(PLAYER_ID, ally.id, false);
+  assert.equal(sim.diplomacy.isTradeBlocked(PLAYER_ID, ally.id), false);
+
+  const embOn = sim.toggleEmbargoWithNation(ally.id);
+  assert.equal(embOn.ok, true);
+  assert.equal(embOn.active, true);
+  assert.equal(sim.diplomacy.hasEmbargo(PLAYER_ID, ally.id), true);
+  assert.equal(sim.diplomacy.isTradeBlocked(PLAYER_ID, ally.id), true);
+
+  const embOff = sim.toggleEmbargoWithNation(ally.id);
+  assert.equal(embOff.ok, true);
+  assert.equal(embOff.active, false);
+  assert.equal(sim.diplomacy.hasEmbargo(PLAYER_ID, ally.id), false);
+  assert.equal(sim.diplomacy.isTradeBlocked(PLAYER_ID, ally.id), false);
+
+  // 4. Szybki Czat (4 komunikaty dyplomatyczne)
+  sim.diplomacy.traitorUntil.clear();
+  sim.diplomacy.formAlliance(PLAYER_ID, ally.id, sim.elapsedSeconds);
+  const qcAtk = sim.sendQuickChatToNation(ally.id, 'attack', enemy.id);
+  assert.equal(qcAtk.ok, true);
+  assert.equal(ally.allyTargetId, enemy.id, 'QuickChat attack should suggest target to allied Nation');
+  assert.equal(sim.sendQuickChatToNation(ally.id, 'help').ok, true);
+  assert.equal(sim.sendQuickChatToNation(ally.id, 'thanks').ok, true);
+  assert.equal(sim.sendQuickChatToNation(enemy.id, 'truce').ok, true);
+
+  // 5. Automatyczny upadek mikro-frakcji (< 30 pól) podczas walki
+  const tinyBot = [...sim.factions.values()].find((f) => f.type === 'bot');
+  assert.ok(tinyBot);
+  // Zredukuj bota do 12 pikseli stykających się z graczem
+  for (let i = 0; i < sim.ownerGrid.length; i += 1) {
+    if (sim.ownerGrid[i] === tinyBot.id) sim.claimPixel(i, 0, false);
+  }
+  for (let y = 40; y <= 43; y += 1) {
+    for (let x = 51; x <= 53; x += 1) {
+      sim.claimPixel(y * map.width + x, tinyBot.id, false);
+    }
+  }
+  assert.equal(tinyBot.tileCount, 12);
+  // Gracz atakuje mikro-bota (< 30 pól) w prawdziwej walce -> natychmiastowy upadek i wchłonięcie wszystkich 12 pikseli!
+  player.soldiers = 2000;
+  const collapseAtk = sim.launchAttackForFaction(PLAYER_ID, 51, 41, 0.25);
+  assert.equal(collapseAtk.ok, true);
+  sim.stepSimulation(0.05);
+  assert.equal(tinyBot.tileCount, 0, 'Defender below 30 tiles must collapse immediately in combat');
+  assert.equal(sim.ownerGrid[43 * map.width + 53], PLAYER_ID, 'Collapsed defender remaining tiles must be absorbed');
+});
+
+test('Patch 5.6: Fort 7px/12px spacing, slower ships (12/9), max 3 concurrent transports, incoming naval alerts, AI reserves & Camera.centerOn', () => {
+  assert.equal(TRANSPORT_BASE_SPEED, 12);
+  assert.equal(TRADE_SHIP_SPEED, 9);
+  assert.equal(MAX_TRANSPORTS_PER_FACTION, 3);
+
+  // 1. Fort spacing: 7px od Miasta/Fabryki, 12px od innego Fortu, zwykłe budynki 15px
+  const width = 160;
+  const height = 110;
+  const grid = new Uint8Array(width * height);
+  for (let y = 10; y < height - 10; y += 1) {
+    for (let x = 10; x <= 56; x += 1) grid[y * width + x] = TERRAIN.LAND;
+    for (let x = 84; x <= 148; x += 1) grid[y * width + x] = TERRAIN.LAND;
+  }
+  const seaMap = {
+    config: { ...getMapConfigById('europe'), width, height },
+    width,
+    height,
+    grid,
+    capitals: [],
+  };
+  const sim = new GameSimulation();
+  sim.startMatch(seaMap, {
+    playerNick: 'Inżynier',
+    spawnPoint: { x: 40, y: 55 },
+    botCount: 0,
+    nationCount: 1,
+    difficulty: 'balanced',
+    gameSpeed: 'normal',
+    seed: 5602,
+    randomizeGarrisons: false,
+  });
+
+  const player = sim.getPlayerFaction();
+  for (let y = 14; y <= 96; y += 1) {
+    for (let x = 14; x <= 56; x += 1) sim.claimPixel(y * width + x, PLAYER_ID, false);
+  }
+  sim.recomputeFactionStats(player);
+  player.gold = 80000;
+
+  // Postaw Miasto w (30, 50)
+  assert.equal(sim.buildPlayerCity(30, 50).ok, true);
+  // Inne Miasto 10px dalej -> odrzucone (< 15px)
+  assert.equal(sim.buildPlayerCity(40, 50).ok, false);
+  // Fort 5px od Miasta -> odrzucony (< 7px)
+  assert.equal(sim.buildPlayerFort(35, 50).ok, false);
+  // Fort 8px od Miasta -> DOZWOLONY (>= 7px)
+  assert.equal(sim.buildPlayerFort(38, 50).ok, true);
+  // Drugi Fort 9px od pierwszego Fortu -> odrzucony (< 12px)
+  assert.equal(sim.buildPlayerFort(47, 50).ok, false);
+  // Drugi Fort 13px od pierwszego Fortu -> DOZWOLONY (>= 12px)
+  assert.equal(sim.buildPlayerFort(38, 63).ok, true);
+
+  // 2. Limit max 3 jednoczesnych transportów morskich na frakcję
+  player.soldiers = 9000;
+  sim.setSendPercent(0.15);
+  assert.equal(sim.launchExpansionAttack(94, 24).ok, true);
+  assert.equal(sim.launchExpansionAttack(94, 52).ok, true);
+  assert.equal(sim.launchExpansionAttack(94, 78).ok, true);
+  assert.equal(sim.naval.transports.length, 3);
+  const fourth = sim.launchExpansionAttack(94, 40);
+  assert.equal(fourth.ok, false, 'Faction must be capped at MAX_TRANSPORTS_PER_FACTION = 3 concurrent transports');
+  assert.equal(fourth.reason, 'max-transports');
+
+  // 3. Incoming naval landing alert detection dla obrońcy
+  const enemy = [...sim.factions.values()].find((f) => f.type === 'nation');
+  assert.ok(enemy);
+  assert.ok(enemy.triggerRatio >= 0.5 && enemy.triggerRatio <= 0.6, `Nation triggerRatio should be 0.50-0.60, got ${enemy.triggerRatio}`);
+  assert.ok(enemy.reserveRatio >= 0.3 && enemy.reserveRatio <= 0.4, `Nation reserveRatio should be 0.30-0.40, got ${enemy.reserveRatio}`);
+  assert.equal(sim.aiController.canNationAffordBuilding(2400, 2400, 0), true);
+  assert.equal(sim.aiController.canNationAffordBuilding(4000, 2400, 1), false, 'Owned=1 requires >= 2x building cost');
+  assert.equal(sim.aiController.canNationAffordBuilding(4800, 2400, 1), true);
+  assert.equal(sim.aiController.canNationAffordBuilding(12000, 2400, 10), true, 'Multiplier caps at 5x');
+
+  // Zarejestruj wrogi transport płynący na wybrzeże gracza
+  sim.naval.transports.push({
+    id: 9991,
+    ownerId: enemy.id,
+    targetOwnerId: PLAYER_ID,
+    returning: false,
+    x: 70,
+    y: 50,
+    targetLandX: 55,
+    targetLandY: 50,
+    troops: 600,
+    points: [{ x: 82, y: 50 }, { x: 58, y: 50 }],
+    cumDist: [0, 24],
+    totalLen: 24,
+    distance: 12,
+    speed: 12,
+  });
+  const alerts = sim.naval.getIncomingTransportsForFaction(PLAYER_ID);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].id, 9991);
+
+  // 4. Camera.centerOn (używane przez klikalną Minimapkę i alerty desantów)
+  const cam = new Camera();
+  cam.setViewport(1000, 600);
+  cam.setMapSize(1200, 800);
+  cam.fitToViewport(true);
+  cam.zoom = 2.5;
+  cam.targetZoom = 2.5;
+  cam.centerOn(800, 500, true);
+  const centerWorld = cam.screenToWorld(500, 300);
+  assert.ok(Math.abs(centerWorld.x - 800) < 2, `Camera.centerOn should center X on 800, got ${centerWorld.x}`);
+  assert.ok(Math.abs(centerWorld.y - 500) < 2, `Camera.centerOn should center Y on 500, got ${centerWorld.y}`);
+});

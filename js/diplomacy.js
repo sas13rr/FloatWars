@@ -7,6 +7,7 @@
  */
 
 export const ALLIANCE_DURATION_SEC = 300; // 5 minut
+export const TRAITOR_DURATION_SEC = 30; // 30 sekund kary Zdrajcy za zerwanie sojuszu
 export const PROPOSAL_EXPIRE_SEC = 26;
 export const GLOBAL_OFFER_COOLDOWN_SEC = 75; // max 1 przychodząca oferta co 75s
 export const REJECT_COOLDOWN_SEC = 210; // 3.5 min po odrzuceniu
@@ -29,6 +30,10 @@ export class DiplomacyManager {
     this.relations = new Map();
     /** @type {Array<{ id: number, fromId: number, toId: number, expiresAt: number }>} */
     this.pendingOffers = [];
+    /** @type {Map<number, number>} factionId -> timestamp (sec) do kiedy trwa status Zdrajcy */
+    this.traitorUntil = new Map();
+    /** @type {Map<string, boolean>} `${fromId}->${toId}` -> ręczne embargo handlowe */
+    this.embargoes = new Map();
     this.nextOfferId = 1;
     this.lastGlobalOfferAt = -999;
   }
@@ -36,6 +41,8 @@ export class DiplomacyManager {
   reset() {
     this.relations.clear();
     this.pendingOffers = [];
+    this.traitorUntil.clear();
+    this.embargoes.clear();
     this.nextOfferId = 1;
     this.lastGlobalOfferAt = -999;
   }
@@ -55,6 +62,52 @@ export class DiplomacyManager {
       this.relations.set(key, rel);
     }
     return rel;
+  }
+
+  // --- Status Zdrajcy (30s po zerwaniu sojuszu) ---
+
+  markTraitor(factionId, nowSec, durationSec = TRAITOR_DURATION_SEC) {
+    if (!factionId || factionId <= 0) return 0;
+    const until = nowSec + Math.max(1, durationSec);
+    const prev = this.traitorUntil.get(factionId) || 0;
+    const next = Math.max(prev, until);
+    this.traitorUntil.set(factionId, next);
+    return next;
+  }
+
+  isTraitor(factionId, nowSec) {
+    const until = this.traitorUntil.get(factionId);
+    return Boolean(until && until > nowSec);
+  }
+
+  getTraitorRemaining(factionId, nowSec) {
+    const until = this.traitorUntil.get(factionId) || 0;
+    return Math.max(0, until - nowSec);
+  }
+
+  // --- Embargo handlowe (pociągi + statki handlowe) ---
+
+  setEmbargo(fromId, targetId, active) {
+    if (!fromId || !targetId || fromId === targetId) return false;
+    const key = `${fromId}->${targetId}`;
+    if (active) {
+      this.embargoes.set(key, true);
+      return true;
+    }
+    this.embargoes.delete(key);
+    return false;
+  }
+
+  hasEmbargo(fromId, targetId) {
+    if (!fromId || !targetId || fromId === targetId) return false;
+    return Boolean(this.embargoes.get(`${fromId}->${targetId}`));
+  }
+
+  isTradeBlocked(idA, idB) {
+    if (!idA || !idB || idA === idB) return false;
+    if (this.hasEmbargo(idA, idB) || this.hasEmbargo(idB, idA)) return true;
+    const rel = this.relations.get(makePairKey(idA, idB));
+    return Boolean(rel && rel.status === 'war');
   }
 
   isAllied(idA, idB, nowSec) {
@@ -89,6 +142,9 @@ export class DiplomacyManager {
     rel.allianceEndsAt = 0;
     rel.attitude = Math.max(-100, rel.attitude - 35);
     rel.lastProposalAt = nowSec;
+    // Wojna automatycznie nakłada wzajemne embargo
+    this.setEmbargo(idA, idB, true);
+    this.setEmbargo(idB, idA, true);
   }
 
   adjustAttitude(idA, idB, delta) {
@@ -102,20 +158,26 @@ export class DiplomacyManager {
     rel.status = 'ally';
     rel.allianceEndsAt = nowSec + ALLIANCE_DURATION_SEC;
     rel.attitude = Math.min(100, Math.max(45, rel.attitude + 22));
+    // Zawarcie sojuszu znosi wzajemne embargo
+    this.setEmbargo(idA, idB, false);
+    this.setEmbargo(idB, idA, false);
     this.pendingOffers = this.pendingOffers.filter(
       (o) => !((o.fromId === idA && o.toId === idB) || (o.fromId === idB && o.toId === idA))
     );
     return rel;
   }
 
-  breakAlliance(idA, idB, nowSec) {
-    const rel = this.getRelation(idA, idB);
+  breakAlliance(breakerId, targetId, nowSec) {
+    const rel = this.getRelation(breakerId, targetId);
     if (rel.status !== 'ally') return false;
     rel.status = 'neutral';
     rel.allianceEndsAt = 0;
-    rel.attitude = Math.max(-100, rel.attitude - 45);
+    rel.attitude = Math.max(-100, rel.attitude - 55);
     rel.lastProposalAt = nowSec;
-    rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 120);
+    rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 150);
+    // Zrywający sojusz otrzymuje status Zdrajcy (30s) i odwetowe embargo
+    this.markTraitor(breakerId, nowSec, TRAITOR_DURATION_SEC);
+    this.setEmbargo(targetId, breakerId, true);
     return true;
   }
 
@@ -126,6 +188,9 @@ export class DiplomacyManager {
     const rel = this.getRelation(proposer.id, target.id);
     if (rel.status === 'ally' && rel.allianceEndsAt > nowSec) {
       return { accepted: false, reason: 'already-allied' };
+    }
+    if (this.isTraitor(proposer.id, nowSec)) {
+      return { accepted: false, reason: 'traitor' };
     }
     if (rel.status === 'war' && rel.attitude < 15) {
       return { accepted: false, reason: 'at-war' };
@@ -161,6 +226,7 @@ export class DiplomacyManager {
    */
   queueOfferToPlayer(fromNationId, playerId, nowSec) {
     if (this.isAllied(fromNationId, playerId, nowSec)) return null;
+    if (this.isTraitor(playerId, nowSec)) return null;
     if (this.pendingOffers.length >= MAX_PENDING_OFFERS) return null;
     if (nowSec - this.lastGlobalOfferAt < GLOBAL_OFFER_COOLDOWN_SEC) return null;
     if (this.pendingOffers.some((o) => o.fromId === fromNationId && o.toId === playerId)) {
@@ -200,7 +266,7 @@ export class DiplomacyManager {
   }
 
   /**
-   * Aktualizuje wygasające sojusze i wygasłe propozycje.
+   * Aktualizuje wygasające sojusze, statusy Zdrajcy i wygasłe propozycje.
    * Zwraca listę wygasłych sojuszy z udziałem gracza (do dziennika zdarzeń).
    */
   update(nowSec, playerId) {
@@ -213,6 +279,12 @@ export class DiplomacyManager {
         if (a === playerId || b === playerId) {
           expiredForPlayer.push(a === playerId ? b : a);
         }
+      }
+    }
+
+    for (const [facId, until] of this.traitorUntil.entries()) {
+      if (until <= nowSec) {
+        this.traitorUntil.delete(facId);
       }
     }
 
@@ -242,6 +314,8 @@ export class DiplomacyManager {
       lastGlobalOfferAt: this.lastGlobalOfferAt,
       relations: Array.from(this.relations.entries()).map(([key, rel]) => [key, { ...rel }]),
       pendingOffers: this.pendingOffers.map((o) => ({ ...o })),
+      traitorUntil: Array.from(this.traitorUntil.entries()),
+      embargoes: Array.from(this.embargoes.keys()),
     };
   }
 
@@ -260,6 +334,21 @@ export class DiplomacyManager {
     }
     if (Array.isArray(data.pendingOffers)) {
       this.pendingOffers = data.pendingOffers.map((o) => ({ ...o }));
+    }
+    if (Array.isArray(data.traitorUntil)) {
+      for (let i = 0; i < data.traitorUntil.length; i += 1) {
+        const entry = data.traitorUntil[i];
+        if (Array.isArray(entry) && entry.length === 2) {
+          this.traitorUntil.set(Number(entry[0]), Number(entry[1]));
+        }
+      }
+    }
+    if (Array.isArray(data.embargoes)) {
+      for (let i = 0; i < data.embargoes.length; i += 1) {
+        if (typeof data.embargoes[i] === 'string') {
+          this.embargoes.set(data.embargoes[i], true);
+        }
+      }
     }
   }
 }

@@ -79,9 +79,16 @@ export class GameHud {
     this.placementBannerEl = document.getElementById('hud-placement-banner');
     this.placementTextEl = document.getElementById('hud-placement-text');
     this.placementCancelBtn = document.getElementById('hud-placement-cancel');
+    this.navalAlertsEl = document.getElementById('hud-naval-alerts');
 
     this.goldValueEl = document.getElementById('hud-gold-value');
     this.goldRateEl = document.getElementById('hud-gold-rate');
+
+    this.mobileBuildToggleBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-mobile-build-toggle')
+    );
+    this.buildDrawerEl = document.getElementById('hud-build-drawer');
+    this.mobileBuildDrawerOpen = false;
 
     this.buildCityBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('hud-build-city-btn')
@@ -171,9 +178,25 @@ export class GameHud {
     this.dipArmyEl = document.getElementById('dip-army');
     this.dipCloseBtn = document.getElementById('dip-close-btn');
     this.dipStatusEl = document.getElementById('dip-status-text');
+    this.dipTraitorBadgeEl = document.getElementById('dip-traitor-badge');
     this.dipAttitudeEl = document.getElementById('dip-attitude-badge');
     this.dipAllianceBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('dip-alliance-btn')
+    );
+    this.dipEmbargoBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-embargo-btn')
+    );
+    this.dipQcAttackBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-qc-attack')
+    );
+    this.dipQcHelpBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-qc-help')
+    );
+    this.dipQcTruceBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-qc-truce')
+    );
+    this.dipQcThanksBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-qc-thanks')
     );
     this.dipTroopsSlider = /** @type {HTMLInputElement | null} */ (
       document.getElementById('dip-troops-slider')
@@ -205,6 +228,7 @@ export class GameHud {
     // Cache DOM (in-place keyed nodes + throttling do ~5 Hz dla wysokiej płynności)
     this.attackRowNodes = new Map();
     this.offerRowNodes = new Map();
+    this.navalAlertNodes = new Map();
     this.lastTimerText = '';
     this.lastEventKey = '';
     this.lastPaused = null;
@@ -363,20 +387,29 @@ export class GameHud {
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
 
+    this.mobileBuildToggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setMobileBuildDrawerOpen(!this.mobileBuildDrawerOpen);
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
     this.buildCityBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.setMobileBuildDrawerOpen(false);
       this.callbacks.onTogglePlacement('city');
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
 
     this.buildFortBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.setMobileBuildDrawerOpen(false);
       this.callbacks.onTogglePlacement('fort');
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
 
     this.buildFactoryBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.setMobileBuildDrawerOpen(false);
       this.callbacks.onTogglePlacement('factory');
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
@@ -389,12 +422,14 @@ export class GameHud {
 
     this.foundCapitalBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.setMobileBuildDrawerOpen(false);
       this.callbacks.onTogglePlacement('capital');
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
 
     this.buildPortBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.setMobileBuildDrawerOpen(false);
       this.callbacks.onTogglePlacement('port');
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
@@ -451,7 +486,7 @@ export class GameHud {
       );
       if (isAllied) {
         this.callbacks.onBreakAlliance(this.openDiplomacyNationId);
-        this.setDiplomacyFeedback('Sojusz został zerwany.', 'warn');
+        this.setDiplomacyFeedback('Sojusz zerwany — status Zdrajcy (30s: −50% obrony)!', 'warn');
       } else {
         const res = this.callbacks.onProposeAlliance(this.openDiplomacyNationId);
         if (res.message) {
@@ -460,6 +495,34 @@ export class GameHud {
       }
       this.syncDiplomacyPopover(this.lastSim);
     });
+
+    this.dipEmbargoBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.openDiplomacyNationId == null || !this.callbacks.onToggleEmbargo) return;
+      const res = this.callbacks.onToggleEmbargo(this.openDiplomacyNationId);
+      if (res?.message) {
+        this.setDiplomacyFeedback(res.message, res.ok && !res.active ? 'ok' : 'warn');
+      }
+      if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
+    });
+
+    const qcBindings = [
+      [this.dipQcAttackBtn, 'attack'],
+      [this.dipQcHelpBtn, 'help'],
+      [this.dipQcTruceBtn, 'truce'],
+      [this.dipQcThanksBtn, 'thanks'],
+    ];
+    for (const [btn, qcType] of qcBindings) {
+      btn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.openDiplomacyNationId == null || !this.callbacks.onQuickChat) return;
+        const res = this.callbacks.onQuickChat(this.openDiplomacyNationId, qcType);
+        if (res?.message) {
+          this.setDiplomacyFeedback(res.message, res.ok ? 'ok' : 'warn');
+        }
+        if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
+      });
+    }
 
     this.dipTroopsSlider?.addEventListener('input', () => {
       if (this.lastSim) this.syncDiplomacySliderPreviews(this.lastSim);
@@ -544,13 +607,38 @@ export class GameHud {
     }
   }
 
+  setMobileBuildDrawerOpen(open) {
+    this.mobileBuildDrawerOpen = Boolean(open);
+    if (this.buildDrawerEl) {
+      this.buildDrawerEl.classList.toggle('is-open', this.mobileBuildDrawerOpen);
+    }
+    if (this.mobileBuildToggleBtn) {
+      this.mobileBuildToggleBtn.setAttribute(
+        'aria-expanded',
+        this.mobileBuildDrawerOpen ? 'true' : 'false'
+      );
+      this.mobileBuildToggleBtn.classList.toggle('is-active-mode', this.mobileBuildDrawerOpen);
+    }
+  }
+
   setVisible(isRunning) {
     if (this.matchTopRight) this.matchTopRight.hidden = !isRunning;
     if (this.worldControlBar) this.worldControlBar.hidden = !isRunning;
     if (this.frontHud) this.frontHud.hidden = !isRunning;
     if (this.leaderboardEl) this.leaderboardEl.hidden = !isRunning;
-    if (!isRunning) {
+    if (isRunning) {
+      const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+      this.setLeaderboardCollapsed(isMobile);
+      this.setMobileBuildDrawerOpen(false);
+    } else {
       if (this.cityBonusesEl) this.cityBonusesEl.hidden = true;
+      if (this.placementBannerEl) this.placementBannerEl.hidden = true;
+      if (this.navalAlertsEl) {
+        this.navalAlertsEl.hidden = true;
+        this.navalAlertsEl.innerHTML = '';
+        this.navalAlertNodes.clear();
+      }
+      this.setMobileBuildDrawerOpen(false);
       this.closeTechModal();
       this.closeDiplomacy();
       this.closeCityUpgradePopover();
@@ -558,11 +646,12 @@ export class GameHud {
       this.hideEndgameModal();
       this.shownEndgameResult = 'none';
       this.lastLeaderboardSyncSec = -1;
+      this.lastPlacementMode = null;
     }
   }
 
-  toggleLeaderboard() {
-    this.leaderboardCollapsed = !this.leaderboardCollapsed;
+  setLeaderboardCollapsed(collapsed) {
+    this.leaderboardCollapsed = Boolean(collapsed);
     if (this.leaderboardEl) {
       this.leaderboardEl.classList.toggle('is-collapsed', this.leaderboardCollapsed);
     }
@@ -578,6 +667,10 @@ export class GameHud {
     if (!this.leaderboardCollapsed && this.lastSim) {
       this.syncLeaderboard(this.lastSim, true);
     }
+  }
+
+  toggleLeaderboard() {
+    this.setLeaderboardCollapsed(!this.leaderboardCollapsed);
   }
 
   syncLeaderboard(sim, force = false) {
@@ -596,6 +689,7 @@ export class GameHud {
       tr.className = 'lb-row';
       if (row.isPlayer) tr.classList.add('is-player');
       if (row.isAllied) tr.classList.add('is-ally');
+      if (row.isTraitor) tr.classList.add('is-traitor');
       if (isExtraPlayer) tr.classList.add('is-player-extra');
 
       const tdRank = document.createElement('td');
@@ -610,7 +704,9 @@ export class GameHud {
       dot.style.backgroundColor = row.colorHex;
       const label = document.createElement('span');
       label.className = 'lb-name-text';
-      label.textContent = row.isAllied ? `★ ${row.name}` : row.name;
+      const prefix = row.isAllied ? '★ ' : '';
+      const suffix = row.isTraitor ? ' ☠' : '';
+      label.textContent = `${prefix}${row.name}${suffix}`;
       wrap.append(dot, label);
       tdName.appendChild(wrap);
 
@@ -810,6 +906,7 @@ export class GameHud {
     if (!nation || nation.type !== 'nation' || nation.tileCount <= 0) return;
 
     this.closeTechModal();
+    this.closeCityUpgradePopover();
     this.hideTooltip();
     this.openDiplomacyNationId = nationId;
     this.lastSim = sim;
@@ -823,17 +920,18 @@ export class GameHud {
     this.syncDiplomacyPopover(sim);
 
     // Ustaw pozycję blisko kursora PPM bez ucinania poza viewportem i ponad dolnym HUD/ofertami sojuszu
-    const popW = 296;
-    const popH = Math.max(290, this.dipPopoverEl.offsetHeight || 310);
-    const margin = 12;
-    const topSafe = 68;
-    const bottomReserved = 232;
+    const margin = 10;
+    const popW = Math.min(308, window.innerWidth - margin * 2);
+    const popH = Math.max(360, this.dipPopoverEl.offsetHeight || 395);
+    const topSafe = 58;
+    const bottomReserved = window.innerWidth <= 768 ? 132 : 206;
     const maxTop = Math.max(topSafe, window.innerHeight - popH - bottomReserved);
     let left = clientX + 12;
     let top = clientY - 24;
     if (left + popW > window.innerWidth - margin) {
       left = Math.max(margin, clientX - popW - 12);
     }
+    if (left < margin) left = margin;
     if (top > maxTop) {
       top = maxTop;
     }
@@ -908,6 +1006,8 @@ export class GameHud {
     const rel = sim.diplomacy.getRelation(PLAYER_ID, nation.id);
     const isAllied = sim.diplomacy.isAllied(PLAYER_ID, nation.id, sim.elapsedSeconds);
     const remSec = sim.diplomacy.getAllianceRemaining(PLAYER_ID, nation.id, sim.elapsedSeconds);
+    const isNationTraitor = sim.diplomacy.isTraitor(nation.id, sim.elapsedSeconds);
+    const traitorLeft = Math.ceil(sim.diplomacy.getTraitorRemaining(nation.id, sim.elapsedSeconds));
 
     if (this.dipStatusEl) {
       if (isAllied) {
@@ -922,6 +1022,13 @@ export class GameHud {
       }
     }
 
+    if (this.dipTraitorBadgeEl) {
+      this.dipTraitorBadgeEl.hidden = !isNationTraitor;
+      if (isNationTraitor) {
+        this.dipTraitorBadgeEl.textContent = `☠ Zdrajca ${traitorLeft}s`;
+      }
+    }
+
     if (this.dipAttitudeEl) {
       const label = sim.diplomacy.getAttitudeLabel(rel.attitude);
       this.dipAttitudeEl.textContent = label;
@@ -931,8 +1038,26 @@ export class GameHud {
     }
 
     if (this.dipAllianceBtn) {
-      this.dipAllianceBtn.textContent = isAllied ? 'Zerwij Sojusz' : 'Zaproponuj Sojusz (5 min)';
+      this.dipAllianceBtn.textContent = isAllied ? 'Zerwij Sojusz (☠ 30s)' : 'Sojusz (5 min)';
       this.dipAllianceBtn.classList.toggle('is-danger', isAllied);
+    }
+
+    if (this.dipEmbargoBtn) {
+      const hasEmbargo = sim.diplomacy.hasEmbargo(PLAYER_ID, nation.id);
+      this.dipEmbargoBtn.setAttribute('aria-pressed', hasEmbargo ? 'true' : 'false');
+      this.dipEmbargoBtn.classList.toggle('is-active', hasEmbargo);
+      this.dipEmbargoBtn.disabled = isAllied;
+      this.dipEmbargoBtn.textContent = hasEmbargo ? '🚫 Embargo wł.' : '🚫 Embargo';
+    }
+
+    if (this.dipQcAttackBtn && typeof sim.findSuggestedCoopTarget === 'function') {
+      const target = sim.findSuggestedCoopTarget(nation.id);
+      if (target) {
+        const shortName = target.name.length > 12 ? `${target.name.slice(0, 11)}…` : target.name;
+        this.dipQcAttackBtn.textContent = `⚔ Atakuj ${shortName}`;
+      } else {
+        this.dipQcAttackBtn.textContent = '⚔ Zaatakujmy';
+      }
     }
 
     this.syncDiplomacySliderPreviews(sim);
@@ -1379,16 +1504,16 @@ export class GameHud {
       }
     }
 
-    // 6. Pasek trybu budowy
+    // 6. Cienka pigułka trybu budowy u góry (nie zasłania środka mapy)
     if (this.placementBannerEl && placementMode !== this.lastPlacementMode) {
       this.lastPlacementMode = placementMode;
       const modeTexts = {
-        city: 'Budowa Miasta (+2.4K maxPop, lokalna stacja kolejowa): kliknij własne terytorium',
-        fort: 'Budowa Fortu (ostrzał obronny: 2.3× straty i −50% tempa wroga): kliknij własne terytorium',
-        factory: 'Budowa Fabryki (lokalne tory do maks. 3 pobliskich stacji): kliknij swój teren',
-        farm: 'Budowa Fabryki (lokalne tory do maks. 3 pobliskich stacji): kliknij swój teren',
-        port: 'Budowa Portu (handel morski + +35% prędkości desantu): kliknij własne wybrzeże',
-        capital: 'Zakładanie Stolicy (odblokowuje główne Badania 3×3): wskaż miejsce na swoim terenie',
+        city: 'Miasto — kliknij własne terytorium',
+        fort: 'Fort (odstęp 7 px) — kliknij własne terytorium',
+        factory: 'Fabryka — kliknij własne terytorium',
+        farm: 'Fabryka — kliknij własne terytorium',
+        port: 'Port — kliknij własne wybrzeże',
+        capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {
         this.placementBannerEl.hidden = false;
@@ -1432,8 +1557,9 @@ export class GameHud {
       this.ratioLabelEl.textContent = `${solPct}% / ${wrkPct}%`;
     }
 
-    // 9. Listy in-place: Tabela liderów, Przychodzące oferty sojuszu, Aktywne ataki, Dziennik zdarzeń
+    // 9. Listy in-place: Tabela liderów, Alerty desantu, Oferty sojuszu, Aktywne ataki, Dziennik zdarzeń
     this.syncLeaderboard(sim);
+    this.syncIncomingNavalAlerts(sim);
     this.syncAllianceOffers(sim);
     this.syncAttacksList(sim);
     this.syncEventLog(sim);
@@ -1522,6 +1648,52 @@ export class GameHud {
     this.allianceOffersEl.hidden = activeIds.size === 0;
   }
 
+  syncIncomingNavalAlerts(sim) {
+    if (!this.navalAlertsEl) return;
+    const incoming = sim.naval?.getIncomingTransportsForFaction
+      ? sim.naval.getIncomingTransportsForFaction(PLAYER_ID)
+      : [];
+    const activeIds = new Set();
+
+    for (const tr of incoming) {
+      activeIds.add(tr.id);
+      const attacker = sim.factions.get(tr.ownerId);
+      const attackerName = attacker ? attacker.name : 'Wróg';
+      let entry = this.navalAlertNodes.get(tr.id);
+      if (!entry) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'naval-alert-btn';
+        btn.dataset.transportId = String(tr.id);
+        const idCopy = tr.id;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cur = this.lastSim?.naval?.transports?.find((t) => t.id === idCopy);
+          if (cur && this.callbacks.onFocusWorldPoint) {
+            this.callbacks.onFocusWorldPoint(cur.x, cur.y);
+          }
+        });
+        this.navalAlertsEl.appendChild(btn);
+        entry = { btn };
+        this.navalAlertNodes.set(tr.id, entry);
+      }
+
+      const nextText = `⚠ Desant morski: ${attackerName} (${formatTroops(tr.troops)}) — kliknij`;
+      if (entry.btn.textContent !== nextText) {
+        entry.btn.textContent = nextText;
+      }
+    }
+
+    for (const [id, entry] of this.navalAlertNodes.entries()) {
+      if (!activeIds.has(id)) {
+        entry.btn.remove();
+        this.navalAlertNodes.delete(id);
+      }
+    }
+
+    this.navalAlertsEl.hidden = activeIds.size === 0;
+  }
+
   syncAttacksList(sim) {
     if (!this.attacksListEl) return;
 
@@ -1551,8 +1723,12 @@ export class GameHud {
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'attack-cancel-btn';
-        cancelBtn.setAttribute('aria-label', `Anuluj atak ${attack.id} i zwróć wojsko`);
-        cancelBtn.title = 'Anuluj atak i zwróć wojsko';
+        const isVsEnemy = attack.targetFactionId > 0;
+        const cancelHint = isVsEnemy
+          ? 'Anuluj atak (odwrót: −25% pozostałych wojsk)'
+          : 'Anuluj ekspansję (zwrot 100% wojsk)';
+        cancelBtn.setAttribute('aria-label', cancelHint);
+        cancelBtn.title = cancelHint;
         cancelBtn.textContent = '×';
         const idCopy = attack.id;
         cancelBtn.addEventListener('click', (e) => {
@@ -1562,7 +1738,7 @@ export class GameHud {
 
         row.append(troopsSpan, targetSpan, cancelBtn);
         this.attacksListEl.appendChild(row);
-        entry = { row, troopsSpan };
+        entry = { row, troopsSpan, targetSpan, cancelBtn };
         this.attackRowNodes.set(key, entry);
       }
 
@@ -1586,13 +1762,12 @@ export class GameHud {
 
         const targetSpan = document.createElement('span');
         targetSpan.className = 'attack-row-target';
-        targetSpan.textContent = `Desant → ${transport.targetLabel}`;
 
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'attack-cancel-btn';
-        cancelBtn.setAttribute('aria-label', `Anuluj desant morski ${transport.id} (zwrot 85% wojsk)`);
-        cancelBtn.title = 'Anuluj desant morski (zwrot 85% wojsk)';
+        cancelBtn.setAttribute('aria-label', `Zawróć statek desantowy ${transport.id} do wybrzeża`);
+        cancelBtn.title = 'Zawróć statek do brzegu (wojsko wróci po dopłynięciu)';
         cancelBtn.textContent = '×';
         const idCopy = transport.id;
         cancelBtn.addEventListener('click', (e) => {
@@ -1604,11 +1779,24 @@ export class GameHud {
 
         row.append(troopsSpan, targetSpan, cancelBtn);
         this.attacksListEl.appendChild(row);
-        entry = { row, troopsSpan };
+        entry = { row, troopsSpan, targetSpan, cancelBtn };
         this.attackRowNodes.set(key, entry);
       }
 
-      const nextTroops = `⚓ ${formatTroops(transport.troops)}`;
+      const isReturning = Boolean(transport.returning);
+      entry.row.classList.toggle('is-returning', isReturning);
+      const nextTarget = isReturning
+        ? `↩ Powrót → ${transport.targetLabel}`
+        : `Desant → ${transport.targetLabel}`;
+      if (entry.targetSpan.textContent !== nextTarget) {
+        entry.targetSpan.textContent = nextTarget;
+      }
+      if (entry.cancelBtn) {
+        entry.cancelBtn.hidden = isReturning;
+      }
+      const nextTroops = isReturning
+        ? `↩ ⚓ ${formatTroops(transport.troops)}`
+        : `⚓ ${formatTroops(transport.troops)}`;
       if (entry.troopsSpan.textContent !== nextTroops) {
         entry.troopsSpan.textContent = nextTroops;
       }
@@ -1626,7 +1814,11 @@ export class GameHud {
 
   syncEventLog(sim) {
     if (!this.eventLogEl) return;
-    const latest = sim.events.slice(0, 3);
+    const nowWall = Date.now();
+    const maxToasts = typeof window !== 'undefined' && window.innerWidth <= 768 ? 1 : 2;
+    const latest = sim.events
+      .filter((ev) => !ev.createdAtMs || nowWall - ev.createdAtMs <= 3500)
+      .slice(0, maxToasts);
     const key = latest.map((ev) => `${ev.id}:${ev.text}`).join('|');
     if (key === this.lastEventKey) return;
     this.lastEventKey = key;

@@ -609,6 +609,17 @@ export class RailwayManager {
       if (nowSec >= track.nextDispatchAt) {
         const ownerFaction = sim.factions.get(track.ownerFactionId);
         if (!ownerFaction || ownerFaction.tileCount <= 0) continue;
+        const stationOwnerId = sim.ownerGrid
+          ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
+          : ownerFaction.id;
+        if (
+          stationOwnerId > 0 &&
+          stationOwnerId !== ownerFaction.id &&
+          sim.diplomacy?.isTradeBlocked?.(ownerFaction.id, stationOwnerId)
+        ) {
+          track.nextDispatchAt = nowSec + 4.0;
+          continue;
+        }
         this.spawnTrainOnTrack(track, nowSec);
       }
     }
@@ -618,6 +629,19 @@ export class RailwayManager {
       const track = this.tracks.find((t) => t.id === train.trackId);
       if (!track) {
         this.trains.splice(i, 1);
+        continue;
+      }
+
+      const stationOwnerId = sim.ownerGrid
+        ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
+        : track.ownerFactionId;
+      if (
+        stationOwnerId > 0 &&
+        stationOwnerId !== track.ownerFactionId &&
+        sim.diplomacy?.isTradeBlocked?.(track.ownerFactionId, stationOwnerId)
+      ) {
+        this.trains.splice(i, 1);
+        track.nextDispatchAt = nowSec + 4.0;
         continue;
       }
 
@@ -648,6 +672,9 @@ export class RailwayManager {
       ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
       : ownerFaction.id;
     const isInternational = stationOwnerId > 0 && stationOwnerId !== ownerFaction.id;
+    if (isInternational && sim.diplomacy?.isTradeBlocked?.(ownerFaction.id, stationOwnerId)) {
+      return;
+    }
     const isAllied =
       isInternational && sim.diplomacy.isAllied(ownerFaction.id, stationOwnerId, sim.elapsedSeconds);
     const mods = getTechModifiers(ownerFaction.techs);

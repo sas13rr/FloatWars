@@ -1,9 +1,9 @@
 import { DEFAULT_MAP_ID, TERRAIN, getMapConfigById } from './mapsConfig.js';
 import {
   AI_DIFFICULTIES,
-  MAX_BOT_COUNT,
   getDefaultBotCountForMap,
   getDefaultNationCountForMap,
+  getMapParticipantLimits,
   getMaxNationsForMap,
   getMinBotCountForMap,
   getPlayerSlotsConfigForMap,
@@ -191,12 +191,70 @@ export class LobbyManager {
     }
   }
 
-  getMapMaxNations() {
-    return getMaxNationsForMap();
+  getMapMaxNations(mapId = null, playerSlots = 1) {
+    const resolvedMapId = mapId || this.lobby?.mapId || DEFAULT_MAP_ID;
+    const resolvedSlots =
+      playerSlots ||
+      (this.lobby ? (this.lobby.mode === 'solo' ? 1 : this.lobby.settings.maxPlayers) : 1);
+    return getMaxNationsForMap(resolvedMapId, resolvedSlots);
   }
 
   getMapPlayerSlotsConfig(mapId) {
     return getPlayerSlotsConfigForMap(mapId);
+  }
+
+  getParticipantLimits(mapId = null, playerSlots = null, activeNations = null) {
+    const resolvedMapId = mapId || this.lobby?.mapId || DEFAULT_MAP_ID;
+    const resolvedSlots =
+      playerSlots !== null
+        ? playerSlots
+        : this.lobby
+          ? this.lobby.mode === 'solo'
+            ? 1
+            : this.lobby.settings.maxPlayers
+          : 1;
+    const resolvedNations =
+      activeNations !== null
+        ? activeNations
+        : this.lobby
+          ? this.lobby.settings.nationCount
+          : null;
+    return getMapParticipantLimits(resolvedMapId, resolvedSlots, resolvedNations);
+  }
+
+  recalculateDynamicLimits({ resetDefaults = false } = {}) {
+    if (!this.lobby) return null;
+    const playerSlots = this.lobby.mode === 'solo' ? 1 : this.lobby.settings.maxPlayers;
+    const prelim = getMapParticipantLimits(this.lobby.mapId, playerSlots, null);
+
+    let nationCount = resetDefaults
+      ? prelim.defaultNations
+      : this.lobby.settings.nationsDisabled
+        ? 0
+        : Math.max(0, Math.min(prelim.maxNations, Math.round(this.lobby.settings.nationCount || 0)));
+
+    if (this.lobby.settings.nationsDisabled) {
+      nationCount = 0;
+    }
+
+    const limits = getMapParticipantLimits(this.lobby.mapId, playerSlots, nationCount);
+    const botCount = resetDefaults
+      ? limits.defaultBots
+      : Math.max(
+          limits.minBots,
+          Math.min(limits.maxBots, Math.round(this.lobby.settings.botCount || limits.defaultBots))
+        );
+
+    this.lobby.minBotsForMap = limits.minBots;
+    this.lobby.maxBotsForMap = limits.maxBots;
+    this.lobby.maxNationsForMap = limits.maxNations;
+    this.lobby.regionalCountryCount = limits.regionalCountryCount;
+    this.lobby.settings.nationCount = nationCount;
+    this.lobby.settings.botCount = botCount;
+    if (nationCount > 0) {
+      this.lobby.lastNonZeroNationCount = nationCount;
+    }
+    return limits;
   }
 
   /**
@@ -208,8 +266,8 @@ export class LobbyManager {
     const resolvedCode = code && isValidRoomCode(code) ? code : generateRoomCode();
     const isHost = mode !== 'join';
     const slotsCfg = getPlayerSlotsConfigForMap(cfg.id);
-    const minBotsForMap = getMinBotCountForMap(cfg.id);
     const maxSlots = mode === 'solo' ? 1 : slotsCfg.defaultSlots;
+    const limits = getMapParticipantLimits(cfg.id, maxSlots, null);
 
     this.lobby = {
       mode,
@@ -224,12 +282,15 @@ export class LobbyManager {
       minPlayersForMap: slotsCfg.min,
       maxPlayersForMap: slotsCfg.max,
       mapId: cfg.id,
-      minBotsForMap,
-      maxBotsForMap: MAX_BOT_COUNT,
-      maxNationsForMap: getMaxNationsForMap(),
+      minBotsForMap: limits.minBots,
+      maxBotsForMap: limits.maxBots,
+      maxNationsForMap: limits.maxNations,
+      regionalCountryCount: limits.regionalCountryCount,
+      lastNonZeroNationCount: Math.max(1, limits.defaultNations),
       settings: {
-        botCount: Math.max(minBotsForMap, getDefaultBotCountForMap(cfg.id)),
-        nationCount: getDefaultNationCountForMap(cfg.id),
+        botCount: limits.defaultBots,
+        nationCount: limits.defaultNations,
+        nationsDisabled: false,
         maxPlayers: slotsCfg.defaultSlots,
         difficulty: 'balanced',
         gameSpeed: 'normal',
@@ -299,10 +360,15 @@ export class LobbyManager {
         ];
 
     const settings = lobbyMeta.settings || {};
-    const minBotsForMap = getMinBotCountForMap(cfg.id);
+    const resolvedMaxPlayers = Math.max(2, Number(settings.maxPlayers) || slotsCfg.defaultSlots);
+    const prelimLimits = getMapParticipantLimits(cfg.id, resolvedMaxPlayers, null);
+    const savedNationCount = Number.isFinite(settings.nationCount)
+      ? Math.max(0, Math.min(prelimLimits.maxNations, Math.round(settings.nationCount)))
+      : prelimLimits.defaultNations;
+    const limits = getMapParticipantLimits(cfg.id, resolvedMaxPlayers, savedNationCount);
     const rawSavedBots = Number.isFinite(settings.botCount)
       ? settings.botCount
-      : getDefaultBotCountForMap(cfg.id);
+      : limits.defaultBots;
     this.lobby = {
       mode: 'create',
       showPlayerSlots: true,
@@ -312,19 +378,20 @@ export class LobbyManager {
       isSavedLobby: true,
       savedMatchRecord: saveRecord,
       savedElapsedSeconds: Number(saveRecord.elapsedSeconds || payload.elapsedSeconds || 0),
-      maxSlots: Math.max(2, Number(settings.maxPlayers) || slotsCfg.defaultSlots),
+      maxSlots: resolvedMaxPlayers,
       minPlayersForMap: slotsCfg.min,
       maxPlayersForMap: slotsCfg.max,
       mapId: cfg.id,
-      minBotsForMap,
-      maxBotsForMap: MAX_BOT_COUNT,
-      maxNationsForMap: getMaxNationsForMap(),
+      minBotsForMap: limits.minBots,
+      maxBotsForMap: limits.maxBots,
+      maxNationsForMap: limits.maxNations,
+      regionalCountryCount: limits.regionalCountryCount,
+      lastNonZeroNationCount: Math.max(1, savedNationCount || limits.defaultNations),
       settings: {
-        botCount: Math.max(minBotsForMap, Math.min(MAX_BOT_COUNT, Math.round(rawSavedBots))),
-        nationCount: Number.isFinite(settings.nationCount)
-          ? settings.nationCount
-          : getDefaultNationCountForMap(cfg.id),
-        maxPlayers: Math.max(2, Number(settings.maxPlayers) || slotsCfg.defaultSlots),
+        botCount: Math.max(limits.minBots, Math.min(limits.maxBots, Math.round(rawSavedBots))),
+        nationCount: savedNationCount,
+        nationsDisabled: savedNationCount === 0,
+        maxPlayers: resolvedMaxPlayers,
         difficulty: settings.difficulty || 'balanced',
         gameSpeed: normalizeGameSpeed(settings.gameSpeed),
         saveMode: settings.saveMode === 'host' ? 'host' : 'vote',
@@ -353,25 +420,16 @@ export class LobbyManager {
     if (!this.lobby) return DEFAULT_MAP_ID;
     if (this.lobby.isSavedLobby) return this.lobby.mapId;
     const cfg = getMapConfigById(mapId);
-    const maxNations = getMaxNationsForMap();
-    const minBotsForMap = getMinBotCountForMap(cfg.id);
     const slotsCfg = getPlayerSlotsConfigForMap(cfg.id);
 
     this.lobby.mapId = cfg.id;
-    this.lobby.minBotsForMap = minBotsForMap;
-    this.lobby.maxBotsForMap = MAX_BOT_COUNT;
-    this.lobby.maxNationsForMap = maxNations;
     this.lobby.minPlayersForMap = slotsCfg.min;
     this.lobby.maxPlayersForMap = slotsCfg.max;
     this.lobby.settings.maxPlayers = slotsCfg.defaultSlots;
     this.lobby.maxSlots = this.lobby.mode === 'solo' ? 1 : slotsCfg.defaultSlots;
 
-    // Skaluj domyślne boty (z minimum mapy) i Nacje pod rozmiar wybranej mapy
-    this.lobby.settings.botCount = Math.max(minBotsForMap, getDefaultBotCountForMap(cfg.id));
-    this.lobby.settings.nationCount = Math.min(
-      maxNations,
-      getDefaultNationCountForMap(cfg.id)
-    );
+    // Przelicz dynamiczne limity Botów i Nacji dla nowej mapy (zachowując wyłączenie Nacji jeśli aktywne)
+    this.recalculateDynamicLimits({ resetDefaults: true });
     return cfg.id;
   }
 
@@ -384,15 +442,17 @@ export class LobbyManager {
     if (this.lobby.mode !== 'solo') {
       this.lobby.maxSlots = clamped;
     }
+    this.recalculateDynamicLimits({ resetDefaults: false });
     return clamped;
   }
 
   setBotCount(count) {
     if (!this.lobby) return 0;
     const minForMap = this.lobby.minBotsForMap ?? getMinBotCountForMap(this.lobby.mapId);
+    const maxForMap = this.lobby.maxBotsForMap ?? getDefaultBotCountForMap(this.lobby.mapId);
     const clamped = Math.max(
       minForMap,
-      Math.min(MAX_BOT_COUNT, Math.round(Number(count) || minForMap))
+      Math.min(maxForMap, Math.round(Number(count) || minForMap))
     );
     this.lobby.settings.botCount = clamped;
     return clamped;
@@ -400,10 +460,38 @@ export class LobbyManager {
 
   setNationCount(count) {
     if (!this.lobby) return 0;
-    const maxForMap = this.lobby.maxNationsForMap ?? getMaxNationsForMap();
+    const maxForMap = this.lobby.maxNationsForMap ?? getDefaultNationCountForMap(this.lobby.mapId);
     const clamped = Math.max(0, Math.min(maxForMap, Math.round(Number(count) || 0)));
     this.lobby.settings.nationCount = clamped;
-    return clamped;
+    this.lobby.settings.nationsDisabled = clamped === 0;
+    if (clamped > 0) {
+      this.lobby.lastNonZeroNationCount = clamped;
+    }
+    this.recalculateDynamicLimits({ resetDefaults: false });
+    return this.lobby.settings.nationCount;
+  }
+
+  setNationsEnabled(enabled) {
+    if (!this.lobby) return 0;
+    if (!enabled) {
+      if (this.lobby.settings.nationCount > 0) {
+        this.lobby.lastNonZeroNationCount = this.lobby.settings.nationCount;
+      }
+      this.lobby.settings.nationsDisabled = true;
+      this.lobby.settings.nationCount = 0;
+    } else {
+      this.lobby.settings.nationsDisabled = false;
+      const fallback = Math.max(
+        1,
+        this.lobby.lastNonZeroNationCount || getDefaultNationCountForMap(this.lobby.mapId)
+      );
+      this.lobby.settings.nationCount = Math.min(
+        this.lobby.maxNationsForMap ?? fallback,
+        fallback
+      );
+    }
+    this.recalculateDynamicLimits({ resetDefaults: false });
+    return this.lobby.settings.nationCount;
   }
 
   setDifficulty(diffId) {
