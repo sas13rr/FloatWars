@@ -1,0 +1,2892 @@
+import {
+  COUNTDOWN_SECONDS,
+  DEFAULT_MAP_ID,
+  MAPS_CONFIG,
+  WORLD_CAPITALS,
+  generateRandomGarrisonCapitals,
+  getMapConfigById,
+} from './mapsConfig.js';
+import { formatCapitalsCountPl, getCapitalsInMap } from './geoMath.js';
+import { MapEngine } from './mapEngine.js';
+import { Camera } from './camera.js';
+import { MapRenderer } from './renderer.js';
+import {
+  LobbyManager,
+  SPEED_VOTE_COOLDOWN_SEC,
+  SPEED_VOTE_DURATION_SEC,
+  computeMajorityThreshold,
+  getGameSpeedConfig,
+  isValidRoomCode,
+  sanitizeRoomCode,
+  validateSpawnPoint,
+} from './lobbyManager.js';
+import { GameSimulation, PLAYER_ID, formatGold, formatMatchTime } from './simulation.js';
+import { GameHud } from './hud.js';
+import { AI_DIFFICULTIES } from './aiConfig.js';
+import { canBuildPort } from './techTree.js';
+import { AccountManager } from './accountManager.js';
+import { getCloudStatusInfo } from './cloudConfig.js';
+import {
+  SaveManager,
+  exportSaveToJsonString,
+  parseImportedSaveJson,
+  serializeMatchState,
+} from './saveManager.js';
+
+/**
+ * Główny koordynator aplikacji FloatWars (Cegła 3):
+ * - Spina przepływ Menu Główne -> Lobby (do 200 Botów, do 44 Nacji, 4 poziomy trudności AI)
+ *   -> Odliczanie (pulsujący radar spawnu) -> Aktywny Mecz (ekspansja, walka, budynki [1-4],
+ *   Drzewko Badań [T], Dyplomacja pod PPM, cel 75% kontroli świata).
+ */
+class FloatWarsApp {
+  constructor() {
+    this.canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('map-canvas'));
+
+    // Menu Główne — pasek konta (Top Bar) i Wczytaj grę
+    this.accountLoggedBadge = document.getElementById('account-logged-badge');
+    this.accountUserLabel = document.getElementById('account-user-label');
+    this.cloudStatusPill = document.getElementById('cloud-status-pill');
+    this.cloudStatusDot = document.getElementById('cloud-status-dot');
+    this.cloudStatusLabel = document.getElementById('cloud-status-label');
+    this.openAuthBtn = document.getElementById('btn-open-auth');
+    this.logoutBtn = document.getElementById('btn-logout');
+    this.openLoadGameBtn = document.getElementById('btn-open-load-game');
+
+    // Menu Główne
+    this.menuOverlay = document.getElementById('menu-overlay');
+    this.playerNickInput = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('player-nick-input')
+    );
+    this.modeSoloBtn = document.getElementById('mode-solo-btn');
+    this.modeCreateBtn = document.getElementById('mode-create-btn');
+    this.modePublicBtn = document.getElementById('mode-public-btn');
+    this.joinCodeForm = document.getElementById('join-code-form');
+    this.joinCodeInput = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('join-code-input')
+    );
+    this.joinCodeError = document.getElementById('join-code-error');
+
+    // Kolejka publiczna
+    this.searchingOverlay = document.getElementById('searching-overlay');
+    this.cancelSearchBtn = document.getElementById('cancel-search-btn');
+
+    // Lobby
+    this.lobbyOverlay = document.getElementById('lobby-overlay');
+    this.lobbyTitle = document.getElementById('lobby-title');
+    this.lobbySubtitle = document.getElementById('lobby-subtitle');
+    this.lobbyRoomBar = document.getElementById('lobby-room-bar');
+    this.visPrivateBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('vis-private-btn')
+    );
+    this.visPublicBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('vis-public-btn')
+    );
+    this.lobbyCodeValue = document.getElementById('lobby-code-value');
+    this.copyCodeBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('copy-code-btn')
+    );
+    this.rerollCodeBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('reroll-code-btn')
+    );
+    this.lobbyLoadSavedBtn = document.getElementById('btn-lobby-load-saved');
+    this.savedLobbyBanner = document.getElementById('saved-lobby-banner');
+    this.savedLobbyTitle = document.getElementById('saved-lobby-title');
+    this.savedLobbyMeta = document.getElementById('saved-lobby-meta');
+    this.clearSavedLobbyBtn = document.getElementById('btn-clear-saved-lobby');
+    this.lobbyMapGrid = document.getElementById('lobby-map-grid');
+    this.lobbyMapSummary = document.getElementById('lobby-map-summary');
+    this.maxPlayersSettingRow = document.getElementById('max-players-setting-row');
+    this.maxPlayersSlider = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('max-players-slider')
+    );
+    this.maxPlayersValue = document.getElementById('max-players-value');
+    this.maxPlayersTickMid = document.getElementById('max-players-tick-mid');
+    this.maxPlayersTickMax = document.getElementById('max-players-tick-max');
+    this.botCountSlider = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('bot-count-slider')
+    );
+    this.botCountValue = document.getElementById('bot-count-value');
+    this.nationCountSlider = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('nation-count-slider')
+    );
+    this.nationCountValue = document.getElementById('nation-count-value');
+    this.nationTickMid = document.getElementById('nation-tick-mid');
+    this.nationTickMax = document.getElementById('nation-tick-max');
+    this.difficultyButtons = Array.from(document.querySelectorAll('.diff-btn:not(.speed-btn)'));
+    this.speedButtons = Array.from(document.querySelectorAll('.speed-btn'));
+    this.saveModeSettingRow = document.getElementById('save-mode-setting-row');
+    this.saveModeVoteBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('save-mode-vote-btn')
+    );
+    this.saveModeHostBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('save-mode-host-btn')
+    );
+    this.lobbyPlayersCard = document.getElementById('lobby-players-card');
+    this.lobbyPlayersList = document.getElementById('lobby-players-list');
+    this.lobbyPlayersCount = document.getElementById('lobby-players-count');
+    this.lobbyStartBtn = document.getElementById('lobby-start-btn');
+    this.lobbyBackBtn = document.getElementById('lobby-back-btn');
+
+    // HUD gry
+    this.hudLayer = document.getElementById('hud-layer');
+    this.hudMenuBtn = document.getElementById('hud-menu-btn');
+    this.hudMapName = document.getElementById('hud-map-name');
+    this.hudMapMeta = document.getElementById('hud-map-meta');
+    this.countdownBar = document.getElementById('countdown-bar');
+    this.countdownSecondsEl = document.getElementById('countdown-seconds');
+    this.countdownProgressEl = document.getElementById('countdown-progress');
+    this.skipCountdownBtn = document.getElementById('skip-countdown-btn');
+    this.startBanner = document.getElementById('start-banner');
+    this.spawnErrorToast = document.getElementById('spawn-error-toast');
+    this.readoutPrimary = document.getElementById('readout-primary');
+    this.readoutCoords = document.getElementById('readout-coords');
+    this.zoomReadout = document.getElementById('zoom-readout');
+    this.zoomInBtn = document.getElementById('zoom-in-btn');
+    this.zoomOutBtn = document.getElementById('zoom-out-btn');
+    this.resetCameraBtn = document.getElementById('reset-camera-btn');
+
+    // Pasek głosowania za zapisem meczu (Lobby mode: vote)
+    this.saveVoteBar = document.getElementById('save-vote-bar');
+    this.saveVoteText = document.getElementById('save-vote-text');
+    this.saveVoteYesBtn = document.getElementById('btn-save-vote-yes');
+    this.saveVoteNoBtn = document.getElementById('btn-save-vote-no');
+
+    // Pasek głosowania większościowego (>50%) za zmianą prędkości gry w Lobby
+    this.speedVoteBar = document.getElementById('speed-vote-bar');
+    this.speedVoteText = document.getElementById('speed-vote-text');
+    this.speedVoteYesBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('btn-speed-vote-yes')
+    );
+    this.speedVoteNoBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('btn-speed-vote-no')
+    );
+
+    // Modal ESC
+    this.escapeModal = document.getElementById('escape-modal');
+    this.escapeModalMeta = document.getElementById('escape-modal-meta');
+    this.escSpeedSection = document.getElementById('esc-speed-section');
+    this.escSpeedCurrent = document.getElementById('esc-speed-current');
+    this.escSpeedSoloNote = document.getElementById('esc-speed-solo-note');
+    this.escSpeedVoteGroup = document.getElementById('esc-speed-vote-group');
+    this.escSpeedVoteHint = document.getElementById('esc-speed-vote-hint');
+    this.escSpeedFeedback = document.getElementById('esc-speed-feedback');
+    this.escSpeedButtons = Array.from(document.querySelectorAll('.esc-speed-btn'));
+    this.escResumeBtn = document.getElementById('esc-resume-btn');
+    this.escSaveAccountBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('esc-save-account-btn')
+    );
+    this.escExportFileBtn = document.getElementById('esc-export-file-btn');
+    this.escSaveFeedback = document.getElementById('esc-save-feedback');
+    this.escLobbyBtn = document.getElementById('esc-lobby-btn');
+    this.escMenuBtn = document.getElementById('esc-menu-btn');
+
+    // Modal Konta (Login + Hasło)
+    this.authModal = document.getElementById('auth-modal');
+    this.authCloseBtn = document.getElementById('auth-close-btn');
+    this.authTabLoginBtn = document.getElementById('auth-tab-login');
+    this.authTabRegisterBtn = document.getElementById('auth-tab-register');
+    this.authForm = document.getElementById('auth-form');
+    this.authLoginInput = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('auth-login-input')
+    );
+    this.authPasswordInput = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('auth-password-input')
+    );
+    this.authErrorMsg = document.getElementById('auth-error-msg');
+    this.authSubmitBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('auth-submit-btn')
+    );
+    this.authMode = 'login';
+    this.isAuthModalOpen = false;
+
+    // Modal Wczytywania Gry / Zapisanych Lobby
+    this.loadGameModal = document.getElementById('load-game-modal');
+    this.loadCloseBtn = document.getElementById('load-close-btn');
+    this.loadFilterAllBtn = document.getElementById('load-filter-all');
+    this.loadFilterSoloBtn = document.getElementById('load-filter-solo');
+    this.loadFilterLobbyBtn = document.getElementById('load-filter-lobby');
+    this.importSaveBtn = document.getElementById('btn-import-save');
+    this.importSaveFileInput = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('import-save-file')
+    );
+    this.loadSavesStatus = document.getElementById('load-saves-status');
+    this.loadSavesList = document.getElementById('load-saves-list');
+    this.loadFilter = 'all';
+    this.isLoadModalOpen = false;
+    this.activeSaveVote = null;
+    this.activeSpeedVote = null;
+    this.speedVoteCooldownUntil = 0;
+
+    // Toast ładowania mapy
+    this.loadingToast = document.getElementById('loading-toast');
+    this.loadingText = document.getElementById('loading-text');
+
+    // Moduły silnika
+    this.engine = new MapEngine();
+    this.camera = new Camera();
+    this.renderer = new MapRenderer(this.canvas);
+    this.lobbyManager = new LobbyManager();
+    this.accountManager = new AccountManager();
+    this.saveManager = new SaveManager();
+    this.simulation = new GameSimulation();
+    this.hud = new GameHud({
+      onPauseToggle: () => this.toggleSimulationPause(),
+      onOpenMenu: () => this.openEscapeModal(),
+      onSpeedBadgeClick: () => this.openEscapeModal(),
+      onTogglePlacement: (mode) => this.togglePlacementMode(mode),
+      onCancelPlacement: () => this.setPlacementMode('none'),
+      onArmyPercentChange: (pct) => this.setArmySendPercent(pct),
+      onSoldierRatioChange: (ratio) => this.setSoldierRatio(ratio),
+      onCancelAttack: (attackId) => this.handleCancelAttack(attackId),
+      onCancelNavalTransport: (transportId) => this.handleCancelNavalTransport(transportId),
+      onUnlockTech: (techId) => this.handleUnlockTech(techId),
+      onUpgradeCity: (cityId) => this.handleUpgradeCity(cityId),
+      onProposeAlliance: (nationId) => {
+        const res = this.simulation.proposeAllianceToNation(nationId);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return res;
+      },
+      onBreakAlliance: (nationId) => {
+        const res = this.simulation.breakAllianceWithNation(nationId);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return res.ok;
+      },
+      onSendTroops: (nationId, pct) => {
+        const res = this.simulation.sendTroopsToNation(nationId, pct);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        return res;
+      },
+      onSendGold: (nationId, pct) => {
+        const res = this.simulation.sendGoldToNation(nationId, pct);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        return res;
+      },
+      onRespondAllianceOffer: (offerId, accept) => {
+        this.simulation.respondToAllianceOffer(offerId, accept);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+      },
+      onEndgameLobby: () => this.returnToLobbyFromGame(),
+      onEndgameMenu: () => this.returnToMainMenu(),
+    });
+
+    /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
+    this.state = 'menu';
+    this.matchState = 'MENU';
+    /** @type {'none' | 'city' | 'fort' | 'farm' | 'capital'} */
+    this.placementMode = 'none';
+    this.isEscapeModalOpen = false;
+    this.selectedMapId = DEFAULT_MAP_ID;
+    this.baseMapData = null;
+    this.currentMapData = null;
+    this.currentMatchSeed = 2026;
+    this.hoveredCapital = null;
+    this.hasUserMovedCamera = false;
+    this.loadSequence = 0;
+
+    // Punkt startowy gracza i komunikaty walidacji
+    this.playerSpawn = null;
+    this.flashedCapitalId = null;
+    this.flashedCapitalTimer = 0;
+    this.spawnErrorTimer = 0;
+
+    // Odliczanie i kolejka
+    this.countdownRemaining = COUNTDOWN_SECONDS;
+    this.lastDisplayedCountdownSec = -1;
+    this.startBannerRemaining = 0;
+    this.searchingTimerId = null;
+    this.copyFeedbackTimerId = null;
+
+    // Ambientowy ruch w Menu i lekki zegar mikro-animacji 2.5D
+    this.ambientDriftPhase = 0;
+    this.animTimeSec = 0;
+    this.lastMicroAnimRenderTime = 0;
+    this.reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // Obsługa pointerów
+    this.activePointers = new Map();
+    this.isDragging = false;
+    this.pointerDownPos = null;
+    this.pointerDownButton = -1;
+    this.pointerMovedEnough = false;
+    this.lastPointerX = 0;
+    this.lastPointerY = 0;
+    this.lastPinchDistance = 0;
+    this.pointerScreenX = -9999;
+    this.pointerScreenY = -9999;
+    this.pointerClientX = -9999;
+    this.pointerClientY = -9999;
+
+    this.lastFrameTime = performance.now();
+    this.lastRenderedZoomText = '';
+    this.needsRender = true;
+    this.lastCamX = NaN;
+    this.lastCamY = NaN;
+    this.lastCamZoom = NaN;
+  }
+
+  async init() {
+    const session = this.accountManager.getSession();
+    if (session && session.login) {
+      this.lobbyManager.setNickname(session.login);
+    }
+    if (this.playerNickInput) {
+      this.playerNickInput.value = this.lobbyManager.profile.nick;
+    }
+    this.renderAccountState();
+    this.buildLobbyMapGrid();
+    this.bindEvents();
+    this.syncCanvasSize();
+
+    if (typeof window !== 'undefined') {
+      /** @type {any} */ (window).__floatWars = this;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const requestedMap = params.get('map');
+    if (requestedMap && MAPS_CONFIG.some((m) => m.id === requestedMap)) {
+      this.selectedMapId = requestedMap;
+    }
+
+    const autostart = params.get('autostart') === '1';
+    const skipCountdown = params.get('skip') === '1';
+
+    if (autostart) {
+      this.lobbyManager.openLobby({ mode: 'solo', mapId: this.selectedMapId });
+      this.renderLobbyState();
+      await this.loadMap(this.selectedMapId, true);
+      if (skipCountdown) {
+        this.enterRunningState(false);
+      } else {
+        this.startCountdownPhase();
+      }
+    } else {
+      this.setAppState('menu');
+      await this.loadMap(this.selectedMapId, true);
+      this.applyAmbientCameraPose(true);
+    }
+
+    requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  /**
+   * @param {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} nextState
+   */
+  setAppState(nextState) {
+    this.state = nextState;
+    this.matchState = nextState.toUpperCase();
+
+    document.body.dataset.state = nextState;
+    document.body.dataset.matchState = this.matchState;
+
+    const overlayStates = [
+      [this.menuOverlay, nextState === 'menu'],
+      [this.searchingOverlay, nextState === 'searching'],
+      [this.lobbyOverlay, nextState === 'lobby'],
+    ];
+
+    for (const [el, isActive] of overlayStates) {
+      if (!el) continue;
+      el.setAttribute('aria-hidden', isActive ? 'false' : 'true');
+      el.inert = !isActive;
+    }
+
+    const isInGame = nextState === 'countdown' || nextState === 'running';
+    if (this.hudLayer) {
+      this.hudLayer.setAttribute('aria-hidden', isInGame ? 'false' : 'true');
+    }
+    if (this.countdownBar) {
+      this.countdownBar.hidden = nextState !== 'countdown';
+    }
+    this.hud.setVisible(nextState === 'running');
+
+    if (nextState !== 'running') {
+      this.setPlacementMode('none');
+    }
+    if (!isInGame) {
+      this.closeEscapeModal();
+      this.hideSpawnError();
+    }
+
+    this.updateReadoutPrompt();
+    this.needsRender = true;
+  }
+
+  /**
+   * @param {'none' | 'city' | 'fort' | 'farm' | 'capital'} mode
+   */
+  setPlacementMode(mode) {
+    this.placementMode = mode;
+    document.body.dataset.placement = mode;
+    if (mode !== 'none') {
+      this.hud.closeDiplomacy();
+      this.hud.closeTechModal();
+      this.hud.hideTooltip();
+    }
+    this.updateReadoutPrompt();
+    if (this.simulation.active) {
+      this.hud.sync(this.simulation, this.placementMode, true);
+    }
+    this.needsRender = true;
+  }
+
+  togglePlacementMode(targetMode) {
+    if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
+      return;
+    }
+    if (this.placementMode === targetMode) {
+      this.setPlacementMode('none');
+      return;
+    }
+
+    const player = this.simulation.getPlayerFaction();
+    if (!player) return;
+
+    if (
+      targetMode === 'city' ||
+      targetMode === 'fort' ||
+      targetMode === 'factory' ||
+      targetMode === 'farm' ||
+      targetMode === 'port'
+    ) {
+      const normMode = targetMode === 'farm' ? 'factory' : targetMode;
+      if (normMode === 'port' && !canBuildPort(player.techs)) {
+        this.showSpawnError(
+          'Odblokuj badanie «Żegluga i Porty» [T] (wymaga 1 Miasta) lub podbij port szarego bota',
+          window.innerWidth * 0.5,
+          window.innerHeight - 150
+        );
+        return;
+      }
+      const count = this.simulation.getBuildingCountForFaction(player, normMode);
+      const limit = this.simulation.getBuildingLimitForFaction(player, normMode);
+      if (count >= limit) {
+        const plural =
+          normMode === 'city'
+            ? 'Miast'
+            : normMode === 'fort'
+              ? 'Fortów'
+              : normMode === 'port'
+                ? 'Portów'
+                : 'Fabryk';
+        this.showSpawnError(
+          `Limit ${plural} (${count}/${limit}) — zdobądź więcej terenu`,
+          window.innerWidth * 0.5,
+          window.innerHeight - 150
+        );
+        return;
+      }
+      const cost = this.simulation.getNextBuildingCost(normMode);
+      if (player.gold < cost) {
+        const label =
+          normMode === 'city'
+            ? 'Miasto'
+            : normMode === 'fort'
+              ? 'Fort'
+              : normMode === 'port'
+                ? 'Port'
+                : 'Fabrykę';
+        this.showSpawnError(
+          `Za mało złota na ${label} (${formatGold(cost)} zł)`,
+          window.innerWidth * 0.5,
+          window.innerHeight - 150
+        );
+        return;
+      }
+      this.setPlacementMode(normMode);
+    } else if (targetMode === 'capital') {
+      const prog = this.simulation.getCapitalProgress();
+      if (prog.founded) return;
+      if (!prog.canFound) {
+        this.showSpawnError(
+          `Stolica wymaga: ${prog.reqTiles} pól, ${formatGold(prog.reqGold)} zł i min. ${prog.reqCities} Miasta`,
+          window.innerWidth * 0.5,
+          window.innerHeight - 150
+        );
+        return;
+      }
+      this.setPlacementMode('capital');
+    }
+  }
+
+  setArmySendPercent(pct) {
+    this.simulation.setSendPercent(pct);
+    if (this.simulation.active) {
+      this.hud.sync(this.simulation, this.placementMode, true);
+    }
+  }
+
+  setSoldierRatio(ratio) {
+    this.simulation.setPlayerSoldierRatio(ratio);
+    if (this.simulation.active) {
+      this.hud.sync(this.simulation, this.placementMode, true);
+    }
+  }
+
+  handleUnlockTech(techId) {
+    if (this.state !== 'running' || !this.simulation.active) return;
+    const res = this.simulation.unlockPlayerTech(techId);
+    if (res.ok) {
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+    } else if (res.message) {
+      this.showSpawnError(res.message, window.innerWidth * 0.5, 96);
+    }
+  }
+
+  handleUpgradeCity(cityId) {
+    if (this.state !== 'running' || !this.simulation.active) return { ok: false };
+    const res = this.simulation.upgradeCityToGrandCity(PLAYER_ID, cityId);
+    if (res.ok) {
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+    }
+    return res;
+  }
+
+  toggleSimulationPause() {
+    if (this.state !== 'running' || !this.simulation.active) return;
+    this.simulation.togglePause();
+    this.hud.sync(this.simulation, this.placementMode, true);
+    this.updateReadoutPrompt();
+  }
+
+  handleCancelAttack(attackId) {
+    if (this.state !== 'running' || !this.simulation.active) return;
+    const res = this.simulation.cancelAttack(attackId);
+    if (res.ok) {
+      this.renderer.syncTerritoryImageData(this.simulation);
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+    }
+  }
+
+  handleCancelNavalTransport(transportId) {
+    if (this.state !== 'running' || !this.simulation.active) return;
+    const res = this.simulation.cancelNavalTransport(transportId);
+    if (res.ok) {
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+    }
+  }
+
+  isMapInteractive() {
+    return (
+      (this.state === 'countdown' || this.state === 'running') &&
+      !this.isEscapeModalOpen &&
+      this.simulation.matchResult === 'none'
+    );
+  }
+
+  isAmbientDriftActive() {
+    return this.state === 'menu';
+  }
+
+  buildLobbyMapGrid() {
+    if (!this.lobbyMapGrid) return;
+    this.lobbyMapGrid.innerHTML = '';
+
+    for (const mapCfg of MAPS_CONFIG) {
+      const capCount = getCapitalsInMap(WORLD_CAPITALS, mapCfg).length;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'map-card-btn';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', mapCfg.id === this.selectedMapId ? 'true' : 'false');
+      btn.dataset.mapId = mapCfg.id;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'map-card-name';
+      nameEl.textContent = mapCfg.name;
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'map-card-meta';
+      metaEl.textContent = `${mapCfg.width}×${mapCfg.height} · ${formatCapitalsCountPl(capCount)}`;
+
+      btn.append(nameEl, metaEl);
+      btn.addEventListener('click', () => {
+        this.selectMapInLobby(mapCfg.id);
+      });
+
+      this.lobbyMapGrid.appendChild(btn);
+    }
+  }
+
+  updateLobbyMapSelection() {
+    if (!this.lobbyMapGrid) return;
+    const lobby = this.lobbyManager.getActiveLobby();
+    const isLocked = Boolean(lobby && lobby.isSavedLobby);
+    this.lobbyMapGrid.querySelectorAll('.map-card-btn').forEach((btn) => {
+      const isSelected = btn.getAttribute('data-map-id') === this.selectedMapId;
+      btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+      /** @type {HTMLButtonElement} */ (btn).disabled = isLocked;
+    });
+
+    const cfg = getMapConfigById(this.selectedMapId);
+    const capCount = getCapitalsInMap(WORLD_CAPITALS, cfg).length;
+    if (this.lobbyMapSummary) {
+      this.lobbyMapSummary.textContent = `${cfg.width} × ${cfg.height} · ${formatCapitalsCountPl(capCount)}`;
+    }
+  }
+
+  async selectMapInLobby(mapId) {
+    const lobby = this.lobbyManager.getActiveLobby();
+    if (lobby && lobby.isSavedLobby) return;
+    this.lobbyManager.setMapId(mapId);
+    this.selectedMapId = mapId;
+    this.renderLobbyState();
+    await this.loadMap(mapId, true);
+  }
+
+  enterLobby(options) {
+    this.cancelPublicSearch();
+    this.cancelSaveVote();
+    this.cancelSpeedVote();
+    this.resetSimulationState();
+    if (this.baseMapData) {
+      this.currentMapData = this.baseMapData;
+    }
+    const lobby = this.lobbyManager.openLobby({
+      ...options,
+      mapId: options.mapId || this.selectedMapId,
+    });
+    this.selectedMapId = lobby.mapId;
+    this.playerSpawn = null;
+    this.renderLobbyState();
+    this.setAppState('lobby');
+    if (this.currentMapData) {
+      this.camera.fitToViewport(true);
+      this.needsRender = true;
+    }
+  }
+
+  resetSimulationState() {
+    this.simulation.active = false;
+    this.simulation.paused = false;
+    this.simulation.matchResult = 'none';
+    this.simulation.attacks = [];
+    this.simulation.railways.reset();
+    this.simulation.naval.reset();
+    this.renderer.clearTerritoryLayer();
+    this.renderer.clearRailwaysLayer();
+    this.hud.closeTechModal();
+    this.hud.closeDiplomacy();
+    this.hud.hideTooltip();
+    this.hud.hideEndgameModal();
+    this.setPlacementMode('none');
+  }
+
+  renderLobbyState() {
+    const lobby = this.lobbyManager.getActiveLobby();
+    if (!lobby) return;
+
+    const isSolo = lobby.mode === 'solo';
+    const isSaved = Boolean(lobby.isSavedLobby);
+
+    if (this.lobbyTitle) {
+      if (isSaved) {
+        this.lobbyTitle.textContent = `Zapisane Lobby · ${lobby.code}`;
+      } else if (isSolo) {
+        this.lobbyTitle.textContent = 'Gra Solo — Konfiguracja';
+      } else if (lobby.mode === 'public') {
+        this.lobbyTitle.textContent = 'Lobby Publiczne';
+      } else if (lobby.mode === 'join') {
+        this.lobbyTitle.textContent = `Pokój ${lobby.code}`;
+      } else {
+        this.lobbyTitle.textContent = 'Lobby Meczu';
+      }
+    }
+
+    if (this.lobbySubtitle) {
+      this.lobbySubtitle.textContent = isSaved
+        ? 'Zapisany mecz gotowy do wznowienia — mapa i kod pokoju zostały zachowane'
+        : isSolo
+          ? 'Wybierz mapę, liczbę Botów/Nacji i trudność AI przed startem'
+          : lobby.visibility === 'public'
+            ? 'Otwarty pokój publiczny — gotowy pod przyszły multiplayer'
+            : 'Pokój prywatny — udostępnij 8-literowy kod znajomym';
+    }
+
+    if (this.lobbyRoomBar) {
+      this.lobbyRoomBar.hidden = isSolo;
+    }
+    if (this.maxPlayersSettingRow) {
+      this.maxPlayersSettingRow.hidden = isSolo;
+    }
+    if (this.saveModeSettingRow) {
+      this.saveModeSettingRow.hidden = isSolo;
+    }
+    if (this.lobbyPlayersCard) {
+      this.lobbyPlayersCard.hidden = isSolo;
+    }
+
+    if (this.savedLobbyBanner) {
+      this.savedLobbyBanner.hidden = !isSaved;
+      if (isSaved) {
+        const cfg = getMapConfigById(lobby.mapId);
+        if (this.savedLobbyTitle) {
+          this.savedLobbyTitle.textContent = `Wznowienie zapisanego Lobby (${lobby.code})`;
+        }
+        if (this.savedLobbyMeta) {
+          this.savedLobbyMeta.textContent = `Mapa zablokowana: ${cfg.name} · Zapisany czas: ${formatMatchTime(lobby.savedElapsedSeconds || 0)}`;
+        }
+      }
+    }
+
+    if (this.lobbyStartBtn) {
+      this.lobbyStartBtn.textContent = isSaved ? 'Wznów mecz' : 'Rozpocznij mecz';
+    }
+
+    if (this.visPrivateBtn && this.visPublicBtn) {
+      this.visPrivateBtn.setAttribute('aria-pressed', lobby.visibility === 'private' ? 'true' : 'false');
+      this.visPublicBtn.setAttribute('aria-pressed', lobby.visibility === 'public' ? 'true' : 'false');
+      this.visPrivateBtn.disabled = !lobby.isHost;
+      this.visPublicBtn.disabled = !lobby.isHost;
+    }
+
+    if (this.lobbyCodeValue) {
+      this.lobbyCodeValue.textContent = lobby.code;
+    }
+    if (this.rerollCodeBtn) {
+      this.rerollCodeBtn.hidden = !lobby.isHost || isSaved;
+    }
+
+    // Suwak liczby slotów graczy (skalowany do mapy, aż do 100 na Świecie Wielkim)
+    const minP = lobby.minPlayersForMap ?? 2;
+    const maxP = lobby.maxPlayersForMap ?? 30;
+    const curP = lobby.maxSlots ?? lobby.settings.maxPlayers ?? 16;
+    if (this.maxPlayersSlider) {
+      this.maxPlayersSlider.min = String(minP);
+      this.maxPlayersSlider.max = String(maxP);
+      this.maxPlayersSlider.value = String(curP);
+      this.maxPlayersSlider.disabled = isSaved;
+    }
+    if (this.maxPlayersValue) {
+      this.maxPlayersValue.textContent = String(curP);
+    }
+    if (this.maxPlayersTickMid) {
+      this.maxPlayersTickMid.textContent = String(Math.round((minP + maxP) * 0.5));
+    }
+    if (this.maxPlayersTickMax) {
+      this.maxPlayersTickMax.textContent = String(maxP);
+    }
+
+    if (this.botCountSlider) {
+      this.botCountSlider.value = String(lobby.settings.botCount);
+      this.botCountSlider.disabled = isSaved;
+    }
+    if (this.botCountValue) {
+      this.botCountValue.textContent = String(lobby.settings.botCount);
+    }
+
+    const maxNations = lobby.maxNationsForMap ?? 80;
+    if (this.nationCountSlider) {
+      this.nationCountSlider.max = String(maxNations);
+      this.nationCountSlider.value = String(Math.min(maxNations, lobby.settings.nationCount));
+      this.nationCountSlider.disabled = isSaved;
+    }
+    if (this.nationCountValue) {
+      this.nationCountValue.textContent = String(lobby.settings.nationCount);
+    }
+    if (this.nationTickMid) {
+      this.nationTickMid.textContent = String(Math.round(maxNations * 0.5));
+    }
+    if (this.nationTickMax) {
+      this.nationTickMax.textContent = String(maxNations);
+    }
+
+    for (const btn of this.difficultyButtons) {
+      const diffId = btn.getAttribute('data-diff');
+      btn.setAttribute('aria-pressed', diffId === lobby.settings.difficulty ? 'true' : 'false');
+      /** @type {HTMLButtonElement} */ (btn).disabled = isSaved;
+    }
+
+    for (const btn of this.speedButtons) {
+      const spdId = btn.getAttribute('data-speed') || 'normal';
+      btn.setAttribute('aria-pressed', spdId === lobby.settings.gameSpeed ? 'true' : 'false');
+    }
+
+    if (this.saveModeVoteBtn && this.saveModeHostBtn) {
+      const saveMode = lobby.settings.saveMode === 'host' ? 'host' : 'vote';
+      this.saveModeVoteBtn.setAttribute('aria-pressed', saveMode === 'vote' ? 'true' : 'false');
+      this.saveModeHostBtn.setAttribute('aria-pressed', saveMode === 'host' ? 'true' : 'false');
+      this.saveModeVoteBtn.disabled = !lobby.isHost;
+      this.saveModeHostBtn.disabled = !lobby.isHost;
+    }
+
+    this.updateLobbyMapSelection();
+    this.renderLobbyPlayersList(lobby);
+  }
+
+  renderLobbyPlayersList(lobby) {
+    if (!this.lobbyPlayersList) return;
+    this.lobbyPlayersList.innerHTML = '';
+
+    if (this.lobbyPlayersCount) {
+      this.lobbyPlayersCount.textContent = `${lobby.players.length} / ${lobby.maxSlots}`;
+    }
+
+    for (const player of lobby.players) {
+      const li = document.createElement('li');
+      li.className = 'player-slot';
+
+      const identity = document.createElement('div');
+      identity.className = 'player-slot-identity';
+
+      const name = document.createElement('span');
+      name.className = 'player-slot-name';
+      name.textContent = player.isLocal ? `${player.nick} (Ty)` : player.nick;
+
+      identity.append(name);
+
+      const badge = document.createElement('span');
+      badge.className = player.isHost ? 'player-role-tag' : 'player-role-tag is-guest';
+      badge.textContent = player.isHost ? 'Host' : 'Gracz';
+
+      li.append(identity, badge);
+      this.lobbyPlayersList.appendChild(li);
+    }
+
+    // Jedna zwięzła linia podsumowująca wolne sloty (zamiast renderowania 99 pustych elementów <li>)
+    const freeSlots = Math.max(0, lobby.maxSlots - lobby.players.length);
+    if (freeSlots > 0) {
+      const li = document.createElement('li');
+      li.className = 'player-slot is-empty is-summary';
+
+      const identity = document.createElement('div');
+      identity.className = 'player-slot-identity';
+
+      const name = document.createElement('span');
+      name.className = 'player-slot-name';
+      name.textContent = `Wolne sloty dla graczy: ${freeSlots}`;
+
+      identity.append(name);
+
+      const tag = document.createElement('span');
+      tag.className = 'player-role-tag is-guest';
+      tag.textContent = `Limit ${lobby.maxSlots}`;
+
+      li.append(identity, tag);
+      this.lobbyPlayersList.appendChild(li);
+    }
+  }
+
+  startPublicMatchmaking() {
+    this.cancelPublicSearch();
+    this.setAppState('searching');
+    this.searchingTimerId = window.setTimeout(() => {
+      this.searchingTimerId = null;
+      this.enterLobby({ mode: 'public', visibility: 'public' });
+    }, 900);
+  }
+
+  cancelPublicSearch() {
+    if (this.searchingTimerId !== null) {
+      window.clearTimeout(this.searchingTimerId);
+      this.searchingTimerId = null;
+    }
+  }
+
+  copyRoomCodeToClipboard() {
+    const lobby = this.lobbyManager.getActiveLobby();
+    if (!lobby || !this.copyCodeBtn) return;
+
+    const code = lobby.code;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).catch(() => {
+        this.fallbackCopyText(code);
+      });
+    } else {
+      this.fallbackCopyText(code);
+    }
+
+    this.copyCodeBtn.textContent = 'Skopiowano!';
+    this.copyCodeBtn.classList.add('is-copied');
+
+    if (this.copyFeedbackTimerId !== null) {
+      window.clearTimeout(this.copyFeedbackTimerId);
+    }
+    this.copyFeedbackTimerId = window.setTimeout(() => {
+      this.copyFeedbackTimerId = null;
+      if (this.copyCodeBtn) {
+        this.copyCodeBtn.textContent = 'Kopiuj kod';
+        this.copyCodeBtn.classList.remove('is-copied');
+      }
+    }, 1800);
+  }
+
+  fallbackCopyText(text) {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', 'true');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      document.body.removeChild(area);
+    } catch {
+      // Ignoruj
+    }
+  }
+
+  createMatchRng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  prepareRandomizedMatchMap(seedOverride = null) {
+    const base = this.baseMapData || this.currentMapData;
+    if (!base) return null;
+    const lobby = this.lobbyManager.getActiveLobby();
+    const botCount = lobby ? lobby.settings.botCount : 50;
+    const nationCount = lobby ? lobby.settings.nationCount : 10;
+    const playerCount = lobby ? Math.max(1, lobby.players?.length || 1) : 1;
+
+    const freshSeed =
+      seedOverride != null
+        ? seedOverride >>> 0
+        : ((Date.now() & 0xffffffff) ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    this.currentMatchSeed = freshSeed;
+
+    const rng = this.createMatchRng(freshSeed);
+    const randomizedCapitals = generateRandomGarrisonCapitals(
+      base,
+      { playerCount, nationCount, botCount },
+      rng
+    );
+
+    this.currentMapData = {
+      ...base,
+      capitals: randomizedCapitals,
+      isRandomizedForMatch: true,
+    };
+
+    if (this.hudMapMeta) {
+      this.hudMapMeta.textContent = `${base.width} × ${base.height} · ${formatCapitalsCountPl(randomizedCapitals.length)}`;
+    }
+    document.body.dataset.capitals = String(randomizedCapitals.length);
+    return this.currentMapData;
+  }
+
+  startCountdownPhase() {
+    this.closeEscapeModal();
+    this.cancelSaveVote();
+    this.cancelSpeedVote();
+    this.hideSpawnError();
+    this.resetSimulationState();
+    this.prepareRandomizedMatchMap();
+    this.camera.clearKeys();
+    this.playerSpawn = null;
+    this.flashedCapitalId = null;
+    this.flashedCapitalTimer = 0;
+    this.hasUserMovedCamera = false;
+    this.camera.fitToViewport(true);
+
+    this.countdownRemaining = COUNTDOWN_SECONDS;
+    this.lastDisplayedCountdownSec = -1;
+    this.startBannerRemaining = 0;
+    if (this.startBanner) {
+      this.startBanner.hidden = true;
+    }
+    this.updateCountdownUI();
+    this.setAppState('countdown');
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  enterRunningState(showStartBanner = true) {
+    this.countdownRemaining = 0;
+    this.hideSpawnError();
+    this.speedVoteCooldownUntil = 0;
+
+    if (this.currentMapData && !this.currentMapData.isRandomizedForMatch) {
+      this.prepareRandomizedMatchMap();
+    }
+
+    if (this.currentMapData) {
+      const lobby = this.lobbyManager.getActiveLobby();
+      const botCount = lobby ? lobby.settings.botCount : 50;
+      const nationCount = lobby ? lobby.settings.nationCount : 10;
+      const playerCount = lobby ? Math.max(1, lobby.players?.length || 1) : 1;
+      const difficulty = lobby ? lobby.settings.difficulty : 'balanced';
+      const gameSpeed = lobby ? lobby.settings.gameSpeed : 'normal';
+      const isLobby = Boolean(lobby && lobby.mode !== 'solo');
+
+      const result = this.simulation.startMatch(this.currentMapData, {
+        playerNick: this.lobbyManager.profile.nick,
+        playerColorDef: this.lobbyManager.profile.colorDef,
+        spawnPoint: this.playerSpawn,
+        botCount,
+        nationCount,
+        playerCount,
+        difficulty,
+        gameSpeed,
+        seed: this.currentMatchSeed,
+      });
+
+      const resolved = result.spawn || this.playerSpawn;
+      if (resolved) {
+        this.playerSpawn = {
+          x: resolved.x,
+          y: resolved.y,
+          color: this.lobbyManager.profile.color,
+          nick: this.lobbyManager.profile.nick,
+        };
+      }
+      this.hud.setMultiplayerSpeedVoting(isLobby);
+      this.renderer.syncTerritoryImageData(this.simulation);
+      this.hud.sync(this.simulation, this.placementMode, true);
+    }
+
+    this.setAppState('running');
+
+    if (showStartBanner && this.startBanner) {
+      this.startBanner.hidden = false;
+      this.startBannerRemaining = 1.45;
+    } else if (this.startBanner) {
+      this.startBanner.hidden = true;
+      this.startBannerRemaining = 0;
+    }
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  openEscapeModal() {
+    if (this.state !== 'countdown' && this.state !== 'running') return;
+    this.hud.closeDiplomacy();
+    this.hud.closeTechModal();
+    this.hud.closeCityUpgradePopover();
+    this.hud.hideTooltip();
+    this.isEscapeModalOpen = true;
+    this.camera.clearKeys();
+    const lobby = this.lobbyManager.getActiveLobby();
+    const isRunning = this.state === 'running' && this.simulation.active;
+    const isLobby = Boolean(lobby && lobby.mode !== 'solo');
+    const activeSpeedCfg = getGameSpeedConfig(
+      isRunning ? this.simulation.gameSpeed : lobby?.settings.gameSpeed || 'normal'
+    );
+
+    if (this.escapeModalMeta && this.currentMapData) {
+      const diffCfg = AI_DIFFICULTIES[lobby?.settings.difficulty || 'balanced'] || AI_DIFFICULTIES.balanced;
+      const botsCount = lobby ? lobby.settings.botCount : 50;
+      const nationsCount = lobby ? lobby.settings.nationCount : 10;
+      this.escapeModalMeta.textContent = `${this.currentMapData.config.name} · Boty: ${botsCount} · Nacje: ${nationsCount} · AI: ${diffCfg.label} · ${activeSpeedCfg.label}`;
+    }
+
+    if (this.escSpeedSection) {
+      this.escSpeedSection.hidden = !isRunning;
+      if (isRunning) {
+        if (this.escSpeedCurrent) {
+          this.escSpeedCurrent.textContent = `${activeSpeedCfg.label} (${activeSpeedCfg.name})`;
+        }
+        if (this.escSpeedSoloNote) {
+          this.escSpeedSoloNote.hidden = isLobby;
+        }
+        if (this.escSpeedVoteGroup) {
+          this.escSpeedVoteGroup.hidden = !isLobby;
+        }
+        if (this.escSpeedVoteHint) {
+          this.escSpeedVoteHint.hidden = !isLobby;
+        }
+        for (const btn of this.escSpeedButtons) {
+          const sid = btn.getAttribute('data-speed') || 'normal';
+          const isCurrent = sid === activeSpeedCfg.id;
+          btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+          /** @type {HTMLButtonElement} */ (btn).disabled = isCurrent;
+        }
+        if (this.escSpeedFeedback) {
+          const cdLeft = Math.ceil(this.speedVoteCooldownUntil - this.animTimeSec);
+          if (isLobby && cdLeft > 0) {
+            this.escSpeedFeedback.textContent = `Cooldown głosowania prędkości: ${cdLeft}s`;
+            this.escSpeedFeedback.className = 'esc-save-feedback is-error';
+            this.escSpeedFeedback.hidden = false;
+          } else {
+            this.escSpeedFeedback.hidden = true;
+            this.escSpeedFeedback.textContent = '';
+          }
+        }
+      }
+    }
+
+    if (this.escSaveAccountBtn) {
+      this.escSaveAccountBtn.hidden = !isRunning;
+      if (isLobby && lobby.settings.saveMode === 'vote') {
+        this.escSaveAccountBtn.textContent = 'Głosuj za zapisem meczu';
+      } else if (isLobby) {
+        this.escSaveAccountBtn.textContent = 'Zapisz mecz (Host)';
+      } else {
+        this.escSaveAccountBtn.textContent = 'Zapisz grę na koncie';
+      }
+    }
+    if (this.escExportFileBtn) {
+      this.escExportFileBtn.hidden = !isRunning;
+    }
+    if (this.escSaveFeedback) {
+      this.escSaveFeedback.hidden = true;
+      this.escSaveFeedback.textContent = '';
+    }
+    if (this.escapeModal) {
+      this.escapeModal.hidden = false;
+    }
+  }
+
+  closeEscapeModal() {
+    this.isEscapeModalOpen = false;
+    if (this.escapeModal) {
+      this.escapeModal.hidden = true;
+    }
+  }
+
+  returnToLobbyFromGame() {
+    this.closeEscapeModal();
+    this.cancelSaveVote();
+    this.cancelSpeedVote();
+    this.resetSimulationState();
+    if (this.baseMapData) {
+      this.currentMapData = this.baseMapData;
+    }
+    this.playerSpawn = null;
+    if (!this.lobbyManager.getActiveLobby()) {
+      this.lobbyManager.openLobby({ mode: 'solo', mapId: this.selectedMapId });
+    }
+    this.renderLobbyState();
+    this.setAppState('lobby');
+    this.camera.fitToViewport(true);
+    this.needsRender = true;
+  }
+
+  returnToMainMenu() {
+    this.cancelPublicSearch();
+    this.cancelSaveVote();
+    this.cancelSpeedVote();
+    this.closeEscapeModal();
+    this.resetSimulationState();
+    if (this.baseMapData) {
+      this.currentMapData = this.baseMapData;
+    }
+    this.playerSpawn = null;
+    this.renderAccountState();
+    this.setAppState('menu');
+    this.applyAmbientCameraPose(true);
+  }
+
+  // --- Konta (Login + Hasło) oraz Zapis/Wczytanie Meczu ---
+
+  renderAccountState() {
+    const session = this.accountManager.getSession();
+    const cloudInfo = getCloudStatusInfo();
+
+    if (this.cloudStatusDot) {
+      this.cloudStatusDot.className = `cloud-dot ${cloudInfo.isCloud ? 'is-cloud' : 'is-local'}`;
+    }
+    if (this.cloudStatusLabel) {
+      this.cloudStatusLabel.textContent = cloudInfo.label;
+    }
+    if (this.cloudStatusPill) {
+      this.cloudStatusPill.title = cloudInfo.label;
+    }
+    if (this.accountLoggedBadge) {
+      this.accountLoggedBadge.hidden = !session;
+    }
+    if (this.accountUserLabel) {
+      this.accountUserLabel.textContent = session ? `Konto: ${session.login}` : 'Tryb Gościa';
+    }
+    if (this.openAuthBtn) {
+      this.openAuthBtn.hidden = Boolean(session);
+      this.openAuthBtn.textContent = 'Zaloguj się';
+    }
+    if (this.logoutBtn) {
+      this.logoutBtn.hidden = !session;
+    }
+  }
+
+  setAuthTab(mode) {
+    this.authMode = mode === 'register' ? 'register' : 'login';
+    if (this.authTabLoginBtn) {
+      const isLogin = this.authMode === 'login';
+      this.authTabLoginBtn.setAttribute('aria-pressed', isLogin ? 'true' : 'false');
+      this.authTabLoginBtn.setAttribute('aria-selected', isLogin ? 'true' : 'false');
+    }
+    if (this.authTabRegisterBtn) {
+      const isReg = this.authMode === 'register';
+      this.authTabRegisterBtn.setAttribute('aria-pressed', isReg ? 'true' : 'false');
+      this.authTabRegisterBtn.setAttribute('aria-selected', isReg ? 'true' : 'false');
+    }
+    if (this.authSubmitBtn) {
+      this.authSubmitBtn.textContent = this.authMode === 'register' ? 'Utwórz konto' : 'Zaloguj się';
+    }
+    if (this.authPasswordInput) {
+      this.authPasswordInput.autocomplete =
+        this.authMode === 'register' ? 'new-password' : 'current-password';
+    }
+    if (this.authErrorMsg) {
+      this.authErrorMsg.hidden = true;
+      this.authErrorMsg.textContent = '';
+    }
+  }
+
+  openAuthModal(defaultTab = 'login') {
+    this.closeLoadGameModal();
+    this.setAuthTab(defaultTab);
+    this.isAuthModalOpen = true;
+    if (this.authPasswordInput) this.authPasswordInput.value = '';
+    if (this.authModal) {
+      this.authModal.hidden = false;
+    }
+    this.authLoginInput?.focus();
+  }
+
+  closeAuthModal() {
+    this.isAuthModalOpen = false;
+    if (this.authModal) {
+      this.authModal.hidden = true;
+    }
+  }
+
+  async handleAuthSubmit(e) {
+    e.preventDefault();
+    const loginVal = this.authLoginInput?.value || '';
+    const passVal = this.authPasswordInput?.value || '';
+    if (this.authSubmitBtn) this.authSubmitBtn.disabled = true;
+
+    try {
+      const res =
+        this.authMode === 'register'
+          ? await this.accountManager.register(loginVal, passVal)
+          : await this.accountManager.login(loginVal, passVal);
+
+      if (!res.ok) {
+        if (this.authErrorMsg) {
+          this.authErrorMsg.textContent = res.error || 'Błąd autoryzacji.';
+          this.authErrorMsg.hidden = false;
+        }
+        return;
+      }
+
+      if (res.session?.login) {
+        this.lobbyManager.setNickname(res.session.login);
+        if (this.playerNickInput) this.playerNickInput.value = this.lobbyManager.profile.nick;
+      }
+      this.renderAccountState();
+      this.closeAuthModal();
+    } finally {
+      if (this.authSubmitBtn) this.authSubmitBtn.disabled = false;
+    }
+  }
+
+  setSaveFeedback(message, isError = false) {
+    if (!this.escSaveFeedback) return;
+    this.escSaveFeedback.textContent = message;
+    this.escSaveFeedback.className = isError ? 'esc-save-feedback is-error' : 'esc-save-feedback';
+    this.escSaveFeedback.hidden = !message;
+  }
+
+  async executeAccountSave() {
+    if (!this.simulation.active) return { ok: false };
+    const session = this.accountManager.getSession();
+    if (!session || !session.login) {
+      this.setSaveFeedback(
+        'Zaloguj się na konto w Menu Głównym, aby zapisywać mecze (lub użyj Eksportuj .floatwars).',
+        true
+      );
+      return { ok: false };
+    }
+
+    try {
+      const lobby = this.lobbyManager.getActiveLobby();
+      const record = serializeMatchState(this.simulation, { lobby });
+      const res = await this.saveManager.saveMatch(session.login, record);
+      if (!res.ok) {
+        this.setSaveFeedback(res.error || 'Nie udało się zapisać meczu.', true);
+        return res;
+      }
+      const where = res.storage === 'cloud' ? 'w chmurze' : 'lokalnie na koncie';
+      const msg = `Zapisano mecz ${where} (${record.title}).`;
+      this.setSaveFeedback(msg, false);
+      this.simulation.pushEvent(`💾 ${msg}`, 'info');
+      this.hud.sync(this.simulation, this.placementMode, true);
+      return res;
+    } catch (err) {
+      this.setSaveFeedback(`Błąd zapisu: ${err?.message || 'nieznany błąd'}`, true);
+      return { ok: false };
+    }
+  }
+
+  handlePauseSaveClick() {
+    if (!this.simulation.active) return;
+    const lobby = this.lobbyManager.getActiveLobby();
+    const isLobby = Boolean(lobby && lobby.mode !== 'solo');
+    if (isLobby && lobby.settings.saveMode === 'vote') {
+      this.closeEscapeModal();
+      this.startSaveVote();
+      return;
+    }
+    this.executeAccountSave();
+  }
+
+  startSaveVote() {
+    const lobby = this.lobbyManager.getActiveLobby();
+    const total = Math.max(1, lobby?.players?.length || 1);
+    this.activeSaveVote = {
+      yes: 0,
+      total,
+    };
+    if (this.saveVoteText) {
+      this.saveVoteText.textContent = `Głosowanie za zapisem meczu: 0/${total}`;
+    }
+    if (this.saveVoteBar) {
+      this.saveVoteBar.hidden = false;
+    }
+  }
+
+  async handleSaveVoteDecision(approve) {
+    if (!this.activeSaveVote) return;
+    if (!approve) {
+      this.cancelSaveVote();
+      this.simulation.pushEvent('Głosowanie za zapisem meczu zostało odrzucone.', 'warn');
+      this.hud.sync(this.simulation, this.placementMode, true);
+      return;
+    }
+
+    this.activeSaveVote.yes = this.activeSaveVote.total;
+    if (this.saveVoteText) {
+      this.saveVoteText.textContent = `Głosowanie za zapisem meczu: ${this.activeSaveVote.yes}/${this.activeSaveVote.total} — Zapisywanie...`;
+    }
+    const res = await this.executeAccountSave();
+    this.cancelSaveVote();
+    if (!res.ok) {
+      this.showSpawnError(
+        'Zaloguj się na konto, aby zapisać głosowany mecz (lub eksportuj .floatwars)',
+        window.innerWidth * 0.5,
+        112
+      );
+    }
+  }
+
+  cancelSaveVote() {
+    this.activeSaveVote = null;
+    if (this.saveVoteBar) {
+      this.saveVoteBar.hidden = true;
+    }
+  }
+
+  // --- Głosowanie większościowe (>50%) za zmianą prędkości gry w Lobby/Multiplayer ---
+
+  proposeSpeedVote(targetSpeedId) {
+    if (this.state !== 'running' || !this.simulation.active) return;
+    const lobby = this.lobbyManager.getActiveLobby();
+    const isLobby = Boolean(lobby && lobby.mode !== 'solo');
+    if (!isLobby) return;
+
+    const targetCfg = getGameSpeedConfig(targetSpeedId);
+    if (targetCfg.id === this.simulation.gameSpeed) return;
+
+    const cdLeft = Math.ceil(this.speedVoteCooldownUntil - this.animTimeSec);
+    if (cdLeft > 0) {
+      if (this.escSpeedFeedback) {
+        this.escSpeedFeedback.textContent = `Odczekaj ${cdLeft}s przed kolejnym głosowaniem prędkości.`;
+        this.escSpeedFeedback.className = 'esc-save-feedback is-error';
+        this.escSpeedFeedback.hidden = false;
+      }
+      return;
+    }
+
+    this.closeEscapeModal();
+    this.startSpeedVote(targetCfg.id);
+  }
+
+  startSpeedVote(targetSpeedId) {
+    this.cancelSpeedVote();
+    const lobby = this.lobbyManager.getActiveLobby();
+    const totalPlayers = Math.max(1, lobby?.players?.length || 1);
+    const requiredYes = computeMajorityThreshold(totalPlayers);
+    const targetCfg = getGameSpeedConfig(targetSpeedId);
+
+    this.activeSpeedVote = {
+      targetSpeedId: targetCfg.id,
+      targetCfg,
+      yesVotes: 0,
+      noVotes: 0,
+      totalPlayers,
+      requiredYes,
+      localVoted: false,
+      remainingSec: SPEED_VOTE_DURATION_SEC,
+      partnerTimerId: null,
+    };
+
+    if (this.speedVoteYesBtn) this.speedVoteYesBtn.disabled = false;
+    if (this.speedVoteNoBtn) this.speedVoteNoBtn.disabled = false;
+    this.renderSpeedVoteBar();
+    if (this.speedVoteBar) {
+      this.speedVoteBar.hidden = false;
+    }
+  }
+
+  renderSpeedVoteBar() {
+    const v = this.activeSpeedVote;
+    if (!v || !this.speedVoteText) return;
+    const secs = Math.max(0, Math.ceil(v.remainingSec));
+    this.speedVoteText.textContent =
+      `Głosowanie: Prędkość ${v.targetCfg.label} — Za: ${v.yesVotes} / ${v.totalPlayers} (wymagane >50%, min. ${v.requiredYes} z ${v.totalPlayers} · ${secs}s)`;
+  }
+
+  handleSpeedVoteDecision(approve) {
+    const v = this.activeSpeedVote;
+    if (!v || v.localVoted) return;
+    v.localVoted = true;
+
+    if (approve) {
+      v.yesVotes += 1;
+    } else {
+      v.noVotes += 1;
+    }
+
+    if (this.speedVoteYesBtn) this.speedVoteYesBtn.disabled = true;
+    if (this.speedVoteNoBtn) this.speedVoteNoBtn.disabled = true;
+
+    if (this.checkSpeedVoteResolution()) {
+      return;
+    }
+
+    this.renderSpeedVoteBar();
+
+    // W lokalnym pokoju wieloosobowym (np. Dołącz kodem z 2 graczami) zasymuluj głos partnera po 0.9s
+    if (v.totalPlayers > 1 && approve) {
+      v.partnerTimerId = window.setTimeout(() => {
+        if (!this.activeSpeedVote || this.activeSpeedVote !== v) return;
+        const needed = Math.max(0, v.requiredYes - v.yesVotes);
+        v.yesVotes += needed;
+        this.checkSpeedVoteResolution();
+      }, 900);
+    }
+  }
+
+  checkSpeedVoteResolution() {
+    const v = this.activeSpeedVote;
+    if (!v) return false;
+
+    const remainingVoters = Math.max(0, v.totalPlayers - v.yesVotes - v.noVotes);
+    if (v.yesVotes >= v.requiredYes) {
+      const applied = this.simulation.setGameSpeed(v.targetSpeedId);
+      this.lobbyManager.setGameSpeed(applied.id);
+      this.speedVoteCooldownUntil = this.animTimeSec + SPEED_VOTE_COOLDOWN_SEC;
+      this.cancelSpeedVote();
+      this.simulation.pushEvent(
+        `⚡ Przegłosowano prędkość ${applied.label} (${applied.name})!`,
+        'info'
+      );
+      this.hud.sync(this.simulation, this.placementMode, true);
+      return true;
+    }
+
+    if (v.yesVotes + remainingVoters < v.requiredYes) {
+      const label = v.targetCfg.label;
+      this.speedVoteCooldownUntil = this.animTimeSec + SPEED_VOTE_COOLDOWN_SEC;
+      this.cancelSpeedVote();
+      this.simulation.pushEvent(
+        `Głosowanie za prędkością ${label} zostało odrzucone (brak większości >50%).`,
+        'warning'
+      );
+      this.hud.sync(this.simulation, this.placementMode, true);
+      return true;
+    }
+
+    return false;
+  }
+
+  updateSpeedVote(dt) {
+    const v = this.activeSpeedVote;
+    if (!v) return;
+    if (this.simulation.matchResult !== 'none') {
+      this.cancelSpeedVote();
+      return;
+    }
+    v.remainingSec -= dt;
+    if (v.remainingSec <= 0) {
+      const label = v.targetCfg.label;
+      this.speedVoteCooldownUntil = this.animTimeSec + SPEED_VOTE_COOLDOWN_SEC;
+      this.cancelSpeedVote();
+      if (this.simulation.active) {
+        this.simulation.pushEvent(
+          `Czas głosowania za prędkością ${label} minął (wymagane >50%).`,
+          'warning'
+        );
+        this.hud.sync(this.simulation, this.placementMode, true);
+      }
+      return;
+    }
+    this.renderSpeedVoteBar();
+  }
+
+  cancelSpeedVote() {
+    if (this.activeSpeedVote && this.activeSpeedVote.partnerTimerId != null) {
+      window.clearTimeout(this.activeSpeedVote.partnerTimerId);
+    }
+    this.activeSpeedVote = null;
+    if (this.speedVoteBar) {
+      this.speedVoteBar.hidden = true;
+    }
+  }
+
+  handleExportSaveFile() {
+    if (!this.simulation.active) return;
+    try {
+      const lobby = this.lobbyManager.getActiveLobby();
+      const record = serializeMatchState(this.simulation, { lobby });
+      const jsonStr = exportSaveToJsonString(record);
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      a.href = url;
+      a.download = `floatwars-${record.mapId}-${stamp}.floatwars`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.setSaveFeedback(`Wyeksportowano kopię pliku (${a.download}).`, false);
+    } catch (err) {
+      this.setSaveFeedback(`Nie udało się wyeksportować pliku: ${err?.message || ''}`, true);
+    }
+  }
+
+  async openLoadGameModal(filter = 'all') {
+    this.closeAuthModal();
+    this.loadFilter = filter;
+    this.isLoadModalOpen = true;
+    this.syncLoadFilterButtons();
+    if (this.loadGameModal) {
+      this.loadGameModal.hidden = false;
+    }
+    await this.refreshSavesList();
+  }
+
+  closeLoadGameModal() {
+    this.isLoadModalOpen = false;
+    if (this.loadGameModal) {
+      this.loadGameModal.hidden = true;
+    }
+  }
+
+  syncLoadFilterButtons() {
+    this.loadFilterAllBtn?.setAttribute('aria-pressed', this.loadFilter === 'all' ? 'true' : 'false');
+    this.loadFilterSoloBtn?.setAttribute('aria-pressed', this.loadFilter === 'solo' ? 'true' : 'false');
+    this.loadFilterLobbyBtn?.setAttribute('aria-pressed', this.loadFilter === 'lobby' ? 'true' : 'false');
+  }
+
+  setLoadStatus(message, isError = false) {
+    if (!this.loadSavesStatus) return;
+    this.loadSavesStatus.textContent = message;
+    this.loadSavesStatus.className = isError ? 'load-saves-status is-error' : 'load-saves-status';
+    this.loadSavesStatus.hidden = !message;
+  }
+
+  async refreshSavesList() {
+    if (!this.loadSavesList) return;
+    this.loadSavesList.textContent = '';
+
+    const session = this.accountManager.getSession();
+    if (!session || !session.login) {
+      this.setLoadStatus(
+        'Jesteś w trybie Gościa — zaloguj się, aby widzieć zapisy konta, lub zaimportuj plik .floatwars.',
+        false
+      );
+      const empty = document.createElement('div');
+      empty.className = 'save-empty-state';
+      empty.textContent = 'Brak aktywnego konta. Zaloguj się w Menu Głównym albo użyj przycisku „Importuj .floatwars”.';
+      this.loadSavesList.appendChild(empty);
+      return;
+    }
+
+    this.setLoadStatus('Wczytywanie zapisów konta...', false);
+    const modeFilter = this.loadFilter === 'all' ? null : this.loadFilter;
+    const res = await this.saveManager.listSaves(session.login, { mode: modeFilter });
+    if (!res.ok) {
+      this.setLoadStatus(res.error || 'Błąd odczytu listy zapisów.', true);
+      return;
+    }
+
+    const saves = res.saves || [];
+    this.setLoadStatus(
+      `Konto: ${session.login} · Zapisów: ${saves.length} (${res.storage === 'cloud' ? 'Chmura' : 'Baza lokalna'})`,
+      false
+    );
+
+    if (saves.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'save-empty-state';
+      empty.textContent =
+        this.loadFilter === 'lobby'
+          ? 'Brak zapisanych Lobby na tym koncie.'
+          : 'Brak zapisanych gier. Zapisz aktywny mecz w menu pauzy (ESC).';
+      this.loadSavesList.appendChild(empty);
+      return;
+    }
+
+    for (const save of saves) {
+      const row = document.createElement('div');
+      row.className = 'save-item-row';
+      row.setAttribute('role', 'listitem');
+
+      const main = document.createElement('div');
+      main.className = 'save-item-main';
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'save-item-title-row';
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'save-item-title';
+      titleEl.textContent = save.title || 'Zapisany mecz';
+
+      const badge = document.createElement('span');
+      badge.className = save.mode === 'lobby' ? 'save-mode-badge is-lobby' : 'save-mode-badge';
+      badge.textContent = save.mode === 'lobby' ? `LOBBY ${save.lobbyCode || ''}`.trim() : 'SOLO';
+
+      titleRow.append(titleEl, badge);
+
+      const mapCfg = getMapConfigById(save.mapId || save.payload?.mapId || DEFAULT_MAP_ID);
+      const dateStr = save.updatedAt
+        ? new Date(save.updatedAt).toLocaleString('pl-PL', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+      const metaEl = document.createElement('span');
+      metaEl.className = 'save-item-meta';
+      metaEl.textContent = `${mapCfg.name} · Czas: ${formatMatchTime(save.elapsedSeconds || 0)} · Kontrola: ${Number(save.controlPct || 0).toFixed(1)}%${dateStr ? ` · ${dateStr}` : ''}`;
+
+      main.append(titleRow, metaEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'save-item-actions';
+
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'code-action-btn is-gold-outline';
+      loadBtn.textContent = save.mode === 'lobby' ? 'Otwórz Lobby' : 'Wczytaj';
+      loadBtn.addEventListener('click', () => {
+        this.handleSelectSaveRecord(save);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'code-action-btn';
+      delBtn.textContent = 'Usuń';
+      delBtn.addEventListener('click', async () => {
+        await this.saveManager.deleteSave(session.login, save.id);
+        await this.refreshSavesList();
+      });
+
+      actions.append(loadBtn, delBtn);
+      row.append(main, actions);
+      this.loadSavesList.appendChild(row);
+    }
+  }
+
+  async handleSelectSaveRecord(saveRecord) {
+    this.closeLoadGameModal();
+    if (saveRecord.mode === 'lobby') {
+      const lobby = this.lobbyManager.openSavedLobby(saveRecord);
+      if (!lobby) return;
+      this.selectedMapId = lobby.mapId;
+      this.renderLobbyState();
+      this.setAppState('lobby');
+      await this.loadMap(lobby.mapId, true);
+      this.camera.fitToViewport(true);
+      this.needsRender = true;
+      return;
+    }
+
+    await this.loadSavedMatch(saveRecord);
+  }
+
+  async loadSavedMatch(saveRecord) {
+    if (!saveRecord || !saveRecord.payload) return;
+    const payload = saveRecord.payload;
+    const targetMapId = saveRecord.mapId || payload.mapId || DEFAULT_MAP_ID;
+
+    this.closeEscapeModal();
+    this.cancelSaveVote();
+    this.cancelSpeedVote();
+    this.hideSpawnError();
+    this.resetSimulationState();
+
+    if (!this.baseMapData || this.baseMapData.config.id !== targetMapId) {
+      await this.loadMap(targetMapId, true);
+    }
+
+    const base = this.baseMapData || this.currentMapData;
+    if (base && Array.isArray(payload.activeCapitals)) {
+      this.currentMapData = {
+        ...base,
+        capitals: payload.activeCapitals.map((c) => ({ ...c })),
+        isRandomizedForMatch: true,
+      };
+      if (this.hudMapMeta) {
+        this.hudMapMeta.textContent = `${base.width} × ${base.height} · ${formatCapitalsCountPl(this.currentMapData.capitals.length)}`;
+      }
+    }
+
+    if (!this.lobbyManager.getActiveLobby()) {
+      this.lobbyManager.openLobby({
+        mode: saveRecord.mode === 'lobby' ? 'create' : 'solo',
+        mapId: targetMapId,
+      });
+    }
+
+    const ok = this.simulation.loadFromSnapshot(payload, this.currentMapData);
+    if (!ok) {
+      this.showSpawnError('Nie udało się odtworzyć stanu meczu z zapisu.', window.innerWidth * 0.5, 110);
+      return;
+    }
+
+    const activeLobby = this.lobbyManager.getActiveLobby();
+    this.hud.setMultiplayerSpeedVoting(Boolean(activeLobby && activeLobby.mode !== 'solo'));
+    this.renderer.clearTerritoryLayer();
+    this.renderer.clearRailwaysLayer();
+    this.renderer.syncTerritoryImageData(this.simulation);
+    this.renderer.syncRailwaysCache(this.simulation);
+    this.hud.sync(this.simulation, this.placementMode, true);
+    this.setAppState('running');
+    this.camera.fitToViewport(true);
+    this.needsRender = true;
+  }
+
+  async handleImportSaveFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseImportedSaveJson(text);
+      if (!parsed.ok) {
+        this.setLoadStatus(parsed.error || 'Nieprawidłowy plik .floatwars.', true);
+        return;
+      }
+      await this.handleSelectSaveRecord(parsed.record);
+    } catch {
+      this.setLoadStatus('Nie udało się odczytać wybranego pliku .floatwars.', true);
+    }
+  }
+
+  updateCountdownUI() {
+    const secs = Math.max(0, Math.ceil(this.countdownRemaining));
+    if (this.countdownSecondsEl && secs !== this.lastDisplayedCountdownSec) {
+      this.lastDisplayedCountdownSec = secs;
+      this.countdownSecondsEl.textContent = `${secs}s`;
+    }
+    if (this.countdownProgressEl) {
+      const ratio = Math.max(0, Math.min(1, this.countdownRemaining / COUNTDOWN_SECONDS));
+      this.countdownProgressEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    }
+  }
+
+  updateReadoutPrompt() {
+    if (!this.readoutPrimary) return;
+
+    if (this.hoveredCapital && this.state === 'countdown') {
+      const landmarkSuffix = this.hoveredCapital.landmark ? ` (${this.hoveredCapital.landmark})` : '';
+      this.readoutPrimary.textContent = `${this.hoveredCapital.name}${landmarkSuffix} · Stolica Nacji (zablokowana)`;
+      return;
+    }
+
+    if (this.state === 'countdown') {
+      if (this.playerSpawn) {
+        this.readoutPrimary.textContent = `Start: ${Math.round(this.playerSpawn.x)}, ${Math.round(this.playerSpawn.y)} · Kliknij inne miejsce, aby przenieść`;
+      } else {
+        this.readoutPrimary.textContent = 'Kliknij wolny ląd na mapie, aby ustawić punkt startowy';
+      }
+      return;
+    }
+
+    if (this.state === 'running') {
+      if (this.placementMode !== 'none') {
+        const names = {
+          city: 'Miasto',
+          fort: 'Fort',
+          factory: 'Fabrykę',
+          farm: 'Fabrykę',
+          port: 'Port (na wybrzeżu)',
+          capital: 'Stolicę',
+        };
+        this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;
+      } else if (this.simulation.paused) {
+        this.readoutPrimary.textContent = 'Pauza (P wznawia)';
+      } else {
+        this.readoutPrimary.textContent = 'LPM: Atak · PPM: Dyplomacja';
+      }
+    }
+  }
+
+  showSpawnError(message, screenX, screenY) {
+    if (!this.spawnErrorToast || !message) return;
+    const clampedX = Math.max(130, Math.min(window.innerWidth - 130, screenX));
+    const clampedY = Math.max(54, Math.min(window.innerHeight - 24, screenY - 14));
+    this.spawnErrorToast.textContent = message;
+    this.spawnErrorToast.style.left = `${Math.round(clampedX)}px`;
+    this.spawnErrorToast.style.top = `${Math.round(clampedY)}px`;
+    this.spawnErrorToast.hidden = false;
+    this.spawnErrorTimer = 1.65;
+  }
+
+  hideSpawnError() {
+    this.spawnErrorTimer = 0;
+    if (this.spawnErrorToast) {
+      this.spawnErrorToast.hidden = true;
+    }
+  }
+
+  handleSpawnSelectionClick(screenX, screenY) {
+    if (this.state !== 'countdown' || !this.currentMapData) return;
+
+    const worldPos = this.camera.screenToWorld(screenX, screenY);
+    const result = validateSpawnPoint(worldPos.x, worldPos.y, this.currentMapData);
+
+    if (!result.valid) {
+      this.showSpawnError(result.message, screenX, screenY);
+      if (result.blockingCapital) {
+        this.flashedCapitalId = result.blockingCapital.id;
+        this.flashedCapitalTimer = 0.85;
+        this.needsRender = true;
+      }
+      return;
+    }
+
+    this.hideSpawnError();
+    this.flashedCapitalId = null;
+    this.flashedCapitalTimer = 0;
+    const minDim = Math.min(this.currentMapData.width, this.currentMapData.height);
+    const previewRadius = Math.max(6, Math.min(8, Math.round(minDim * 0.011)));
+    this.playerSpawn = {
+      x: Math.round(worldPos.x),
+      y: Math.round(worldPos.y),
+      radius: previewRadius,
+      color: this.lobbyManager.profile.color,
+      nick: this.lobbyManager.profile.nick,
+    };
+    document.body.dataset.spawnPlaced = 'true';
+    this.updateReadoutPrompt();
+    this.needsRender = true;
+  }
+
+  findOwnRegularCityAtScreen(screenX, screenY) {
+    const player = this.simulation.getPlayerFaction();
+    if (!player || !player.cities || player.cities.length === 0) return null;
+    const unit = this.renderer.getCapitalPixelUnit(this.camera);
+    const hitR = Math.max(15, unit * 8);
+    const hitRSq = hitR * hitR;
+    let best = null;
+    let bestDistSq = hitRSq;
+
+    for (let i = 0; i < player.cities.length; i += 1) {
+      const city = player.cities[i];
+      if (city.isGrandCity) continue;
+      const pos = this.camera.worldToScreen(city.x, city.y);
+      const dx = screenX - pos.x;
+      const dy = screenY - (pos.y - unit * 3);
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = city;
+      }
+    }
+    return best;
+  }
+
+  findHoverEntityContext(screenX, screenY) {
+    if (!this.simulation.active || !this.currentMapData) return null;
+    const unit = this.renderer.getCapitalPixelUnit(this.camera);
+    const hitR = Math.max(14, unit * 7.5);
+    const hitRSq = hitR * hitR;
+
+    // 1. Sprawdź Forty (dla licznika powstrzymanych wrogów)
+    for (const faction of this.simulation.factions.values()) {
+      if (!faction.forts || faction.forts.length === 0) continue;
+      for (let i = 0; i < faction.forts.length; i += 1) {
+        const fort = faction.forts[i];
+        const pos = this.camera.worldToScreen(fort.x, fort.y);
+        const dx = screenX - pos.x;
+        const dy = screenY - (pos.y - unit * 3);
+        if (dx * dx + dy * dy <= hitRSq) {
+          return { kind: 'fort', fort, owner: faction };
+        }
+      }
+    }
+
+    // 2. Sprawdź Miasta (zwykłe i ulepszone Duże Miasta)
+    for (const faction of this.simulation.factions.values()) {
+      if (!faction.cities || faction.cities.length === 0) continue;
+      for (let i = 0; i < faction.cities.length; i += 1) {
+        const city = faction.cities[i];
+        const pos = this.camera.worldToScreen(city.x, city.y);
+        const dx = screenX - pos.x;
+        const dy = screenY - (pos.y - unit * 3);
+        if (dx * dx + dy * dy <= hitRSq) {
+          return { kind: 'city', city, owner: faction };
+        }
+      }
+    }
+
+    // 3. Sprawdź historyczne Duże Miasta / Garnizony
+    if (this.hoveredCapital) {
+      const owner = this.simulation.getFactionAt(this.hoveredCapital.x, this.hoveredCapital.y);
+      return { kind: 'historicalCity', cap: this.hoveredCapital, owner };
+    }
+
+    return null;
+  }
+
+  handleRunningMapClick(screenX, screenY) {
+    if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
+      return;
+    }
+
+    // Jeśli otwarty jest panel Dyplomacji lub Ulepszania Miasta, kliknięcie na mapie go zamyka
+    if (this.hud.isDiplomacyOpen()) {
+      this.hud.closeDiplomacy();
+      return;
+    }
+    if (this.hud.isCityUpgradeOpen()) {
+      this.hud.closeCityUpgradePopover();
+      return;
+    }
+
+    const worldPos = this.camera.screenToWorld(screenX, screenY);
+
+    if (
+      this.placementMode === 'city' ||
+      this.placementMode === 'fort' ||
+      this.placementMode === 'factory' ||
+      this.placementMode === 'farm' ||
+      this.placementMode === 'port'
+    ) {
+      const res =
+        this.placementMode === 'city'
+          ? this.simulation.buildPlayerCity(worldPos.x, worldPos.y)
+          : this.placementMode === 'fort'
+            ? this.simulation.buildPlayerFort(worldPos.x, worldPos.y)
+            : this.placementMode === 'port'
+              ? this.simulation.buildPlayerPort(worldPos.x, worldPos.y)
+              : this.simulation.buildPlayerFactory(worldPos.x, worldPos.y);
+
+      if (!res.ok) {
+        this.showSpawnError(res.message, screenX, screenY);
+        return;
+      }
+      this.hideSpawnError();
+      this.setPlacementMode('none');
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+      return;
+    }
+
+    if (this.placementMode === 'capital') {
+      const res = this.simulation.foundPlayerCapital(worldPos.x, worldPos.y);
+      if (!res.ok) {
+        this.showSpawnError(res.message, screenX, screenY);
+        return;
+      }
+      this.hideSpawnError();
+      this.setPlacementMode('none');
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+      return;
+    }
+
+    // Kliknięcie na własne zwykłe Miasto otwiera panel ulepszenia do Dużego Miasta
+    const clickedCity = this.findOwnRegularCityAtScreen(screenX, screenY);
+    if (clickedCity) {
+      const rect = this.canvas.getBoundingClientRect();
+      this.hud.openCityUpgradePopover(
+        clickedCity,
+        rect.left + screenX,
+        rect.top + screenY,
+        this.simulation
+      );
+      return;
+    }
+
+    // Domyślnie: atak / ekspansja / Reinforce / Kontratak
+    const res = this.simulation.launchExpansionAttack(worldPos.x, worldPos.y);
+    if (!res.ok) {
+      if (res.message) {
+        this.showSpawnError(res.message, screenX, screenY);
+      }
+      return;
+    }
+
+    this.hideSpawnError();
+    this.renderer.syncTerritoryImageData(this.simulation);
+    this.hud.sync(this.simulation, this.placementMode, true);
+    this.needsRender = true;
+  }
+
+  handleRunningRightClick(clientX, clientY) {
+    if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
+      return;
+    }
+    if (this.placementMode !== 'none') {
+      this.setPlacementMode('none');
+      return;
+    }
+
+    const local = this.getCanvasLocalCoords(clientX, clientY);
+    const worldPos = this.camera.screenToWorld(local.x, local.y);
+    const faction = this.simulation.getFactionAt(worldPos.x, worldPos.y);
+
+    if (faction && faction.type === 'nation') {
+      this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation);
+    } else {
+      this.hud.closeDiplomacy();
+    }
+  }
+
+  applyAmbientCameraPose(immediate = false) {
+    if (!this.currentMapData) return;
+    const fitZoom = this.camera.getFitZoom();
+    const ambientZoom = Math.min(this.camera.maxZoom, fitZoom * 1.18);
+    const maxOffset = Math.max(0, this.currentMapData.width * 0.14);
+    const offsetX = this.reducedMotion ? 0 : Math.sin(this.ambientDriftPhase) * maxOffset;
+    const offsetY = this.reducedMotion
+      ? 0
+      : Math.cos(this.ambientDriftPhase * 0.65) * this.currentMapData.height * 0.04;
+
+    this.camera.targetZoom = ambientZoom;
+    this.camera.targetX = this.currentMapData.width * 0.5 + offsetX;
+    this.camera.targetY = this.currentMapData.height * 0.5 + offsetY;
+    this.camera.clampTargets();
+
+    if (immediate) {
+      this.camera.zoom = this.camera.targetZoom;
+      this.camera.x = this.camera.targetX;
+      this.camera.y = this.camera.targetY;
+    }
+  }
+
+  setLoading(visible, message = 'Generowanie siatki pikseli...') {
+    if (!this.loadingToast || !this.loadingText) return;
+    this.loadingText.textContent = message;
+    this.loadingToast.hidden = !visible;
+  }
+
+  async loadMap(mapId, immediateCamera = true) {
+    const config = getMapConfigById(mapId);
+    this.selectedMapId = config.id;
+    document.body.dataset.map = config.id;
+    this.updateLobbyMapSelection();
+
+    const seq = ++this.loadSequence;
+    this.setLoading(true, `Ładowanie mapy: ${config.name}...`);
+
+    try {
+      const built = await this.engine.buildMap(config);
+      if (seq !== this.loadSequence) return;
+
+      this.baseMapData = built;
+      this.currentMapData = built;
+      this.hoveredCapital = null;
+      this.playerSpawn = null;
+      this.hasUserMovedCamera = false;
+      this.camera.setMapSize(built.width, built.height);
+      this.camera.fitToViewport(immediateCamera);
+      this.needsRender = true;
+
+      if (this.hudMapName) {
+        this.hudMapName.textContent = config.name;
+      }
+      if (this.hudMapMeta) {
+        this.hudMapMeta.textContent = `${built.width} × ${built.height} · ${formatCapitalsCountPl(built.capitals.length)}`;
+      }
+      document.body.dataset.capitals = String(built.capitals.length);
+      document.body.dataset.atlas = built.atlasSource;
+      document.body.dataset.spawnPlaced = 'false';
+      this.updateReadoutPrompt();
+    } finally {
+      if (seq === this.loadSequence) {
+        this.setLoading(false);
+      }
+    }
+  }
+
+  syncCanvasSize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width || window.innerWidth);
+    const height = Math.max(1, rect.height || window.innerHeight);
+    this.renderer.resize(width, height, window.devicePixelRatio || 1);
+    this.camera.setViewport(width, height);
+    if (this.currentMapData) {
+      if (this.isAmbientDriftActive()) {
+        this.applyAmbientCameraPose(true);
+      } else if (!this.hasUserMovedCamera) {
+        this.camera.fitToViewport(true);
+      }
+    }
+    this.needsRender = true;
+  }
+
+  getCanvasLocalCoords(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+    };
+  }
+
+  bindEvents() {
+    const resizeObserver = new ResizeObserver(() => {
+      this.syncCanvasSize();
+    });
+    resizeObserver.observe(this.canvas);
+    window.addEventListener('resize', () => this.syncCanvasSize());
+
+    // Profil gracza
+    this.playerNickInput?.addEventListener('input', () => {
+      const val = this.playerNickInput?.value || '';
+      if (val.trim().length > 0) {
+        this.lobbyManager.setNickname(val);
+      }
+    });
+
+    this.playerNickInput?.addEventListener('blur', () => {
+      const cleaned = this.lobbyManager.setNickname(this.playerNickInput?.value || '');
+      if (this.playerNickInput) {
+        this.playerNickInput.value = cleaned;
+      }
+    });
+
+    // Menu Główne — Konto i Wczytaj grę
+    this.openAuthBtn?.addEventListener('click', () => {
+      this.openAuthModal('login');
+    });
+
+    this.logoutBtn?.addEventListener('click', () => {
+      this.accountManager.logout();
+      this.renderAccountState();
+    });
+
+    this.openLoadGameBtn?.addEventListener('click', () => {
+      this.openLoadGameModal('all');
+    });
+
+    this.authCloseBtn?.addEventListener('click', () => {
+      this.closeAuthModal();
+    });
+
+    this.authModal?.addEventListener('pointerdown', (e) => {
+      if (e.target === this.authModal) this.closeAuthModal();
+    });
+
+    this.authTabLoginBtn?.addEventListener('click', () => {
+      this.setAuthTab('login');
+    });
+
+    this.authTabRegisterBtn?.addEventListener('click', () => {
+      this.setAuthTab('register');
+    });
+
+    this.authForm?.addEventListener('submit', (e) => {
+      this.handleAuthSubmit(e);
+    });
+
+    this.loadCloseBtn?.addEventListener('click', () => {
+      this.closeLoadGameModal();
+    });
+
+    this.loadGameModal?.addEventListener('pointerdown', (e) => {
+      if (e.target === this.loadGameModal) this.closeLoadGameModal();
+    });
+
+    this.loadFilterAllBtn?.addEventListener('click', () => {
+      this.loadFilter = 'all';
+      this.syncLoadFilterButtons();
+      this.refreshSavesList();
+    });
+
+    this.loadFilterSoloBtn?.addEventListener('click', () => {
+      this.loadFilter = 'solo';
+      this.syncLoadFilterButtons();
+      this.refreshSavesList();
+    });
+
+    this.loadFilterLobbyBtn?.addEventListener('click', () => {
+      this.loadFilter = 'lobby';
+      this.syncLoadFilterButtons();
+      this.refreshSavesList();
+    });
+
+    this.importSaveBtn?.addEventListener('click', () => {
+      this.importSaveFileInput?.click();
+    });
+
+    this.importSaveFileInput?.addEventListener('change', () => {
+      const file = this.importSaveFileInput?.files?.[0];
+      if (file) {
+        this.handleImportSaveFile(file);
+      }
+      if (this.importSaveFileInput) this.importSaveFileInput.value = '';
+    });
+
+    // Menu Główne
+    this.modeSoloBtn?.addEventListener('click', () => {
+      this.enterLobby({ mode: 'solo' });
+    });
+
+    this.modeCreateBtn?.addEventListener('click', () => {
+      this.enterLobby({ mode: 'create', visibility: 'private' });
+    });
+
+    this.modePublicBtn?.addEventListener('click', () => {
+      this.startPublicMatchmaking();
+    });
+
+    this.joinCodeInput?.addEventListener('input', () => {
+      if (!this.joinCodeInput) return;
+      const sanitized = sanitizeRoomCode(this.joinCodeInput.value);
+      if (this.joinCodeInput.value !== sanitized) {
+        this.joinCodeInput.value = sanitized;
+      }
+      if (this.joinCodeError) {
+        this.joinCodeError.hidden = true;
+      }
+    });
+
+    this.joinCodeForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!this.joinCodeInput) return;
+      const code = sanitizeRoomCode(this.joinCodeInput.value);
+      this.joinCodeInput.value = code;
+
+      if (!isValidRoomCode(code)) {
+        if (this.joinCodeError) {
+          this.joinCodeError.textContent = 'Kod pokoju musi mieć dokładnie 8 wielkich liter (A–Z).';
+          this.joinCodeError.hidden = false;
+        }
+        this.joinCodeInput.focus();
+        return;
+      }
+
+      if (this.joinCodeError) {
+        this.joinCodeError.hidden = true;
+      }
+      this.enterLobby({ mode: 'join', code, visibility: 'private' });
+    });
+
+    this.cancelSearchBtn?.addEventListener('click', () => {
+      this.returnToMainMenu();
+    });
+
+    // Sterowanie w Lobby
+    this.visPrivateBtn?.addEventListener('click', () => {
+      this.lobbyManager.setVisibility('private');
+      this.renderLobbyState();
+    });
+
+    this.visPublicBtn?.addEventListener('click', () => {
+      this.lobbyManager.setVisibility('public');
+      this.renderLobbyState();
+    });
+
+    this.copyCodeBtn?.addEventListener('click', () => {
+      this.copyRoomCodeToClipboard();
+    });
+
+    this.rerollCodeBtn?.addEventListener('click', () => {
+      this.lobbyManager.rerollRoomCode();
+      this.renderLobbyState();
+    });
+
+    this.maxPlayersSlider?.addEventListener('input', () => {
+      const next = this.lobbyManager.setMaxPlayers(this.maxPlayersSlider?.value || 2);
+      if (this.maxPlayersValue) {
+        this.maxPlayersValue.textContent = String(next);
+      }
+      const lobby = this.lobbyManager.getActiveLobby();
+      if (lobby) {
+        this.renderLobbyPlayersList(lobby);
+      }
+    });
+
+    this.botCountSlider?.addEventListener('input', () => {
+      const next = this.lobbyManager.setBotCount(this.botCountSlider?.value || 0);
+      if (this.botCountValue) {
+        this.botCountValue.textContent = String(next);
+      }
+    });
+
+    this.nationCountSlider?.addEventListener('input', () => {
+      const next = this.lobbyManager.setNationCount(this.nationCountSlider?.value || 0);
+      if (this.nationCountValue) {
+        this.nationCountValue.textContent = String(next);
+      }
+    });
+
+    for (const btn of this.difficultyButtons) {
+      btn.addEventListener('click', () => {
+        const diffId = btn.getAttribute('data-diff') || 'balanced';
+        this.lobbyManager.setDifficulty(diffId);
+        this.renderLobbyState();
+      });
+    }
+
+    for (const btn of this.speedButtons) {
+      btn.addEventListener('click', () => {
+        const spdId = btn.getAttribute('data-speed') || 'normal';
+        this.lobbyManager.setGameSpeed(spdId);
+        this.renderLobbyState();
+      });
+    }
+
+    this.saveModeVoteBtn?.addEventListener('click', () => {
+      this.lobbyManager.setSaveMode('vote');
+      this.renderLobbyState();
+    });
+
+    this.saveModeHostBtn?.addEventListener('click', () => {
+      this.lobbyManager.setSaveMode('host');
+      this.renderLobbyState();
+    });
+
+    this.lobbyLoadSavedBtn?.addEventListener('click', () => {
+      this.openLoadGameModal('lobby');
+    });
+
+    this.clearSavedLobbyBtn?.addEventListener('click', () => {
+      this.enterLobby({ mode: 'create', visibility: 'private', mapId: this.selectedMapId });
+    });
+
+    this.lobbyBackBtn?.addEventListener('click', () => {
+      this.returnToMainMenu();
+    });
+
+    this.lobbyStartBtn?.addEventListener('click', () => {
+      const lobby = this.lobbyManager.getActiveLobby();
+      if (lobby && lobby.isSavedLobby && lobby.savedMatchRecord) {
+        this.loadSavedMatch(lobby.savedMatchRecord);
+      } else {
+        this.startCountdownPhase();
+      }
+    });
+
+    // Głosowanie za zapisem meczu w Lobby
+    this.saveVoteYesBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.handleSaveVoteDecision(true);
+    });
+
+    this.saveVoteNoBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.handleSaveVoteDecision(false);
+    });
+
+    // Głosowanie większościowe (>50%) za zmianą prędkości gry w Lobby
+    this.speedVoteYesBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.handleSpeedVoteDecision(true);
+    });
+
+    this.speedVoteNoBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.handleSpeedVoteDecision(false);
+    });
+
+    for (const btn of this.escSpeedButtons) {
+      btn.addEventListener('click', () => {
+        const spdId = btn.getAttribute('data-speed') || 'normal';
+        this.proposeSpeedVote(spdId);
+      });
+    }
+
+    // HUD: przycisk Menu / Lobby oraz modal ESC
+    this.hudMenuBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openEscapeModal();
+    });
+
+    this.escResumeBtn?.addEventListener('click', () => {
+      this.closeEscapeModal();
+    });
+
+    this.escSaveAccountBtn?.addEventListener('click', () => {
+      this.handlePauseSaveClick();
+    });
+
+    this.escExportFileBtn?.addEventListener('click', () => {
+      this.handleExportSaveFile();
+    });
+
+    this.escLobbyBtn?.addEventListener('click', () => {
+      this.returnToLobbyFromGame();
+    });
+
+    this.escMenuBtn?.addEventListener('click', () => {
+      this.returnToMainMenu();
+    });
+
+    this.escapeModal?.addEventListener('pointerdown', (e) => {
+      if (e.target === this.escapeModal) {
+        this.closeEscapeModal();
+      }
+    });
+
+    this.skipCountdownBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.enterRunningState(true);
+    });
+
+    // Przyciski kamery (+ / - / Reset)
+    this.zoomInBtn?.addEventListener('click', (e) => {
+      if (!this.isMapInteractive()) return;
+      this.hasUserMovedCamera = true;
+      this.camera.zoomAtScreenPoint(this.camera.viewWidth * 0.5, this.camera.viewHeight * 0.5, 1.35);
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.zoomOutBtn?.addEventListener('click', (e) => {
+      if (!this.isMapInteractive()) return;
+      this.hasUserMovedCamera = true;
+      this.camera.zoomAtScreenPoint(this.camera.viewWidth * 0.5, this.camera.viewHeight * 0.5, 1 / 1.35);
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.resetCameraBtn?.addEventListener('click', (e) => {
+      if (!this.isMapInteractive()) return;
+      this.hasUserMovedCamera = false;
+      this.camera.fitToViewport(false);
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    // Prawy przycisk myszy: anuluje tryb budowy lub otwiera panel Dyplomacji na terytorium Nacji
+    this.canvas.addEventListener('contextmenu', (e) => {
+      if (this.state === 'running' || this.placementMode !== 'none') {
+        e.preventDefault();
+        this.handleRunningRightClick(e.clientX, e.clientY);
+      }
+    });
+
+    // Zoom scrollem w punkt pod kursorem
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.isMapInteractive()) return;
+        e.preventDefault();
+        this.hasUserMovedCamera = true;
+        const { x, y } = this.getCanvasLocalCoords(e.clientX, e.clientY);
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+        this.camera.zoomAtScreenPoint(x, y, factor);
+      },
+      { passive: false }
+    );
+
+    // Przeciąganie mapy oraz krótkie kliknięcie LPM (spawn / ekspansja / budowa)
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (!this.isMapInteractive()) return;
+      if (e.button === 2) {
+        if (this.placementMode !== 'none') {
+          this.setPlacementMode('none');
+        }
+        return;
+      }
+      if (e.button !== 0 && e.button !== 1 && e.pointerType === 'mouse') return;
+
+      this.canvas.setPointerCapture(e.pointerId);
+      const pos = this.getCanvasLocalCoords(e.clientX, e.clientY);
+      this.activePointers.set(e.pointerId, pos);
+
+      if (this.activePointers.size === 1) {
+        this.isDragging = true;
+        this.pointerDownPos = { x: pos.x, y: pos.y };
+        this.pointerDownButton = e.button;
+        this.pointerMovedEnough = false;
+        this.lastPointerX = pos.x;
+        this.lastPointerY = pos.y;
+      } else if (this.activePointers.size === 2) {
+        this.pointerMovedEnough = true;
+        const pts = Array.from(this.activePointers.values());
+        this.lastPinchDistance = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      }
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      const pos = this.getCanvasLocalCoords(e.clientX, e.clientY);
+      this.pointerScreenX = pos.x;
+      this.pointerScreenY = pos.y;
+      this.pointerClientX = e.clientX;
+      this.pointerClientY = e.clientY;
+
+      if (!this.isMapInteractive()) return;
+
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, pos);
+
+        if (this.activePointers.size === 1 && this.isDragging) {
+          const dx = pos.x - this.lastPointerX;
+          const dy = pos.y - this.lastPointerY;
+          this.lastPointerX = pos.x;
+          this.lastPointerY = pos.y;
+
+          if (this.pointerDownPos && !this.pointerMovedEnough) {
+            const totalDist = Math.hypot(pos.x - this.pointerDownPos.x, pos.y - this.pointerDownPos.y);
+            if (totalDist >= 6) {
+              this.pointerMovedEnough = true;
+              this.canvas.classList.add('is-dragging');
+              this.hud.hideTooltip();
+            }
+          }
+
+          if (this.pointerMovedEnough && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
+            this.hasUserMovedCamera = true;
+            this.camera.panByScreenDelta(dx, dy);
+          }
+        } else if (this.activePointers.size === 2) {
+          const pts = Array.from(this.activePointers.values());
+          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          const midX = (pts[0].x + pts[1].x) * 0.5;
+          const midY = (pts[0].y + pts[1].y) * 0.5;
+          if (this.lastPinchDistance > 0 && dist > 0) {
+            this.hasUserMovedCamera = true;
+            this.camera.zoomAtScreenPoint(midX, midY, dist / this.lastPinchDistance);
+          }
+          this.lastPinchDistance = dist;
+        }
+      }
+
+      if (this.placementMode !== 'none') {
+        this.needsRender = true;
+      }
+      this.updatePointerHover();
+    });
+
+    const endPointer = (e, isCancel = false) => {
+      const wasShortLeftClick =
+        !isCancel &&
+        this.activePointers.size === 1 &&
+        !this.pointerMovedEnough &&
+        (this.pointerDownButton === 0 || e.pointerType !== 'mouse');
+
+      const clickPos = this.getCanvasLocalCoords(e.clientX, e.clientY);
+
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.delete(e.pointerId);
+      }
+
+      if (this.activePointers.size === 1) {
+        const remaining = Array.from(this.activePointers.values())[0];
+        this.lastPointerX = remaining.x;
+        this.lastPointerY = remaining.y;
+        this.lastPinchDistance = 0;
+      } else if (this.activePointers.size === 0) {
+        this.isDragging = false;
+        this.pointerDownPos = null;
+        this.pointerDownButton = -1;
+        this.lastPinchDistance = 0;
+        this.canvas.classList.remove('is-dragging');
+
+        if (wasShortLeftClick && !this.isEscapeModalOpen) {
+          if (this.state === 'countdown') {
+            this.handleSpawnSelectionClick(clickPos.x, clickPos.y);
+          } else if (this.state === 'running') {
+            this.handleRunningMapClick(clickPos.x, clickPos.y);
+          }
+        }
+      }
+    };
+
+    this.canvas.addEventListener('pointerup', (e) => endPointer(e, false));
+    this.canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
+    this.canvas.addEventListener('pointerleave', () => {
+      if (!this.isDragging) {
+        this.pointerScreenX = -9999;
+        this.pointerScreenY = -9999;
+        this.hud.hideTooltip();
+        if (this.hoveredCapital) {
+          this.hoveredCapital = null;
+          this.needsRender = true;
+          this.updateReadoutPrompt();
+        }
+        this.canvas.classList.remove('is-hovering-capital');
+      }
+    });
+
+    // Klawiatura: ESC, 1–5 (budynki), T (Badania), P (pauza), WASD/Strzałki, R (reset), +/- (zoom)
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        if (this.isAuthModalOpen) {
+          e.preventDefault();
+          this.closeAuthModal();
+          return;
+        }
+        if (this.isLoadModalOpen) {
+          e.preventDefault();
+          this.closeLoadGameModal();
+          return;
+        }
+        if (this.state === 'searching' || this.state === 'lobby') {
+          this.returnToMainMenu();
+        } else if (this.hud.isCityUpgradeOpen()) {
+          e.preventDefault();
+          this.hud.closeCityUpgradePopover();
+        } else if (this.hud.isDiplomacyOpen()) {
+          e.preventDefault();
+          this.hud.closeDiplomacy();
+        } else if (this.hud.isTechModalOpen) {
+          e.preventDefault();
+          this.hud.closeTechModal();
+        } else if (this.state === 'running' && this.placementMode !== 'none') {
+          e.preventDefault();
+          this.setPlacementMode('none');
+        } else if (this.state === 'countdown' || this.state === 'running') {
+          e.preventDefault();
+          if (this.isEscapeModalOpen) {
+            this.closeEscapeModal();
+          } else {
+            this.openEscapeModal();
+          }
+        }
+        return;
+      }
+
+      if (!this.isMapInteractive()) return;
+
+      if (this.state === 'running') {
+        if (e.code === 'Digit1' || e.code === 'Numpad1') {
+          e.preventDefault();
+          this.togglePlacementMode('city');
+          return;
+        }
+        if (e.code === 'Digit2' || e.code === 'Numpad2') {
+          e.preventDefault();
+          this.togglePlacementMode('fort');
+          return;
+        }
+        if (e.code === 'Digit3' || e.code === 'Numpad3') {
+          e.preventDefault();
+          this.togglePlacementMode('factory');
+          return;
+        }
+        if (e.code === 'Digit4' || e.code === 'Numpad4') {
+          e.preventDefault();
+          this.togglePlacementMode('capital');
+          return;
+        }
+        if (e.code === 'Digit5' || e.code === 'Numpad5') {
+          e.preventDefault();
+          this.togglePlacementMode('port');
+          return;
+        }
+        if (e.code === 'KeyT') {
+          e.preventDefault();
+          this.hud.toggleTechModal();
+          return;
+        }
+        if (e.code === 'KeyP') {
+          e.preventDefault();
+          this.toggleSimulationPause();
+          return;
+        }
+      }
+
+      if (
+        e.code === 'KeyW' ||
+        e.code === 'KeyA' ||
+        e.code === 'KeyS' ||
+        e.code === 'KeyD' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        this.hasUserMovedCamera = true;
+        this.camera.setKeyState(e.code, true);
+      } else if (e.code === 'KeyR') {
+        e.preventDefault();
+        this.hasUserMovedCamera = false;
+        this.camera.fitToViewport(false);
+      } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        this.hasUserMovedCamera = true;
+        this.camera.zoomAtScreenPoint(this.camera.viewWidth * 0.5, this.camera.viewHeight * 0.5, 1.25);
+      } else if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        this.hasUserMovedCamera = true;
+        this.camera.zoomAtScreenPoint(this.camera.viewWidth * 0.5, this.camera.viewHeight * 0.5, 1 / 1.25);
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.camera.setKeyState(e.code, false);
+    });
+
+    window.addEventListener('blur', () => {
+      this.camera.clearKeys();
+      this.activePointers.clear();
+      this.isDragging = false;
+      this.canvas.classList.remove('is-dragging');
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.camera.clearKeys();
+      }
+    });
+  }
+
+  updatePointerHover() {
+    if (!this.currentMapData || (this.isDragging && this.pointerMovedEnough)) return;
+
+    const worldPos = this.camera.screenToWorld(this.pointerScreenX, this.pointerScreenY);
+    const gx = Math.floor(worldPos.x);
+    const gy = Math.floor(worldPos.y);
+    const inBounds =
+      gx >= 0 && gx < this.currentMapData.width && gy >= 0 && gy < this.currentMapData.height;
+
+    if (this.readoutCoords) {
+      this.readoutCoords.textContent = inBounds ? `${gx}, ${gy}` : 'poza mapą';
+    }
+
+    const found = this.renderer.findCapitalAtScreen(
+      this.currentMapData,
+      this.camera,
+      this.pointerScreenX,
+      this.pointerScreenY
+    );
+
+    if (found?.id !== this.hoveredCapital?.id) {
+      this.hoveredCapital = found;
+      this.needsRender = true;
+      this.canvas.classList.toggle('is-hovering-capital', Boolean(found));
+      this.updateReadoutPrompt();
+    }
+
+    // Taktyczny tooltip w fazie RUNNING (w tym Forty, Garnizony, Historyczne i Ulepszone Duże Miasta)
+    if (this.state === 'running' && this.simulation.active && inBounds) {
+      const terrain = this.currentMapData.grid[gy * this.currentMapData.width + gx];
+      const faction = this.simulation.getFactionAt(gx, gy);
+      const hoverContext = this.findHoverEntityContext(this.pointerScreenX, this.pointerScreenY);
+      this.hud.updateTacticalTooltip(
+        this.simulation,
+        faction,
+        terrain,
+        this.pointerClientX,
+        this.pointerClientY,
+        this.placementMode,
+        hoverContext
+      );
+    } else {
+      this.hud.hideTooltip();
+    }
+  }
+
+  loop(timestamp) {
+    const rawDt = (timestamp - this.lastFrameTime) / 1000;
+    const dt = Math.min(Math.max(rawDt, 0), 0.05);
+    this.lastFrameTime = timestamp;
+    this.animTimeSec += dt;
+
+    if (this.isAmbientDriftActive() && this.currentMapData && !this.reducedMotion) {
+      this.ambientDriftPhase += dt * 0.12;
+      this.applyAmbientCameraPose(false);
+    }
+
+    if (this.state === 'countdown' && !this.isEscapeModalOpen) {
+      this.countdownRemaining -= dt;
+      if (this.countdownRemaining <= 0) {
+        this.enterRunningState(true);
+      } else {
+        this.updateCountdownUI();
+      }
+    } else if (this.startBannerRemaining > 0) {
+      this.startBannerRemaining -= dt;
+      if (this.startBannerRemaining <= 0 && this.startBanner) {
+        this.startBanner.hidden = true;
+      }
+    }
+
+    let simTicked = false;
+    if (this.state === 'running' && !this.isEscapeModalOpen && this.simulation.active) {
+      simTicked = this.simulation.update(dt);
+      if (simTicked) {
+        this.renderer.syncTerritoryImageData(this.simulation);
+        this.hud.sync(this.simulation, this.placementMode);
+      }
+      if (this.activeSpeedVote) {
+        this.updateSpeedVote(dt);
+      }
+    }
+
+    if (this.spawnErrorTimer > 0) {
+      this.spawnErrorTimer -= dt;
+      if (this.spawnErrorTimer <= 0) {
+        this.hideSpawnError();
+      }
+    }
+    if (this.flashedCapitalTimer > 0) {
+      this.flashedCapitalTimer -= dt;
+      if (this.flashedCapitalTimer <= 0) {
+        this.flashedCapitalId = null;
+        this.needsRender = true;
+      }
+    }
+
+    this.camera.update(dt);
+
+    const cameraChanged =
+      this.camera.x !== this.lastCamX ||
+      this.camera.y !== this.lastCamY ||
+      this.camera.zoom !== this.lastCamZoom;
+
+    const wantsMicroAnim =
+      !this.reducedMotion &&
+      (this.state === 'countdown' || this.state === 'running') &&
+      timestamp - this.lastMicroAnimRenderTime >= 66;
+
+    if (this.needsRender || cameraChanged || simTicked || wantsMicroAnim) {
+      this.renderer.render(this.currentMapData, this.camera, this.hoveredCapital, {
+        showAllBotZones: this.state === 'countdown',
+        playerSpawn: this.state === 'countdown' ? this.playerSpawn : null,
+        flashedCapitalId: this.flashedCapitalId,
+        simulation: this.state === 'running' ? this.simulation : null,
+        animTimeSec: this.animTimeSec,
+        placementMode: this.placementMode,
+        pointerScreen: { x: this.pointerScreenX, y: this.pointerScreenY },
+      });
+
+      this.lastCamX = this.camera.x;
+      this.lastCamY = this.camera.y;
+      this.lastCamZoom = this.camera.zoom;
+      this.lastMicroAnimRenderTime = timestamp;
+      this.needsRender = false;
+
+      if (this.zoomReadout && this.currentMapData) {
+        const baseFitZoom = this.camera.getFitZoom();
+        const relativeZoom = this.camera.zoom / Math.max(0.05, baseFitZoom);
+        const zoomText = `${relativeZoom.toFixed(1)}x`;
+        if (zoomText !== this.lastRenderedZoomText) {
+          this.lastRenderedZoomText = zoomText;
+          this.zoomReadout.textContent = zoomText;
+        }
+      }
+    }
+
+    requestAnimationFrame((ts) => this.loop(ts));
+  }
+}
+
+const app = new FloatWarsApp();
+app.init();

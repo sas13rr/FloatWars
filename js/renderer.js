@@ -1,0 +1,1844 @@
+import {
+  drawCrownIcon25D,
+  drawFactory25D,
+  drawFort25D,
+  drawGrandCity25D,
+  drawHandshakeBadge25D,
+  drawLandmark25D,
+  drawNationFlag25D,
+  drawPlayerCity25D,
+  drawPort25D,
+} from './buildingsRenderer.js';
+import { TERRAIN } from './mapsConfig.js';
+import { PLAYER_ID, formatTroops } from './simulation.js';
+import { PORT_COAST_RADIUS, isCoastalLandCell } from './naval.js';
+
+/**
+ * Renderer FloatWars (Cegła 3.5):
+ * - Statyczny offscreen canvas mapy + przyrostowa warstwa terytoriów (`ImageData`, `imageSmoothingEnabled = false`)
+ *   z wyraźnym szmaragdowym akcentem wspólnych granic z Sojusznikami.
+ * - Automatyczna sieć ciemnych torów kolejowych i płynnie jadące pociągi (lokomotywa + wagony).
+ * - Wszystkie budynki 2.5D (Miasta, Forty, Fabryki z dymem, historyczne oraz proceduralne Stolice do 80 Nacji).
+ * - Lekkie, skalujące się z rozmiarem terytorium etykiety państw (bez ciężkich ramek).
+ */
+
+export class MapRenderer {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   */
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: false });
+    this.dpr = 1;
+    this.viewWidth = 1280;
+    this.viewHeight = 720;
+
+    // Dedykowana warstwa offscreen dla terytoriów i czerwonej linii frontu (ImageData)
+    this.territoryCanvas = null;
+    this.territoryCtx = null;
+    this.territoryImageData = null;
+    this.territoryWidth = 0;
+    this.territoryHeight = 0;
+
+    // Statyczna warstwa offscreen dla torów kolejowych (przerysowywana WYŁĄCZNIE przy zmianie tracksVersion)
+    this.railCanvas = null;
+    this.railCtx = null;
+    this.railWidth = 0;
+    this.railHeight = 0;
+    this.cachedRailVersion = -1;
+  }
+
+  resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
+    this.viewWidth = Math.max(1, Math.round(cssWidth));
+    this.viewHeight = Math.max(1, Math.round(cssHeight));
+    this.dpr = Math.min(2, Math.max(1, dpr));
+
+    this.canvas.width = Math.round(this.viewWidth * this.dpr);
+    this.canvas.height = Math.round(this.viewHeight * this.dpr);
+  }
+
+  ensureTerritoryLayer(width, height) {
+    if (
+      this.territoryCanvas &&
+      this.territoryWidth === width &&
+      this.territoryHeight === height
+    ) {
+      return;
+    }
+
+    this.territoryWidth = width;
+    this.territoryHeight = height;
+    const off = document.createElement('canvas');
+    off.width = width;
+    off.height = height;
+    const ctx = off.getContext('2d');
+    this.territoryCanvas = off;
+    this.territoryCtx = ctx;
+    this.territoryImageData = ctx ? ctx.createImageData(width, height) : null;
+  }
+
+  clearTerritoryLayer() {
+    if (this.territoryCtx && this.territoryCanvas) {
+      this.territoryCtx.clearRect(0, 0, this.territoryWidth, this.territoryHeight);
+      if (this.territoryImageData) {
+        this.territoryImageData.data.fill(0);
+      }
+    }
+  }
+
+  ensureRailwaysLayer(width, height) {
+    if (this.railCanvas && this.railWidth === width && this.railHeight === height) {
+      return;
+    }
+    this.railWidth = width;
+    this.railHeight = height;
+    const off = document.createElement('canvas');
+    off.width = width;
+    off.height = height;
+    this.railCanvas = off;
+    this.railCtx = off.getContext('2d');
+    this.cachedRailVersion = -1;
+  }
+
+  clearRailwaysLayer() {
+    this.cachedRailVersion = -1;
+    if (this.railCtx && this.railCanvas) {
+      this.railCtx.clearRect(0, 0, this.railWidth, this.railHeight);
+    }
+  }
+
+  /**
+   * Przerysowuje statyczną warstwę torów kolejowych WYŁĄCZNIE gdy zmieni się `railways.tracksVersion`.
+   */
+  syncRailwaysCache(simulation) {
+    if (!simulation || !simulation.railways) return;
+    const w = simulation.width;
+    const h = simulation.height;
+    if (w <= 0 || h <= 0) return;
+
+    const version = simulation.railways.tracksVersion;
+    if (
+      this.railCanvas &&
+      this.railWidth === w &&
+      this.railHeight === h &&
+      this.cachedRailVersion === version
+    ) {
+      return;
+    }
+
+    this.ensureRailwaysLayer(w, h);
+    const rctx = this.railCtx;
+    if (!rctx) return;
+
+    rctx.clearRect(0, 0, w, h);
+    const tracks = simulation.railways.tracks;
+    this.cachedRailVersion = version;
+    if (!tracks || tracks.length === 0) return;
+
+    rctx.save();
+    rctx.lineCap = 'round';
+    rctx.lineJoin = 'round';
+
+    for (let i = 0; i < tracks.length; i += 1) {
+      const track = tracks[i];
+      const pts = track.points;
+      if (!pts || pts.length < 2) continue;
+
+      rctx.beginPath();
+      rctx.moveTo(pts[0].x + 0.5, pts[0].y + 0.5);
+      for (let j = 1; j < pts.length; j += 1) {
+        rctx.lineTo(pts[j].x + 0.5, pts[j].y + 0.5);
+      }
+
+      // 1. Ciemna podsypka torowa
+      rctx.setLineDash([]);
+      rctx.strokeStyle = 'rgba(13, 18, 26, 0.8)';
+      rctx.lineWidth = 2.1;
+      rctx.stroke();
+
+      // 2. Poprzeczne podkłady kolejowe
+      rctx.strokeStyle = 'rgba(66, 54, 42, 0.85)';
+      rctx.lineWidth = 1.5;
+      rctx.setLineDash([1.1, 1.9]);
+      rctx.stroke();
+
+      // 3. Cienka stalowa nić szyny
+      rctx.setLineDash([]);
+      rctx.strokeStyle =
+        track.ownerFactionId === PLAYER_ID
+          ? 'rgba(203, 213, 225, 0.82)'
+          : 'rgba(148, 163, 184, 0.65)';
+      rctx.lineWidth = 0.75;
+      rctx.stroke();
+    }
+
+    rctx.restore();
+  }
+
+  /**
+   * Aktualizuje wyłącznie zmienione piksele w warstwie ImageData terytoriów (lub całą warstwę przy starcie).
+   * @param {import('./simulation.js').GameSimulation} simulation
+   */
+  syncTerritoryImageData(simulation) {
+    if (!simulation || !simulation.active || !simulation.ownerGrid || !simulation.mapData) return;
+
+    const w = simulation.width;
+    const h = simulation.height;
+    this.ensureTerritoryLayer(w, h);
+    if (!this.territoryCtx || !this.territoryImageData) return;
+
+    const { full, pixels } = simulation.consumeDirtyOverlayState();
+    if (!full && pixels.length === 0) return;
+
+    const data = this.territoryImageData.data;
+    const owner = simulation.ownerGrid;
+    const front = simulation.frontGrid;
+    const terrain = simulation.mapData.grid;
+    const factions = simulation.factions;
+
+    // Zbierz aktualnych Sojuszników Gracza, aby podkreślić wspólne granice przyjaznym szmaragdem
+    const alliedIds = new Set();
+    for (const f of factions.values()) {
+      if (
+        f.id !== PLAYER_ID &&
+        f.type === 'nation' &&
+        f.tileCount > 0 &&
+        simulation.diplomacy.isAllied(PLAYER_ID, f.id, simulation.elapsedSeconds)
+      ) {
+        alliedIds.add(f.id);
+      }
+    }
+
+    const paintPixel = (idx) => {
+      const p = idx * 4;
+      if (front[idx] > 0) {
+        data[p] = 255;
+        data[p + 1] = 62;
+        data[p + 2] = 48;
+        data[p + 3] = 250;
+        return;
+      }
+
+      const ownerId = owner[idx];
+      if (ownerId <= 0) {
+        data[p] = 0;
+        data[p + 1] = 0;
+        data[p + 2] = 0;
+        data[p + 3] = 0;
+        return;
+      }
+
+      const faction = factions.get(ownerId);
+      if (!faction) {
+        data[p + 3] = 0;
+        return;
+      }
+
+      const x = idx % w;
+      const y = (idx - x) / w;
+      const leftOwner = x > 0 ? owner[idx - 1] : 0;
+      const rightOwner = x + 1 < w ? owner[idx + 1] : 0;
+      const upOwner = y > 0 ? owner[idx - w] : 0;
+      const downOwner = y + 1 < h ? owner[idx + w] : 0;
+
+      const isBorder =
+        x === 0 ||
+        x === w - 1 ||
+        y === 0 ||
+        y === h - 1 ||
+        leftOwner !== ownerId ||
+        rightOwner !== ownerId ||
+        upOwner !== ownerId ||
+        downOwner !== ownerId ||
+        terrain[idx - 1] === TERRAIN.WATER ||
+        terrain[idx + 1] === TERRAIN.WATER ||
+        terrain[idx - w] === TERRAIN.WATER ||
+        terrain[idx + w] === TERRAIN.WATER;
+
+      if (isBorder) {
+        let isAlliedSharedBorder = false;
+        if (alliedIds.size > 0) {
+          if (ownerId === PLAYER_ID) {
+            isAlliedSharedBorder =
+              alliedIds.has(leftOwner) ||
+              alliedIds.has(rightOwner) ||
+              alliedIds.has(upOwner) ||
+              alliedIds.has(downOwner);
+          } else if (alliedIds.has(ownerId)) {
+            isAlliedSharedBorder =
+              leftOwner === PLAYER_ID ||
+              rightOwner === PLAYER_ID ||
+              upOwner === PLAYER_ID ||
+              downOwner === PLAYER_ID;
+          }
+        }
+
+        if (isAlliedSharedBorder) {
+          data[p] = 74;
+          data[p + 1] = 222;
+          data[p + 2] = 128;
+          data[p + 3] = 250;
+        } else {
+          data[p] = faction.borderRgb[0];
+          data[p + 1] = faction.borderRgb[1];
+          data[p + 2] = faction.borderRgb[2];
+          data[p + 3] = 240;
+        }
+      } else {
+        data[p] = faction.rgb[0];
+        data[p + 1] = faction.rgb[1];
+        data[p + 2] = faction.rgb[2];
+        data[p + 3] = faction.type === 'bot' ? 124 : faction.type === 'garrison' ? 168 : 154;
+      }
+    };
+
+    if (full) {
+      const total = w * h;
+      for (let i = 0; i < total; i += 1) {
+        paintPixel(i);
+      }
+      this.territoryCtx.putImageData(this.territoryImageData, 0, 0);
+      return;
+    }
+
+    let minX = w;
+    let minY = h;
+    let maxX = 0;
+    let maxY = 0;
+    for (let i = 0; i < pixels.length; i += 1) {
+      const idx = pixels[i];
+      paintPixel(idx);
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+
+    if (maxX >= minX && maxY >= minY) {
+      this.territoryCtx.putImageData(
+        this.territoryImageData,
+        0,
+        0,
+        minX,
+        minY,
+        maxX - minX + 1,
+        maxY - minY + 1
+      );
+    }
+  }
+
+  getCapitalPixelUnit(camera) {
+    const baseZoom = camera.getFitZoom();
+    const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
+    if (relativeZoom < 1.35) return 1;
+    if (relativeZoom < 2.6) return 2;
+    if (relativeZoom < 5.0) return 3;
+    return 4;
+  }
+
+  findCapitalAtScreen(mapData, camera, screenX, screenY) {
+    if (!mapData || !mapData.capitals) return null;
+
+    const unit = this.getCapitalPixelUnit(camera);
+    const hitRadius = Math.max(14, unit * 8);
+    const hitRadiusSq = hitRadius * hitRadius;
+
+    let closest = null;
+    let closestDistSq = hitRadiusSq;
+
+    for (let i = 0; i < mapData.capitals.length; i += 1) {
+      const cap = mapData.capitals[i];
+      const pos = camera.worldToScreen(cap.x, cap.y);
+      const dx = screenX - pos.x;
+      const dy = screenY - (pos.y - unit * 4);
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq <= closestDistSq) {
+        closestDistSq = distSq;
+        closest = cap;
+      }
+    }
+
+    return closest;
+  }
+
+  /**
+   * @param {object | null} mapData
+   * @param {import('./camera.js').Camera} camera
+   * @param {object | null} hoveredCapital
+   * @param {{
+   *   showAllBotZones?: boolean,
+   *   playerSpawn?: { x: number, y: number, color: string, nick: string } | null,
+   *   flashedCapitalId?: string | null,
+   *   simulation?: import('./simulation.js').GameSimulation | null,
+   *   animTimeSec?: number,
+   *   placementMode?: 'none' | 'city' | 'fort' | 'farm' | 'capital',
+   *   pointerScreen?: { x: number, y: number } | null,
+   * }} [options]
+   */
+  render(mapData, camera, hoveredCapital = null, options = {}) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const animTimeSec = options.animTimeSec || 0;
+    const simulation = options.simulation || null;
+
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    // 1. Tło głębokiego oceanu poza granicami siatki mapy
+    ctx.fillStyle = '#0d1d2d';
+    ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
+
+    if (!mapData || !mapData.bufferCanvas) {
+      ctx.restore();
+      return;
+    }
+
+    // 2. Wyznaczenie widocznego wycinka siatki mapy
+    const topLeft = camera.worldToScreen(0, 0);
+    const drawX = Math.round(topLeft.x);
+    const drawY = Math.round(topLeft.y);
+    const drawW = Math.round(mapData.width * camera.zoom);
+    const drawH = Math.round(mapData.height * camera.zoom);
+
+    const frameX = Math.max(-4, drawX - 2);
+    const frameY = Math.max(-4, drawY - 2);
+    const frameRight = Math.min(this.viewWidth + 4, drawX + drawW + 2);
+    const frameBottom = Math.min(this.viewHeight + 4, drawY + drawH + 2);
+    if (frameRight > frameX && frameBottom > frameY) {
+      ctx.fillStyle = '#0a1622';
+      ctx.fillRect(frameX, frameY, frameRight - frameX, frameBottom - frameY);
+    }
+
+    const worldMin = camera.screenToWorld(0, 0);
+    const worldMax = camera.screenToWorld(this.viewWidth, this.viewHeight);
+    const sx = Math.max(0, Math.floor(worldMin.x));
+    const sy = Math.max(0, Math.floor(worldMin.y));
+    const sxEnd = Math.min(mapData.width, Math.ceil(worldMax.x));
+    const syEnd = Math.min(mapData.height, Math.ceil(worldMax.y));
+    const sw = sxEnd - sx;
+    const sh = syEnd - sy;
+
+    const viewBounds = {
+      minX: sx - 36,
+      maxX: sxEnd + 36,
+      minY: sy - 36,
+      maxY: syEnd + 36,
+    };
+
+    // 3. Ostre pikselowe renderowanie mapy bazowej + warstwy terytoriów + zbuforowanej warstwy torów
+    ctx.imageSmoothingEnabled = false;
+    if (sw > 0 && sh > 0) {
+      const dstStart = camera.worldToScreen(sx, sy);
+      const dstEnd = camera.worldToScreen(sxEnd, syEnd);
+      const dx = Math.round(dstStart.x);
+      const dy = Math.round(dstStart.y);
+      const dw = Math.round(dstEnd.x) - dx;
+      const dh = Math.round(dstEnd.y) - dy;
+
+      ctx.drawImage(mapData.bufferCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+
+      if (simulation && simulation.active) {
+        this.syncTerritoryImageData(simulation);
+        if (this.territoryCanvas) {
+          ctx.drawImage(this.territoryCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+        }
+
+        // Jedno szybkie drawImage dla całej statycznej sieci torów kolejowych (cache offscreen)
+        this.syncRailwaysCache(simulation);
+        if (this.railCanvas && simulation.railways && simulation.railways.tracks.length > 0) {
+          ctx.drawImage(this.railCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+        }
+      }
+    }
+
+    // 4. Delikatna siatka pojedynczych pikseli przy mocnym zbliżeniu
+    if (camera.zoom >= 10) {
+      this.drawFinePixelGrid(ctx, mapData, camera, drawX, drawY, drawW, drawH);
+    }
+
+    // 5. Okręgi zasięgu obronnego Fortów i Garnizonów + pociągi + statki desantowe i handlowe (z cullingiem viewportu)
+    if (simulation && simulation.active) {
+      this.drawFortRangeCirclesLayer(ctx, simulation, camera, viewBounds, animTimeSec);
+      this.drawTrainsLayer(ctx, simulation, camera, viewBounds);
+      this.drawNavalLayer(ctx, simulation, camera, animTimeSec, viewBounds);
+    }
+
+    // 6. Warstwa historycznych lokacji mapy + stref ochronnych (w COUNTDOWN) + obiekty 2.5D
+    this.drawCapitalsLayer(
+      ctx,
+      mapData,
+      camera,
+      hoveredCapital,
+      Boolean(options.showAllBotZones),
+      options.flashedCapitalId || null,
+      simulation,
+      animTimeSec,
+      viewBounds
+    );
+
+    // 7. Budynki wszystkich frakcji (Miasta, Duże Miasta, Forty, Fabryki, Porty, założone Stolice) + ostrzał obronny
+    if (simulation && simulation.active) {
+      this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds);
+      this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
+      this.drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds);
+      this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
+      this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
+      this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
+    }
+
+    // 8. Pulsujący radar punktu startowego (faza COUNTDOWN)
+    if (options.playerSpawn && (!simulation || !simulation.active)) {
+      this.drawPulsingSpawnRadar(ctx, camera, options.playerSpawn, animTimeSec);
+    }
+
+    // 9. Podgląd kursora w trybie budowy (Miasto / Fort z zasięgiem / Gospodarstwo / Stolica)
+    if (
+      simulation &&
+      simulation.active &&
+      options.placementMode &&
+      options.placementMode !== 'none' &&
+      options.pointerScreen
+    ) {
+      this.drawPlacementCursorRing(
+        ctx,
+        options.pointerScreen.x,
+        options.pointerScreen.y,
+        options.placementMode,
+        simulation,
+        camera
+      );
+    }
+
+    ctx.restore();
+  }
+
+  drawFinePixelGrid(ctx, mapData, camera, drawX, drawY, drawW, drawH) {
+    const alpha = Math.min(0.16, (camera.zoom - 10) * 0.014);
+    if (alpha <= 0.01) return;
+
+    const startCol = Math.max(0, Math.floor(camera.screenToWorld(0, 0).x));
+    const endCol = Math.min(mapData.width, Math.ceil(camera.screenToWorld(this.viewWidth, 0).x));
+    const startRow = Math.max(0, Math.floor(camera.screenToWorld(0, 0).y));
+    const endRow = Math.min(mapData.height, Math.ceil(camera.screenToWorld(0, this.viewHeight).y));
+
+    ctx.strokeStyle = `rgba(10, 22, 34, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+
+    for (let col = startCol; col <= endCol; col += 1) {
+      const sx = Math.round(drawX + col * camera.zoom) + 0.5;
+      ctx.moveTo(sx, Math.max(0, drawY));
+      ctx.lineTo(sx, Math.min(this.viewHeight, drawY + drawH));
+    }
+
+    for (let row = startRow; row <= endRow; row += 1) {
+      const sy = Math.round(drawY + row * camera.zoom) + 0.5;
+      ctx.moveTo(Math.max(0, drawX), sy);
+      ctx.lineTo(Math.min(this.viewWidth, drawX + drawW), sy);
+    }
+
+    ctx.stroke();
+  }
+
+  drawBotProtectedZone(ctx, sx, sy, radiusPx, mode = 'normal') {
+    if (radiusPx < 4) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sx, sy, radiusPx, 0, Math.PI * 2);
+
+    if (mode === 'error') {
+      ctx.fillStyle = 'rgba(235, 87, 74, 0.24)';
+      ctx.strokeStyle = 'rgba(255, 118, 102, 0.96)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+    } else if (mode === 'hover') {
+      ctx.fillStyle = 'rgba(229, 98, 76, 0.14)';
+      ctx.strokeStyle = 'rgba(244, 190, 82, 0.92)';
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([6, 4]);
+    } else {
+      ctx.fillStyle = 'rgba(229, 98, 76, 0.05)';
+      ctx.strokeStyle = 'rgba(229, 107, 85, 0.36)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 5]);
+    }
+
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawFortRangeCirclesLayer(ctx, simulation, camera, viewBounds, animTimeSec = 0) {
+    ctx.save();
+    const firePulse = 0.5 + 0.5 * Math.sin(animTimeSec * 12);
+    const nowSec = simulation.elapsedSeconds || 0;
+
+    for (const faction of simulation.factions.values()) {
+      if (faction.tileCount <= 0) continue;
+
+      // Stała strefa obronna Garnizonu Miasta (srebrno-złoty okrąg; pulsuje pomarańczowo podczas ostrzału)
+      if (faction.type === 'garrison' && faction.homeRadius > 0) {
+        const gx = faction.homeX;
+        const gy = faction.homeY;
+        const gr = faction.homeRadius;
+        if (
+          !viewBounds ||
+          (gx + gr >= viewBounds.minX &&
+            gx - gr <= viewBounds.maxX &&
+            gy + gr >= viewBounds.minY &&
+            gy - gr <= viewBounds.maxY)
+        ) {
+          const radiusPx = gr * camera.zoom;
+          if (radiusPx >= 6) {
+            const pos = camera.worldToScreen(gx, gy);
+            const isFiring = nowSec - (faction.lastFiredAt || -99) < 0.75;
+            ctx.beginPath();
+            ctx.arc(Math.round(pos.x), Math.round(pos.y), radiusPx, 0, Math.PI * 2);
+            if (isFiring) {
+              ctx.fillStyle = `rgba(251, 146, 60, ${(0.12 + firePulse * 0.1).toFixed(3)})`;
+              ctx.strokeStyle = `rgba(253, 186, 116, ${(0.72 + firePulse * 0.25).toFixed(3)})`;
+              ctx.lineWidth = 2.0;
+            } else {
+              ctx.fillStyle = 'rgba(70, 86, 104, 0.06)';
+              ctx.strokeStyle = 'rgba(212, 196, 148, 0.36)';
+              ctx.lineWidth = 1.15;
+            }
+            ctx.setLineDash([4, 4]);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+
+      if (!faction.forts || faction.forts.length === 0) continue;
+      const isPlayer = faction.id === PLAYER_ID;
+      const isAllied =
+        !isPlayer && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
+      const radiusWorld = simulation.getFortRadiusForFaction(faction);
+      const radiusPx = radiusWorld * camera.zoom;
+      if (radiusPx < 6) continue;
+
+      for (let i = 0; i < faction.forts.length; i += 1) {
+        const fort = faction.forts[i];
+        if (
+          viewBounds &&
+          (fort.x + radiusWorld < viewBounds.minX ||
+            fort.x - radiusWorld > viewBounds.maxX ||
+            fort.y + radiusWorld < viewBounds.minY ||
+            fort.y - radiusWorld > viewBounds.maxY)
+        ) {
+          continue;
+        }
+        const pos = camera.worldToScreen(fort.x, fort.y);
+        const sx = Math.round(pos.x);
+        const sy = Math.round(pos.y);
+        const isFiring = nowSec - (fort.lastFiredAt || -99) < 0.75;
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, radiusPx, 0, Math.PI * 2);
+        if (isFiring) {
+          ctx.fillStyle = `rgba(251, 146, 60, ${(0.15 + firePulse * 0.12).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(251, 146, 60, ${(0.75 + firePulse * 0.24).toFixed(3)})`;
+          ctx.lineWidth = isPlayer ? 2.3 : 1.9;
+        } else if (isPlayer) {
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+          ctx.strokeStyle = 'rgba(125, 211, 252, 0.56)';
+          ctx.lineWidth = 1.5;
+        } else if (isAllied) {
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.08)';
+          ctx.strokeStyle = 'rgba(74, 222, 128, 0.44)';
+          ctx.lineWidth = 1.1;
+        } else {
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+          ctx.strokeStyle = 'rgba(248, 113, 113, 0.42)';
+          ctx.lineWidth = 1.1;
+        }
+        ctx.setLineDash([5, 4]);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Rysuje widoczne smugi ostrzału (tracery) z aktywnych Fortów i Garnizonów na wrogą linię frontu + błysk trafienia.
+   */
+  drawCombatTracersLayer(ctx, simulation, camera, viewBounds = null) {
+    const tracers = simulation.combatTracers;
+    if (!tracers || tracers.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < tracers.length; i += 1) {
+      const tr = tracers[i];
+      if (
+        viewBounds &&
+        (Math.max(tr.fromX, tr.toX) < viewBounds.minX ||
+          Math.min(tr.fromX, tr.toX) > viewBounds.maxX ||
+          Math.max(tr.fromY, tr.toY) < viewBounds.minY ||
+          Math.min(tr.fromY, tr.toY) > viewBounds.maxY)
+      ) {
+        continue;
+      }
+
+      const progress = Math.min(1, Math.max(0, tr.age / Math.max(0.05, tr.duration)));
+      const alpha = Math.max(0, 1 - progress * progress);
+      const from = camera.worldToScreen(tr.fromX, tr.fromY);
+      const to = camera.worldToScreen(tr.toX, tr.toY);
+
+      // Zewnętrzna ciepła poświata pocisku
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.strokeStyle = tr.sourceType === 'garrison' ? '#f59e0b' : '#fb923c';
+      ctx.lineWidth = Math.max(2.6, Math.min(5.2, camera.zoom * 1.1));
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+
+      // Jasny rdzeń smugi
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = Math.max(1.2, Math.min(2.4, camera.zoom * 0.52));
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+
+      // Błysk trafienia na czerwonym froncie
+      const impactR = Math.max(2.4, Math.min(6.5, (1 - progress * 0.45) * Math.max(3.2, camera.zoom * 1.15)));
+      ctx.beginPath();
+      ctx.arc(to.x, to.y, impactR, 0, Math.PI * 2);
+      ctx.fillStyle = '#fffbeb';
+      ctx.globalAlpha = alpha * 0.92;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(to.x, to.y, impactR * 1.65, 0, Math.PI * 2);
+      ctx.fillStyle = '#fb923c';
+      ctx.globalAlpha = alpha * 0.42;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Rysuje miniaturowe, wyraźne pociągi (lokomotywa + 2 wagony towarowe w barwie właściciela) jadące po torach.
+   */
+  drawTrainsLayer(ctx, simulation, camera, viewBounds) {
+    const trains = simulation.railways ? simulation.railways.trains : null;
+    if (!trains || trains.length === 0) return;
+
+    const zoom = camera.zoom;
+    const scale = Math.max(0.7, Math.min(2.1, zoom * 0.42));
+
+    ctx.save();
+    for (let i = 0; i < trains.length; i += 1) {
+      const tr = trains[i];
+      if (
+        viewBounds &&
+        (tr.x < viewBounds.minX ||
+          tr.x > viewBounds.maxX ||
+          tr.y < viewBounds.minY ||
+          tr.y > viewBounds.maxY)
+      ) {
+        continue;
+      }
+      const pos = camera.worldToScreen(tr.x, tr.y);
+
+      const owner = simulation.factions.get(tr.ownerFactionId);
+      const accent = owner ? owner.colorHex : '#f59e0b';
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(tr.angle);
+
+      const locoL = 7.5 * scale;
+      const locoW = 4.2 * scale;
+      const carL = 5.4 * scale;
+      const carW = 3.6 * scale;
+      const gap = 1.6 * scale;
+
+      // Cień składu
+      ctx.fillStyle = 'rgba(7, 13, 20, 0.52)';
+      ctx.fillRect(-locoL * 0.5 - (carL + gap) * 2 + 1, -locoW * 0.5 + 1.5, locoL + (carL + gap) * 2, locoW);
+
+      // Wagon 2 (tylny)
+      const c2x = -locoL * 0.5 - gap - carL - gap - carL;
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(c2x, -carW * 0.5, carL, carW);
+      ctx.fillStyle = accent;
+      ctx.fillRect(c2x + 0.8 * scale, -carW * 0.32, carL - 1.6 * scale, carW * 0.64);
+
+      // Wagon 1 (środkowy)
+      const c1x = -locoL * 0.5 - gap - carL;
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(c1x, -carW * 0.5, carL, carW);
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(c1x + 0.8 * scale, -carW * 0.32, carL - 1.6 * scale, carW * 0.64);
+
+      // Lokomotywa
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-locoL * 0.5, -locoW * 0.5, locoL, locoW);
+      ctx.fillStyle = accent;
+      ctx.fillRect(-locoL * 0.42, -locoW * 0.36, locoL * 0.55, locoW * 0.72);
+
+      // Reflektor z przodu lokomotywy
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(locoL * 0.36, -locoW * 0.24, locoL * 0.22, locoW * 0.48);
+
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Rysuje warstwę morską: dyskretne trasy handlowe, statki handlowe oraz statki desantowe z liczbą wojsk.
+   */
+  drawNavalLayer(ctx, simulation, camera, animTimeSec = 0, viewBounds = null) {
+    const naval = simulation.naval;
+    if (!naval) return;
+
+    const inView = (x, y) =>
+      !viewBounds ||
+      (x >= viewBounds.minX && x <= viewBounds.maxX && y >= viewBounds.minY && y <= viewBounds.maxY);
+
+    const zoom = camera.zoom;
+    const shipScale = Math.max(0.75, Math.min(2.2, zoom * 0.48));
+
+    ctx.save();
+
+    // 1. Subtelne morskie szlaki handlowe (kropkowane)
+    if (naval.tradeRoutes && naval.tradeRoutes.length > 0) {
+      ctx.save();
+      ctx.lineWidth = Math.max(1, Math.min(1.8, zoom * 0.38));
+      ctx.setLineDash([3, 6]);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.24)';
+      for (let i = 0; i < naval.tradeRoutes.length; i += 1) {
+        const route = naval.tradeRoutes[i];
+        const pts = route.points;
+        if (!pts || pts.length < 2) continue;
+        ctx.beginPath();
+        const p0 = camera.worldToScreen(pts[0].x, pts[0].y);
+        ctx.moveTo(p0.x, p0.y);
+        for (let j = 1; j < pts.length; j += 1) {
+          const pj = camera.worldToScreen(pts[j].x, pts[j].y);
+          ctx.lineTo(pj.x, pj.y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. Statki handlowe pływające między Portami
+    if (naval.tradeShips && naval.tradeShips.length > 0) {
+      for (let i = 0; i < naval.tradeShips.length; i += 1) {
+        const ship = naval.tradeShips[i];
+        if (!inView(ship.x, ship.y)) continue;
+        const pos = camera.worldToScreen(ship.x, ship.y);
+        const owner = simulation.factions.get(ship.ownerFactionId);
+        const accent = owner ? owner.colorHex : '#f59e0b';
+        const s = shipScale * 0.85;
+
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(ship.angle);
+
+        // Kilwater (piana za rufą)
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.45)';
+        ctx.lineWidth = Math.max(1, 1.1 * s);
+        ctx.beginPath();
+        ctx.moveTo(-4.5 * s, 0);
+        ctx.lineTo(-9.5 * s, -2.8 * s);
+        ctx.moveTo(-4.5 * s, 0);
+        ctx.lineTo(-9.5 * s, 2.8 * s);
+        ctx.stroke();
+
+        // Kadłub statku kupieckiego (ciemne drewno + złoty ładunek)
+        ctx.beginPath();
+        ctx.moveTo(6.2 * s, 0);
+        ctx.lineTo(2.4 * s, -2.7 * s);
+        ctx.lineTo(-5.2 * s, -2.4 * s);
+        ctx.lineTo(-5.2 * s, 2.4 * s);
+        ctx.lineTo(2.4 * s, 2.7 * s);
+        ctx.closePath();
+        ctx.fillStyle = '#472d1c';
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#0f172a';
+        ctx.stroke();
+
+        // Pasek bandery + ładownia ze złotem
+        ctx.fillStyle = accent;
+        ctx.fillRect(-3.6 * s, -1.6 * s, 4.6 * s, 3.2 * s);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(0.4 * s, -1.1 * s, 2.2 * s, 2.2 * s);
+
+        ctx.restore();
+      }
+    }
+
+    // 3. Statki desantowe (kurs + kadłub + plakietka "⚓ 2.4K")
+    if (naval.transports && naval.transports.length > 0) {
+      const wakePulse = 0.5 + 0.5 * Math.sin(animTimeSec * 6.5);
+      for (let i = 0; i < naval.transports.length; i += 1) {
+        const tr = naval.transports[i];
+        const isPlayer = tr.ownerId === PLAYER_ID;
+        const owner = simulation.factions.get(tr.ownerId);
+        const ownerColor = owner ? owner.colorHex : tr.colorHex || '#38bdf8';
+
+        // Dyskretna przerywana linia kursu od statku do celu lądowania
+        if (tr.points && tr.points.length >= 2) {
+          ctx.save();
+          ctx.beginPath();
+          const curPos = camera.worldToScreen(tr.x, tr.y);
+          ctx.moveTo(curPos.x, curPos.y);
+          for (let j = 1; j < tr.points.length; j += 1) {
+            if (tr.cumLens && tr.cumLens[j] <= tr.distance) continue;
+            const pt = camera.worldToScreen(tr.points[j].x, tr.points[j].y);
+            ctx.lineTo(pt.x, pt.y);
+          }
+          const landPt = camera.worldToScreen(tr.targetLandX, tr.targetLandY);
+          ctx.lineTo(landPt.x, landPt.y);
+
+          ctx.strokeStyle = ownerColor;
+          ctx.globalAlpha = isPlayer ? 0.68 : 0.42;
+          ctx.lineWidth = isPlayer ? 1.8 : 1.25;
+          ctx.setLineDash([5, 4]);
+          ctx.stroke();
+
+          // Mały pierścień celu na wybrzeżu (tylko dla gracza)
+          if (isPlayer && inView(tr.targetLandX, tr.targetLandY)) {
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(landPt.x, landPt.y, 4.5 + wakePulse * 1.5, 0, Math.PI * 2);
+            ctx.strokeStyle = '#7dd3fc';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        if (!inView(tr.x, tr.y)) continue;
+        const pos = camera.worldToScreen(tr.x, tr.y);
+        const s = shipScale * 1.1;
+
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(tr.angle);
+
+        // Kilwater (piana morska)
+        ctx.strokeStyle = `rgba(186, 230, 253, ${(0.52 + wakePulse * 0.22).toFixed(2)})`;
+        ctx.lineWidth = Math.max(1.2, 1.3 * s);
+        ctx.beginPath();
+        ctx.moveTo(-6 * s, 0);
+        ctx.lineTo(-13.5 * s, -4.2 * s);
+        ctx.moveTo(-6 * s, 0);
+        ctx.lineTo(-13.5 * s, 4.2 * s);
+        ctx.stroke();
+
+        // Cień pod statkiem
+        ctx.fillStyle = 'rgba(5, 12, 20, 0.55)';
+        ctx.beginPath();
+        ctx.ellipse(-0.5 * s, 1.5 * s, 9.5 * s, 4.4 * s, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Stalowy kadłub transportowca
+        ctx.beginPath();
+        ctx.moveTo(9.2 * s, 0);
+        ctx.lineTo(4.2 * s, -3.7 * s);
+        ctx.lineTo(-7.2 * s, -3.4 * s);
+        ctx.lineTo(-8.2 * s, 0);
+        ctx.lineTo(-7.2 * s, 3.4 * s);
+        ctx.lineTo(4.2 * s, 3.7 * s);
+        ctx.closePath();
+        ctx.fillStyle = '#1e293b';
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#090f18';
+        ctx.stroke();
+
+        // Pokład i nadbudówka w barwach właściciela
+        ctx.fillStyle = ownerColor;
+        ctx.fillRect(-5.2 * s, -2.2 * s, 8.8 * s, 4.4 * s);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(-3.6 * s, -1.4 * s, 3.2 * s, 2.8 * s);
+        // Dziobowa rampa desantowa
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(4.4 * s, -1.7 * s, 2.2 * s, 3.4 * s);
+
+        ctx.restore();
+
+        // Etykieta liczby wojsk "⚓ 2.4K" nad statkiem
+        const badgeLabel = `⚓ ${formatTroops(tr.troops)}`;
+        ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+        const tw = Math.ceil(ctx.measureText(badgeLabel).width);
+        const bw = tw + 10;
+        const bh = 18;
+        const bx = Math.round(pos.x - bw * 0.5);
+        const by = Math.round(pos.y - Math.max(18, 12 * s) - bh * 0.5);
+
+        ctx.fillStyle = isPlayer ? 'rgba(11, 27, 44, 0.94)' : 'rgba(18, 25, 36, 0.9)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = isPlayer ? '#38bdf8' : ownerColor;
+        ctx.lineWidth = 1.3;
+        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+        ctx.fillStyle = isPlayer ? '#e0f2fe' : '#f1f5f9';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badgeLabel, Math.round(pos.x), Math.round(by + bh * 0.5) + 0.5);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  drawPulsingSpawnRadar(ctx, camera, spawn, animTimeSec) {
+    const pos = camera.worldToScreen(spawn.x, spawn.y);
+    const sx = Math.round(pos.x);
+    const sy = Math.round(pos.y);
+
+    if (sx < -80 || sx > this.viewWidth + 80 || sy < -80 || sy > this.viewHeight + 80) {
+      return;
+    }
+
+    // Podgląd dokładnego okrągłego terytorium startowego + nasz pulsujący pierścień
+    const footprintR = Math.max(8, (spawn.radius || 8) * camera.zoom);
+    const baseR = Math.max(footprintR, 14);
+    ctx.save();
+
+    for (let wave = 0; wave < 3; wave += 1) {
+      const phase = (animTimeSec * 0.72 + wave / 3) % 1;
+      const radius = footprintR + phase * Math.max(18, baseR * 1.35);
+      const alpha = (1 - phase) * 0.82;
+
+      ctx.beginPath();
+      ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = spawn.color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 2.1 - phase * 1.0;
+      ctx.stroke();
+    }
+
+    // Półprzezroczysty okrągły obrys przyszłego terytorium z ciemną obwódką
+    ctx.globalAlpha = 0.36;
+    ctx.fillStyle = spawn.color;
+    ctx.beginPath();
+    ctx.arc(sx, sy, footprintR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 0.92;
+    ctx.strokeStyle = '#0b1623';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sx, sy, Math.max(2, footprintR - 1.4), 0, Math.PI * 2);
+    ctx.strokeStyle = spawn.color;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = spawn.color;
+    ctx.stroke();
+
+    const labelText = `Start: ${spawn.nick}`;
+    ctx.font = '700 12px Outfit, system-ui, sans-serif';
+    const textW = Math.ceil(ctx.measureText(labelText).width);
+    const boxW = textW + 16;
+    const boxH = 22;
+    const boxX = Math.round(sx - boxW * 0.5);
+    const boxY = Math.round(sy + baseR + 10);
+
+    ctx.fillStyle = 'rgba(12, 23, 36, 0.94)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = spawn.color;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(labelText, Math.round(boxX + boxW * 0.5), Math.round(boxY + boxH * 0.5) + 0.5);
+    ctx.restore();
+  }
+
+  drawPlacementCursorRing(ctx, screenX, screenY, mode, simulation, camera) {
+    ctx.save();
+    if (mode === 'fort' && simulation && camera) {
+      const player = simulation.getPlayerFaction();
+      const fortR = simulation.getFortRadiusForFaction(player) * camera.zoom;
+      ctx.beginPath();
+      ctx.arc(screenX, screenY, Math.max(14, fortR), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    let portStatusMsg = null;
+    let color =
+      mode === 'capital'
+        ? '#f5c249'
+        : mode === 'fort'
+          ? '#7dd3fc'
+          : mode === 'port'
+            ? '#38bdf8'
+            : mode === 'factory' || mode === 'farm'
+              ? '#f59e0b'
+              : '#74e3a5';
+
+    if (mode === 'port' && simulation && simulation.mapData && camera) {
+      const worldPos = camera.screenToWorld(screenX, screenY);
+      const gx = Math.floor(worldPos.x);
+      const gy = Math.floor(worldPos.y);
+      const w = simulation.width;
+      const h = simulation.height;
+      const player = simulation.getPlayerFaction();
+      let isValidCoast = false;
+
+      if (gx >= 0 && gx < w && gy >= 0 && gy < h && player) {
+        const idx = gy * w + gx;
+        if (simulation.ownerGrid[idx] !== PLAYER_ID) {
+          portStatusMsg = 'Własne wybrzeże';
+        } else if (!isCoastalLandCell(simulation.mapData.grid, w, h, gx, gy, PORT_COAST_RADIUS)) {
+          portStatusMsg = 'Port wymaga wybrzeża';
+        } else if (!simulation.isSpotClearOfFactionBuildings(player, gx, gy).ok) {
+          portStatusMsg = 'Za blisko innego budynku';
+        } else {
+          isValidCoast = true;
+        }
+      } else {
+        portStatusMsg = 'Port wymaga wybrzeża';
+      }
+
+      color = isValidCoast ? '#4ade80' : '#ef4444';
+
+      if (portStatusMsg) {
+        ctx.font = '700 11px Outfit, system-ui, sans-serif';
+        const tw = Math.ceil(ctx.measureText(portStatusMsg).width);
+        const bw = tw + 14;
+        const bh = 20;
+        const bx = Math.round(screenX - bw * 0.5);
+        const by = Math.round(screenY - 36);
+        ctx.fillStyle = 'rgba(58, 17, 21, 0.94)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+        ctx.fillStyle = '#ffd6d1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(portStatusMsg, Math.round(screenX), Math.round(by + bh * 0.5) + 0.5);
+      }
+    }
+
+    const radius = mode === 'capital' ? 19 : 13;
+
+    ctx.beginPath();
+    ctx.arc(screenX, screenY, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
+   * Renderuje wszystkie Miasta, Forty, Fabryki, założone Stolice Nacji (niehistoryczne) oraz Stolicę Gracza.
+   */
+  drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds) {
+    const unit = this.getCapitalPixelUnit(camera);
+    const inView = (x, y) =>
+      !viewBounds ||
+      (x >= viewBounds.minX && x <= viewBounds.maxX && y >= viewBounds.minY && y <= viewBounds.maxY);
+
+    for (const faction of simulation.factions.values()) {
+      if (faction.tileCount <= 0) continue;
+
+      // Założone stolice 2.5D Nacji AI poza historycznymi lokacjami mapy
+      if (faction.type === 'nation' && faction.capital && !faction.capital.originalCapId) {
+        const cap = faction.capital;
+        if (inView(cap.x, cap.y)) {
+          const pos = camera.worldToScreen(cap.x, cap.y);
+          drawLandmark25D(
+            ctx,
+            Math.round(pos.x),
+            Math.round(pos.y),
+            unit,
+            cap.modelType || 'fortress_citadel',
+            false,
+            {
+              animTimeSec,
+              ownerColor: faction.colorHex,
+              showGoldAura: true,
+            }
+          );
+        }
+      }
+
+      // Miasta i ulepszone Duże Miasta
+      for (let i = 0; i < faction.cities.length; i += 1) {
+        const city = faction.cities[i];
+        if (!inView(city.x, city.y)) continue;
+        const pos = camera.worldToScreen(city.x, city.y);
+        if (city.isGrandCity) {
+          drawGrandCity25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+        } else {
+          drawPlayerCity25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+        }
+      }
+
+      // Forty
+      for (let i = 0; i < faction.forts.length; i += 1) {
+        const fort = faction.forts[i];
+        if (!inView(fort.x, fort.y)) continue;
+        const pos = camera.worldToScreen(fort.x, fort.y);
+        drawFort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+      }
+
+      // Fabryki 2.5D (z animowanym dymem z kominów)
+      const factories = faction.factories || [];
+      for (let i = 0; i < factories.length; i += 1) {
+        const fac = factories[i];
+        if (!inView(fac.x, fac.y)) continue;
+        const pos = camera.worldToScreen(fac.x, fac.y);
+        drawFactory25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+      }
+
+      // Porty 2.5D (handel morski + +35% prędkości desantu)
+      const ports = faction.ports || [];
+      for (let i = 0; i < ports.length; i += 1) {
+        const port = ports[i];
+        if (!inView(port.x, port.y)) continue;
+        const pos = camera.worldToScreen(port.x, port.y);
+        drawPort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+      }
+    }
+
+    // Stolica Gracza (wyjątkowy zabytek regionalny ze złotą aurą, koroną i złotą etykietą)
+    const player = simulation.getPlayerFaction();
+    if (player && player.capital) {
+      const cap = player.capital;
+      const pos = camera.worldToScreen(cap.x, cap.y);
+      const sx = Math.round(pos.x);
+      const sy = Math.round(pos.y);
+      if (sx >= -60 && sx <= this.viewWidth + 60 && sy >= -60 && sy <= this.viewHeight + 60) {
+        const capUnit = Math.min(4, unit + 1);
+        const hUnits = drawLandmark25D(ctx, sx, sy, capUnit, cap.modelType, false, {
+          animTimeSec,
+          ownerColor: player.colorHex,
+          isPlayerCapital: true,
+          showGoldAura: true,
+        });
+
+        const label = `★ ${cap.landmarkName}`;
+        ctx.font = '700 11.5px Outfit, system-ui, sans-serif';
+        const tw = Math.ceil(ctx.measureText(label).width);
+        const bw = tw + 14;
+        const bh = 20;
+        const bx = Math.round(sx - bw * 0.5);
+        const by = Math.round(sy - hUnits * capUnit - bh - 16);
+
+        ctx.fillStyle = 'rgba(13, 25, 39, 0.94)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#f5c249';
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+        ctx.fillStyle = '#fff3c4';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, Math.round(bx + bw * 0.5), Math.round(by + bh * 0.5) + 0.5);
+      }
+    }
+  }
+
+  /**
+   * Rysuje znacznik uścisku dłoni na granicy lub pomiędzy terytoriami Sojuszników Gracza.
+   */
+  drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds) {
+    const player = simulation.getPlayerFaction();
+    if (!player || player.tileCount <= 0) return;
+    const pCentroid = simulation.getFactionCentroid(player);
+    if (!pCentroid) return;
+
+    for (const faction of simulation.factions.values()) {
+      if (faction.id === PLAYER_ID || faction.type !== 'nation' || faction.tileCount <= 0) continue;
+      if (!simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds)) continue;
+
+      const fCentroid = simulation.getFactionCentroid(faction);
+      if (!fCentroid) continue;
+
+      const midX = (pCentroid.x + fCentroid.x) * 0.5;
+      const midY = (pCentroid.y + fCentroid.y) * 0.5;
+      if (
+        viewBounds &&
+        (midX < viewBounds.minX || midX > viewBounds.maxX || midY < viewBounds.minY || midY > viewBounds.maxY)
+      ) {
+        continue;
+      }
+      const pos = camera.worldToScreen(midX, midY);
+      drawHandshakeBadge25D(ctx, pos.x, pos.y);
+    }
+  }
+
+  /**
+   * Rysuje etykiety na środku terytoriów z cullingiem viewportu i unikaniem nakładania.
+   */
+  drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds) {
+    const leaderId = simulation.getLeaderFactionId();
+    const unit = this.getCapitalPixelUnit(camera);
+    const baseZoom = camera.getFitZoom();
+    const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
+
+    const factions = Array.from(simulation.factions.values()).filter((f) => f.tileCount >= 16);
+    factions.sort((a, b) => {
+      const rank = (f) =>
+        f.id === PLAYER_ID ? 0 : f.type === 'nation' ? 1 : f.type === 'garrison' ? 2 : 3;
+      const rDiff = rank(a) - rank(b);
+      if (rDiff !== 0) return rDiff;
+      return b.tileCount - a.tileCount;
+    });
+
+    const placedBoxes = [];
+
+    for (let i = 0; i < factions.length; i += 1) {
+      const faction = factions[i];
+      const isPlayer = faction.id === PLAYER_ID;
+      const isNation = faction.type === 'nation';
+      const isGarrison = faction.type === 'garrison';
+      const isBot = faction.type === 'bot';
+
+      if (isBot && faction.tileCount < 75 && relativeZoom < 2.2) continue;
+      if (isBot && faction.tileCount < 35 && relativeZoom < 3.4) continue;
+      if (isGarrison && relativeZoom < 1.35) continue;
+
+      const centroid = simulation.getFactionCentroid(faction);
+      if (!centroid) continue;
+      if (
+        viewBounds &&
+        (centroid.x < viewBounds.minX ||
+          centroid.x > viewBounds.maxX ||
+          centroid.y < viewBounds.minY ||
+          centroid.y > viewBounds.maxY)
+      ) {
+        continue;
+      }
+
+      const pos = camera.worldToScreen(centroid.x, centroid.y);
+      const sx = Math.round(pos.x);
+      let sy = Math.round(pos.y);
+
+      // Odsuń etykietę czysto pod cokół, jeśli pokrywa się ze Stolicą
+      if (faction.capital) {
+        const capPos = camera.worldToScreen(faction.capital.x, faction.capital.y);
+        if (Math.hypot(sx - capPos.x, sy - capPos.y) < Math.max(24, unit * 11)) {
+          sy = Math.round(capPos.y + unit * 4 + 21);
+        }
+      }
+
+      if (sx < -80 || sx > this.viewWidth + 80 || sy < -60 || sy > this.viewHeight + 60) {
+        continue;
+      }
+
+      const isLeader = faction.id === leaderId;
+      const isAllied =
+        isNation && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
+      const nameText = faction.name;
+      const troopText = formatTroops(faction.soldiers);
+
+      // Lekkie, dynamiczne skalowanie czcionki z wielkością terytorium i przybliżeniem (bez ciężkich ramek)
+      const areaSpan = Math.sqrt(faction.tileCount) * camera.zoom;
+      const nameSize = isPlayer
+        ? Math.max(11.5, Math.min(19.5, 9.8 + areaSpan * 0.085))
+        : isNation
+          ? Math.max(9.5, Math.min(17.0, 8.2 + areaSpan * 0.075))
+          : Math.max(8.5, Math.min(11.5, 7.8 + areaSpan * 0.05));
+      const troopSize = Math.max(8.5, nameSize - 1.3);
+      const lineGap = Math.round(nameSize * 0.62);
+
+      const boxW = Math.max(54, nameText.length * (nameSize * 0.56) + (isNation ? 20 : 8));
+      const boxH = Math.round(nameSize + troopSize + 8);
+      const cand = { x: sx - boxW * 0.5, y: sy - boxH * 0.5, w: boxW, h: boxH };
+
+      // Unikanie nachodzenia przy 80 Nacjach i 200 Botach
+      if (!isPlayer) {
+        const overlaps = placedBoxes.some(
+          (other) =>
+            cand.x < other.x + other.w + 3 &&
+            cand.x + cand.w + 3 > other.x &&
+            cand.y < other.y + other.h + 3 &&
+            cand.y + cand.h + 3 > other.y
+        );
+        if (overlaps && (isBot || relativeZoom < 2.1)) continue;
+      }
+      placedBoxes.push(cand);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // Korona Lidera nad prowadzącym
+      if (isLeader) {
+        drawCrownIcon25D(ctx, sx, sy - lineGap - Math.round(nameSize * 0.85) - 3, isPlayer ? 1.05 : 0.88);
+      }
+
+      ctx.font = `800 ${nameSize.toFixed(1)}px Outfit, system-ui, sans-serif`;
+      const nameW = Math.ceil(ctx.measureText(nameText).width);
+
+      // Mała 3-paskowa flaga z lewej strony nazwy Nacji
+      const textCenterX = isNation ? sx + 7 : sx;
+      if (isNation && faction.flagColors) {
+        const flagX = Math.round(textCenterX - nameW * 0.5 - 17);
+        const flagY = Math.round(sy - lineGap - 5);
+        drawNationFlag25D(ctx, flagX, flagY, faction.flagColors);
+      }
+
+      ctx.lineWidth = isBot ? 2.2 : 2.9;
+      ctx.strokeStyle = 'rgba(8, 15, 24, 0.9)';
+      ctx.lineJoin = 'round';
+      ctx.strokeText(nameText, textCenterX, sy - lineGap);
+      ctx.fillStyle = isPlayer
+        ? '#ffffff'
+        : isAllied
+          ? '#86efac'
+          : isNation
+            ? '#f3f7fb'
+            : '#d2dae2';
+      ctx.fillText(nameText, textCenterX, sy - lineGap);
+
+      ctx.font = `700 ${troopSize.toFixed(1)}px "JetBrains Mono", ui-monospace, monospace`;
+      ctx.lineWidth = isBot ? 2.1 : 2.6;
+      ctx.strokeText(troopText, sx, sy + lineGap);
+      ctx.fillStyle = isPlayer ? '#ffe28a' : isAllied ? '#bbf7d0' : isNation ? '#d8e6f4' : '#b7c3cf';
+      ctx.fillText(troopText, sx, sy + lineGap);
+
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Rysuje czerwone etykiety z liczbą pozostałego wojska przy aktywnych liniach frontu (z lekkim pulsowaniem podczas walki).
+   */
+  drawAttackFrontLabels(ctx, simulation, camera, animTimeSec = 0, viewBounds = null) {
+    if (!simulation.attacks.length) return;
+    const player = simulation.getPlayerFaction();
+    const playerCentroid = player ? simulation.getFactionCentroid(player) : null;
+    const playerScreen = playerCentroid
+      ? camera.worldToScreen(playerCentroid.x, playerCentroid.y)
+      : null;
+
+    const pulse = 0.5 + 0.5 * Math.sin(animTimeSec * 7.5);
+
+    ctx.save();
+    ctx.font = '700 11.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < simulation.attacks.length; i += 1) {
+      const attack = simulation.attacks[i];
+      const isPlayerInvolved =
+        attack.attackerId === PLAYER_ID || attack.targetOwnerId === PLAYER_ID;
+      if (!isPlayerInvolved && attack.troopsRemaining < 450) continue;
+
+      const center = simulation.getAttackFrontCenter(attack);
+      if (
+        viewBounds &&
+        (center.x < viewBounds.minX ||
+          center.x > viewBounds.maxX ||
+          center.y < viewBounds.minY ||
+          center.y > viewBounds.maxY)
+      ) {
+        continue;
+      }
+      const pos = camera.worldToScreen(center.x, center.y);
+      let sx = Math.round(pos.x);
+      let sy = Math.round(pos.y);
+
+      if (attack.attackerId === PLAYER_ID && playerScreen) {
+        const dx = sx - playerScreen.x;
+        const dy = sy - playerScreen.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 32) {
+          const origScreen = camera.worldToScreen(attack.originX, attack.originY);
+          const ox = origScreen.x - playerScreen.x;
+          const oy = origScreen.y - playerScreen.y;
+          const olen = Math.hypot(ox, oy) || 1;
+          sx = Math.round(playerScreen.x + (ox / olen) * 34);
+          sy = Math.round(playerScreen.y + (oy / olen) * 28);
+        }
+      }
+
+      if (sx < -40 || sx > this.viewWidth + 40 || sy < -40 || sy > this.viewHeight + 40) {
+        continue;
+      }
+
+      const isCombat = attack.targetOwnerId > 0;
+      const label = formatTroops(attack.troopsRemaining);
+      const tw = Math.ceil(ctx.measureText(label).width);
+      const bw = tw + 12;
+      const bh = 19;
+      const bx = Math.round(sx - bw * 0.5);
+      const by = Math.round(sy - bh * 0.5);
+
+      ctx.fillStyle =
+        attack.attackerId === PLAYER_ID
+          ? isCombat
+            ? `rgba(176, 24, 24, ${(0.88 + pulse * 0.1).toFixed(2)})`
+            : 'rgba(156, 22, 22, 0.92)'
+          : 'rgba(92, 24, 24, 0.88)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle =
+        attack.attackerId === PLAYER_ID
+          ? isCombat
+            ? `rgba(255, ${Math.round(115 + pulse * 85)}, 92, 0.98)`
+            : '#ff6b63'
+          : '#f59e0b';
+      ctx.lineWidth = isCombat ? 1.5 : 1.2;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, sx, sy + 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Rysuje unoszące się i zanikające nagrody złota (np. "+650 złota", "+1.8K złota (Stolica!)").
+   */
+  drawFloatingTextsLayer(ctx, simulation, camera, viewBounds = null) {
+    if (!simulation.floatingTexts || simulation.floatingTexts.length === 0) return;
+
+    ctx.save();
+    ctx.font = '800 13px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < simulation.floatingTexts.length; i += 1) {
+      const ft = simulation.floatingTexts[i];
+      if (
+        viewBounds &&
+        (ft.x < viewBounds.minX || ft.x > viewBounds.maxX || ft.y < viewBounds.minY || ft.y > viewBounds.maxY)
+      ) {
+        continue;
+      }
+      const progress = Math.min(1, ft.age / ft.duration);
+      const alpha = progress < 0.7 ? 1 : Math.max(0, 1 - (progress - 0.7) / 0.3);
+      const pos = camera.worldToScreen(ft.x, ft.y);
+      const sx = Math.round(pos.x);
+      const sy = Math.round(pos.y - 12 - progress * 34);
+
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(10, 18, 28, 0.95)';
+      ctx.strokeText(ft.text, sx, sy);
+      ctx.fillStyle = ft.color || '#ffe07d';
+      ctx.fillText(ft.text, sx, sy);
+    }
+
+    ctx.restore();
+  }
+
+  drawCapitalsLayer(
+    ctx,
+    mapData,
+    camera,
+    hoveredCapital,
+    showAllBotZones,
+    flashedCapitalId,
+    simulation,
+    animTimeSec,
+    viewBounds = null
+  ) {
+    const capitals = mapData.capitals || [];
+    if (capitals.length === 0) return;
+
+    const unit = this.getCapitalPixelUnit(camera);
+    const baseZoom = camera.getFitZoom();
+    const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
+    const labelThreshold = capitals.length <= 16 ? 1.35 : 1.75;
+    const showAllLabels = relativeZoom >= labelThreshold;
+    const allowOffsetFallback = relativeZoom >= 2.2;
+
+    const visible = [];
+    for (let i = 0; i < capitals.length; i += 1) {
+      const cap = capitals[i];
+      const padWorld = (cap.spawnBlockedRadius || 20) + 16;
+      if (
+        viewBounds &&
+        (cap.x + padWorld < viewBounds.minX ||
+          cap.x - padWorld > viewBounds.maxX ||
+          cap.y + padWorld < viewBounds.minY ||
+          cap.y - padWorld > viewBounds.maxY)
+      ) {
+        continue;
+      }
+      const pos = camera.worldToScreen(cap.x, cap.y);
+      const radiusPx = (cap.spawnBlockedRadius || 20) * camera.zoom;
+      let ownerFaction = null;
+      if (simulation && simulation.active) {
+        ownerFaction = simulation.getFactionAt(cap.x, cap.y);
+      }
+      visible.push({
+        cap,
+        ownerFaction,
+        sx: Math.round(pos.x),
+        sy: Math.round(pos.y),
+        radiusPx,
+        heightUnits: 14,
+      });
+    }
+    visible.sort((a, b) => a.sy - b.sy);
+
+    // 1. Strefy ochronne lokacji startowych (tylko podczas COUNTDOWN lub przed startem)
+    for (let i = 0; i < visible.length; i += 1) {
+      const item = visible[i];
+      if (!item.cap.isBotCapital) continue;
+      const isFlashed = flashedCapitalId && flashedCapitalId === item.cap.id;
+      const isHovered = hoveredCapital && hoveredCapital.id === item.cap.id;
+      if (isFlashed) {
+        this.drawBotProtectedZone(ctx, item.sx, item.sy, item.radiusPx, 'error');
+      } else if (isHovered && (!simulation || !simulation.active)) {
+        this.drawBotProtectedZone(ctx, item.sx, item.sy, item.radiusPx, 'hover');
+      } else if (showAllBotZones) {
+        this.drawBotProtectedZone(ctx, item.sx, item.sy, item.radiusPx, 'normal');
+      }
+    }
+
+    // 2. Zabytki 2.5D (Y-sorted) — historyczne miasta pod kontrolą Garnizonu mają stalowy proporzec,
+    // a po podbiciu przez Gracza lub Nację zyskują srebrno-błękitną aurę Dużego Miasta!
+    for (let i = 0; i < visible.length; i += 1) {
+      const item = visible[i];
+      const isHovered = Boolean(hoveredCapital && hoveredCapital.id === item.cap.id);
+      const isActiveFoundedCap = Boolean(
+        item.ownerFaction &&
+          item.ownerFaction.capital &&
+          item.ownerFaction.capital.originalCapId === item.cap.id
+      );
+      const isCapturedGrandCity = Boolean(
+        item.ownerFaction &&
+          (item.ownerFaction.type === 'player' || item.ownerFaction.type === 'nation')
+      );
+      const ownerColor = isCapturedGrandCity
+        ? item.ownerFaction.colorHex
+        : item.ownerFaction && item.ownerFaction.type === 'garrison'
+          ? '#94a3b8'
+          : '#526478';
+
+      const modelHeight = drawLandmark25D(
+        ctx,
+        item.sx,
+        item.sy,
+        unit,
+        item.cap.modelType || 'fortress_citadel',
+        isHovered,
+        {
+          animTimeSec,
+          ownerColor,
+          showGoldAura: isActiveFoundedCap,
+          showGrandCityAura: isCapturedGrandCity && !isActiveFoundedCap,
+        }
+      );
+      item.heightUnits = modelHeight;
+
+      if (isHovered) {
+        this.drawHoverBrackets(ctx, item.sx, item.sy, unit, modelHeight);
+      }
+    }
+
+    // 3. Etykiety nazw stolic
+    const placedBoxes = [];
+
+    if (hoveredCapital && (!simulation || !simulation.active)) {
+      const hoveredItem = visible.find((item) => item.cap.id === hoveredCapital.id);
+      if (hoveredItem) {
+        const box = this.drawCapitalTooltip(
+          ctx,
+          hoveredItem.cap,
+          hoveredItem.sx,
+          hoveredItem.sy,
+          unit,
+          hoveredItem.heightUnits,
+          hoveredItem.ownerFaction
+        );
+        placedBoxes.push(box);
+      }
+    }
+
+    if (showAllLabels) {
+      const labelOrder = [...visible].sort((a, b) => (a.cap.tier || 3) - (b.cap.tier || 3));
+      for (let i = 0; i < labelOrder.length; i += 1) {
+        const item = labelOrder[i];
+        if (hoveredCapital && hoveredCapital.id === item.cap.id && (!simulation || !simulation.active)) {
+          continue;
+        }
+
+        const candidates = this.buildLabelCandidates(
+          ctx,
+          item.cap.name,
+          item.sx,
+          item.sy,
+          unit,
+          item.heightUnits,
+          allowOffsetFallback
+        );
+
+        let chosen = null;
+        for (let c = 0; c < candidates.length; c += 1) {
+          const cand = candidates[c];
+          const overlaps = placedBoxes.some(
+            (other) =>
+              cand.x < other.x + other.w + 5 &&
+              cand.x + cand.w + 5 > other.x &&
+              cand.y < other.y + other.h + 4 &&
+              cand.y + cand.h + 4 > other.y
+          );
+          if (!overlaps) {
+            chosen = cand;
+            break;
+          }
+        }
+
+        if (chosen) {
+          this.drawCapitalLabel(ctx, item.cap.name, chosen);
+          placedBoxes.push(chosen);
+        }
+      }
+    }
+  }
+
+  buildLabelCandidates(ctx, text, sx, sy, u, modelHeightUnits, includeOffsets) {
+    ctx.font = '600 12px Outfit, system-ui, sans-serif';
+    const textWidth = Math.ceil(ctx.measureText(text).width);
+    const w = textWidth + 14;
+    const h = 21;
+
+    const topY = Math.round(sy - modelHeightUnits * u - h - 7);
+    const primary = { x: Math.round(sx - w * 0.5), y: topY, w, h };
+
+    if (!includeOffsets) {
+      return [primary];
+    }
+
+    const bottomY = Math.round(sy + 4 * u + 6);
+    const sidePad = Math.max(10, Math.round(7 * u));
+    const midY = Math.round(sy - modelHeightUnits * u * 0.5 - h * 0.5);
+
+    return [
+      primary,
+      { x: Math.round(sx - w * 0.5), y: bottomY, w, h },
+      { x: Math.round(sx + sidePad), y: midY, w, h },
+      { x: Math.round(sx - sidePad - w), y: midY, w, h },
+      { x: Math.round(sx + sidePad), y: topY + 6, w, h },
+      { x: Math.round(sx - sidePad - w), y: bottomY - 4, w, h },
+    ];
+  }
+
+  drawHoverBrackets(ctx, cx, cy, u, modelHeightUnits) {
+    ctx.strokeStyle = '#f4be52';
+    ctx.lineWidth = 1.5;
+    const pad = Math.max(9, u * 7);
+    const top = Math.round(cy - modelHeightUnits * u - 5);
+    const bottom = Math.round(cy + 3 * u + 4);
+    const left = Math.round(cx - pad);
+    const right = Math.round(cx + pad);
+    const corner = 5;
+
+    ctx.beginPath();
+    ctx.moveTo(left, top + corner);
+    ctx.lineTo(left, top);
+    ctx.lineTo(left + corner, top);
+
+    ctx.moveTo(right - corner, top);
+    ctx.lineTo(right, top);
+    ctx.lineTo(right, top + corner);
+
+    ctx.moveTo(left, bottom - corner);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(left + corner, bottom);
+
+    ctx.moveTo(right - corner, bottom);
+    ctx.lineTo(right, bottom);
+    ctx.lineTo(right, bottom - corner);
+    ctx.stroke();
+  }
+
+  drawCapitalLabel(ctx, text, box) {
+    ctx.fillStyle = 'rgba(13, 25, 39, 0.88)';
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+
+    ctx.strokeStyle = 'rgba(164, 194, 224, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+
+    ctx.font = '600 12px Outfit, system-ui, sans-serif';
+    ctx.fillStyle = '#edf2f7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, Math.round(box.x + box.w * 0.5), Math.round(box.y + box.h * 0.5) + 0.5);
+  }
+
+  drawCapitalTooltip(ctx, cap, sx, sy, u, modelHeightUnits, ownerFaction = null) {
+    const title = cap.landmark ? `${cap.name} · ${cap.landmark}` : cap.name;
+    const bonusSuffix = cap.cityBonusLabel ? ` · ${cap.cityBonusLabel}` : '';
+    const subtitle = ownerFaction
+      ? ownerFaction.type === 'garrison'
+        ? `Garnizon Miasta (${formatTroops(ownerFaction.soldiers)})${bonusSuffix}`
+        : `Duże Miasto: ${ownerFaction.name}${bonusSuffix}`
+      : cap.isBotCapital
+        ? `Garnizon Miasta – zablokowana strefa startowa${bonusSuffix}`
+        : cap.country || '';
+
+    ctx.font = '700 12.5px Outfit, system-ui, sans-serif';
+    const titleW = Math.ceil(ctx.measureText(title).width);
+    ctx.font = '500 11px Outfit, system-ui, sans-serif';
+    const subW = Math.ceil(ctx.measureText(subtitle).width);
+
+    const padX = 11;
+    const padY = 7;
+    const w = Math.max(titleW, subW) + padX * 2;
+    const h = 42;
+
+    let x = Math.round(sx - w * 0.5);
+    let y = Math.round(sy - modelHeightUnits * u - h - 11);
+
+    if (x < 10) x = 10;
+    if (x + w > this.viewWidth - 10) x = this.viewWidth - w - 10;
+    if (y < 76) {
+      y = Math.round(sy + 4 * u + 12);
+    }
+
+    ctx.fillStyle = 'rgba(12, 23, 36, 0.96)';
+    ctx.fillRect(x, y, w, h);
+
+    ctx.strokeStyle = '#f0b443';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = '700 12.5px Outfit, system-ui, sans-serif';
+    ctx.fillStyle = '#fff6dc';
+    ctx.fillText(title, x + padX, y + padY);
+
+    ctx.font = '500 11px Outfit, system-ui, sans-serif';
+    ctx.fillStyle = '#f0a695';
+    ctx.fillText(subtitle, x + padX, y + padY + 17);
+
+    return { x, y, w, h };
+  }
+}

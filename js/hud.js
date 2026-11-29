@@ -1,0 +1,1608 @@
+import {
+  PLAYER_ID,
+  VICTORY_LAND_PERCENT,
+  formatGold,
+  formatMatchTime,
+  formatRate,
+  formatTroops,
+} from './simulation.js';
+import { getGameSpeedConfig } from './lobbyManager.js';
+import {
+  PORT_TECH_NODE,
+  TECH_BRANCHES,
+  canBuildPort,
+  canUnlockTech,
+  hasAffordableTech,
+} from './techTree.js';
+import { formatAllianceTimer } from './diplomacy.js';
+
+/**
+ * Kontroler HUD-u rozgrywki FloatWars (Cegła 3.5):
+ * - Pasek Celu 75% (Kontrola świata + Lider + 30s Ochrony Startowej).
+ * - Zwijana Tabela Liderów (Top 5 + wiersz Gracza) pod Menu / Lobby.
+ * - Dolny dock: Złoto, 4 kafelki budynków [1–4] (Miasto, Fort, Fabryka, Stolica),
+ *   przycisk [T] Badania z kropką dostępności, czerwony pasek Populacji (Żołnierze + Pracownicy)
+ *   oraz 2 suwaki (Siła ataku 10–100% + proporcja Żołnierze ↔ Pracownicy 20–90%).
+ */
+
+export class GameHud {
+  /**
+   * @param {{
+   *   onPauseToggle: () => void,
+   *   onOpenMenu: () => void,
+   *   onTogglePlacement: (mode: 'city' | 'fort' | 'farm' | 'capital') => void,
+   *   onCancelPlacement: () => void,
+   *   onArmyPercentChange: (pct: number) => void,
+   *   onSoldierRatioChange: (ratio: number) => void,
+   *   onCancelAttack: (attackId: number) => void,
+   *   onUnlockTech: (techId: string) => void,
+   *   onProposeAlliance: (nationId: number) => { ok: boolean, accepted?: boolean, message?: string },
+   *   onBreakAlliance: (nationId: number) => boolean,
+   *   onSendTroops: (nationId: number, pct: number) => { ok: boolean, message?: string },
+   *   onSendGold: (nationId: number, pct: number) => { ok: boolean, message?: string },
+   *   onRespondAllianceOffer: (offerId: number, accept: boolean) => void,
+   *   onEndgameLobby: () => void,
+   *   onEndgameMenu: () => void,
+   * }} callbacks
+   */
+  constructor(callbacks) {
+    this.callbacks = callbacks;
+
+    // Prawy górny panel meczu
+    this.matchTopRight = document.getElementById('hud-match-top-right');
+    this.pauseBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-pause-btn'));
+    this.settingsBtn = document.getElementById('hud-settings-btn');
+    this.speedBadgeBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-speed-badge')
+    );
+    this.matchTimerEl = document.getElementById('hud-match-timer');
+    this.isMultiplayerSpeedVotingAllowed = false;
+
+    // Górny pasek Celu 75% + Lider + Ochrona startowa
+    this.worldControlBar = document.getElementById('hud-world-control');
+    this.playerPctEl = document.getElementById('hud-player-pct');
+    this.worldFillEl = document.getElementById('hud-world-fill');
+    this.leaderTextEl = document.getElementById('hud-leader-text');
+    this.shieldBadgeEl = document.getElementById('hud-shield-badge');
+
+    // Dolny HUD Warfront / FrontWars
+    this.frontHud = document.getElementById('frontwars-hud');
+    this.allianceOffersEl = document.getElementById('hud-alliance-offers');
+    this.eventLogEl = document.getElementById('hud-event-log');
+    this.attacksListEl = document.getElementById('hud-attacks-list');
+    this.placementBannerEl = document.getElementById('hud-placement-banner');
+    this.placementTextEl = document.getElementById('hud-placement-text');
+    this.placementCancelBtn = document.getElementById('hud-placement-cancel');
+
+    this.goldValueEl = document.getElementById('hud-gold-value');
+    this.goldRateEl = document.getElementById('hud-gold-rate');
+
+    this.buildCityBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-build-city-btn')
+    );
+    this.buildCityMetaEl = document.getElementById('hud-build-city-meta');
+    this.buildFortBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-build-fort-btn')
+    );
+    this.buildFortMetaEl = document.getElementById('hud-build-fort-meta');
+    this.buildFactoryBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-build-factory-btn') || document.getElementById('hud-build-farm-btn')
+    );
+    this.buildFactoryMetaEl =
+      document.getElementById('hud-build-factory-meta') || document.getElementById('hud-build-farm-meta');
+    this.foundCapitalBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-found-capital-btn')
+    );
+    this.foundCapitalMetaEl = document.getElementById('hud-found-capital-meta');
+    this.buildPortBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-build-port-btn')
+    );
+    this.buildPortMetaEl = document.getElementById('hud-build-port-meta');
+
+    // Zwijana Tabela Liderów (Top 5) i premie Dużych Miast w lewym górnym rogu
+    this.leaderboardEl = document.getElementById('hud-leaderboard');
+    this.leaderboardToggleBtn = document.getElementById('hud-leaderboard-toggle');
+    this.leaderboardContentEl = document.getElementById('hud-leaderboard-content');
+    this.leaderboardBodyEl = document.getElementById('hud-leaderboard-body');
+    this.cityBonusesEl = document.getElementById('hud-city-bonuses');
+    this.cityBonusesTextEl = document.getElementById('hud-city-bonuses-text');
+    this.leaderboardCollapsed = false;
+    this.lastLeaderboardSyncSec = -1;
+
+    this.techBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-tech-btn'));
+    this.techMetaEl = document.getElementById('hud-tech-meta');
+    this.techDotEl = document.getElementById('hud-tech-dot');
+
+    this.popBarFillEl = document.getElementById('hud-pop-fill');
+    this.popTextEl = document.getElementById('hud-pop-text');
+    this.workersTextEl = document.getElementById('hud-workers-text');
+
+    this.armySliderEl = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('hud-army-slider')
+    );
+    this.armyPercentEl = document.getElementById('hud-army-percent');
+    this.armyTroopsPreviewEl = document.getElementById('hud-army-preview');
+
+    this.ratioSliderEl = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('hud-ratio-slider')
+    );
+    this.ratioLabelEl = document.getElementById('hud-ratio-label');
+
+    // Taktyczny Tooltip pod kursorem
+    this.tooltipEl = document.getElementById('tactical-tooltip');
+    this.ttFlagEl = document.getElementById('tt-flag');
+    this.ttNameEl = document.getElementById('tt-name');
+    this.ttTypeEl = document.getElementById('tt-type');
+    this.ttStatsEl = document.getElementById('tt-stats');
+    this.ttHintLmbEl = document.getElementById('tt-hint-lmb');
+    this.ttHintRmbEl = document.getElementById('tt-hint-rmb');
+
+    // Modal Drzewka Badań (Żegluga i Porty + 3×3)
+    this.techModalEl = document.getElementById('tech-modal');
+    this.techGoldEl = document.getElementById('tech-gold-readout');
+    this.techEarlyContainerEl = document.getElementById('tech-early-container');
+    this.techCapitalLockEl = document.getElementById('tech-capital-lock');
+    this.techCloseBtn = document.getElementById('tech-close-btn');
+    this.techGridEl = document.getElementById('tech-grid');
+    this.techNodeButtons = new Map();
+    this.isTechModalOpen = false;
+
+    // Popover ulepszania zwykłego Miasta do Dużego Miasta
+    this.cityUpgradePopoverEl = document.getElementById('city-upgrade-popover');
+    this.cityUpgTitleEl = document.getElementById('city-upg-title');
+    this.cityUpgLimitEl = document.getElementById('city-upg-limit');
+    this.cityUpgBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('btn-upgrade-grand-city')
+    );
+    this.cityUpgCloseBtn = document.getElementById('city-upg-close-btn');
+    this.cityUpgFeedbackEl = document.getElementById('city-upg-feedback');
+    this.openUpgradeCityId = null;
+
+    // Panel Dyplomacji pod PPM
+    this.dipPopoverEl = document.getElementById('diplomacy-popover');
+    this.dipFlagEl = document.getElementById('dip-flag');
+    this.dipNameEl = document.getElementById('dip-name');
+    this.dipArmyEl = document.getElementById('dip-army');
+    this.dipCloseBtn = document.getElementById('dip-close-btn');
+    this.dipStatusEl = document.getElementById('dip-status-text');
+    this.dipAttitudeEl = document.getElementById('dip-attitude-badge');
+    this.dipAllianceBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-alliance-btn')
+    );
+    this.dipTroopsSlider = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('dip-troops-slider')
+    );
+    this.dipTroopsPreview = document.getElementById('dip-troops-preview');
+    this.dipSendTroopsBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-send-troops-btn')
+    );
+    this.dipGoldSlider = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('dip-gold-slider')
+    );
+    this.dipGoldPreview = document.getElementById('dip-gold-preview');
+    this.dipSendGoldBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('dip-send-gold-btn')
+    );
+    this.dipFeedbackEl = document.getElementById('dip-feedback');
+    this.openDiplomacyNationId = null;
+
+    // Modal Zwycięstwa / Porażki
+    this.endgameModalEl = document.getElementById('endgame-modal');
+    this.endgameBadgeEl = document.getElementById('endgame-badge');
+    this.endgameTitleEl = document.getElementById('endgame-title');
+    this.endgameSubtitleEl = document.getElementById('endgame-subtitle');
+    this.endgameStatsEl = document.getElementById('endgame-stats');
+    this.endgameLobbyBtn = document.getElementById('endgame-lobby-btn');
+    this.endgameMenuBtn = document.getElementById('endgame-menu-btn');
+    this.shownEndgameResult = 'none';
+
+    // Cache DOM (in-place keyed nodes + throttling do ~5 Hz dla wysokiej płynności)
+    this.attackRowNodes = new Map();
+    this.offerRowNodes = new Map();
+    this.lastTimerText = '';
+    this.lastEventKey = '';
+    this.lastPaused = null;
+    this.lastPlacementMode = null;
+    this.lastSim = null;
+    this.lastDomSyncMs = 0;
+
+    this.buildTechGridDom();
+    this.bindEvents();
+  }
+
+  buildTechGridDom() {
+    if (!this.techGridEl) return;
+    this.techGridEl.innerHTML = '';
+    this.techNodeButtons.clear();
+
+    // Wczesne badanie: Żegluga i Porty (wymaga tylko 1 Miasta, bez Stolicy)
+    if (this.techEarlyContainerEl) {
+      this.techEarlyContainerEl.innerHTML = '';
+      const node = PORT_TECH_NODE;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tech-early-card';
+      btn.dataset.techId = node.id;
+
+      const top = document.createElement('div');
+      top.className = 'tech-node-top';
+
+      const badge = document.createElement('span');
+      badge.className = 'tech-node-tier';
+      badge.textContent = '⚓';
+
+      const name = document.createElement('span');
+      name.className = 'tech-node-name';
+      name.textContent = node.name;
+
+      const stateEl = document.createElement('span');
+      stateEl.className = 'tech-node-cost';
+      const popPctLabel = Math.round((node.popCostPct || 0.12) * 100);
+      stateEl.textContent = `${formatGold(node.cost)} zł + ${popPctLabel}%`;
+
+      top.append(badge, name, stateEl);
+
+      const desc = document.createElement('span');
+      desc.className = 'tech-node-desc';
+      desc.textContent = node.summary;
+
+      const costMeta = document.createElement('span');
+      costMeta.className = 'tech-node-pop-meta';
+      costMeta.textContent = `Wymaga: 1 Miasto (bez Stolicy) · Koszt: ${formatGold(node.cost)} zł + ${popPctLabel}% ludności`;
+
+      btn.append(top, desc, costMeta);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        btn.blur();
+        this.callbacks.onUnlockTech(node.id);
+      });
+
+      this.techEarlyContainerEl.appendChild(btn);
+      this.techNodeButtons.set(node.id, { btn, stateEl, costMeta, node });
+    }
+
+    for (const branch of TECH_BRANCHES) {
+      const col = document.createElement('div');
+      col.className = `tech-column is-branch-${branch.id}`;
+
+      const header = document.createElement('h3');
+      header.className = 'tech-col-title';
+      header.style.borderColor = branch.accent;
+      header.textContent = branch.title;
+      col.appendChild(header);
+
+      for (const node of branch.nodes) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tech-node-card';
+        btn.dataset.techId = node.id;
+
+        const top = document.createElement('div');
+        top.className = 'tech-node-top';
+
+        const roman = document.createElement('span');
+        roman.className = 'tech-node-tier';
+        roman.textContent = node.roman;
+
+        const name = document.createElement('span');
+        name.className = 'tech-node-name';
+        name.textContent = node.name;
+
+        const stateEl = document.createElement('span');
+        stateEl.className = 'tech-node-cost';
+        const popPctLabel = Math.round((node.popCostPct || 0.1) * 100);
+        stateEl.textContent = `${formatGold(node.cost)} zł + ${popPctLabel}%`;
+
+        top.append(roman, name, stateEl);
+
+        const desc = document.createElement('span');
+        desc.className = 'tech-node-desc';
+        desc.textContent = node.summary;
+
+        const costMeta = document.createElement('span');
+        costMeta.className = 'tech-node-pop-meta';
+        costMeta.textContent = `Koszt: ${formatGold(node.cost)} zł + ${popPctLabel}% ludności`;
+
+        btn.append(top, desc, costMeta);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          btn.blur();
+          this.callbacks.onUnlockTech(node.id);
+        });
+
+        col.appendChild(btn);
+        this.techNodeButtons.set(node.id, { btn, stateEl, costMeta, node });
+      }
+
+      this.techGridEl.appendChild(col);
+    }
+  }
+
+  bindEvents() {
+    this.pauseBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onPauseToggle();
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.settingsBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenMenu();
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.speedBadgeBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.isMultiplayerSpeedVotingAllowed && this.callbacks.onSpeedBadgeClick) {
+        this.callbacks.onSpeedBadgeClick();
+      }
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.buildCityBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTogglePlacement('city');
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.buildFortBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTogglePlacement('fort');
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.buildFactoryBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTogglePlacement('factory');
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.leaderboardToggleBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleLeaderboard();
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.foundCapitalBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTogglePlacement('capital');
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.buildPortBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTogglePlacement('port');
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.techBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleTechModal();
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.techCloseBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeTechModal();
+    });
+
+    this.techModalEl?.addEventListener('pointerdown', (e) => {
+      if (e.target === this.techModalEl) {
+        this.closeTechModal();
+      }
+    });
+
+    this.placementCancelBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onCancelPlacement();
+    });
+
+    this.armySliderEl?.addEventListener('input', () => {
+      const pct = Math.max(10, Math.min(100, Number(this.armySliderEl?.value) || 35)) / 100;
+      this.callbacks.onArmyPercentChange(pct);
+    });
+
+    this.ratioSliderEl?.addEventListener('input', () => {
+      const ratio = Math.max(20, Math.min(90, Number(this.ratioSliderEl?.value) || 70)) / 100;
+      this.callbacks.onSoldierRatioChange(ratio);
+    });
+
+    // Dyplomacja PPM
+    this.dipCloseBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeDiplomacy();
+    });
+
+    this.dipPopoverEl?.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+
+    this.dipAllianceBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.openDiplomacyNationId == null || !this.lastSim) return;
+      const isAllied = this.lastSim.diplomacy.isAllied(
+        PLAYER_ID,
+        this.openDiplomacyNationId,
+        this.lastSim.elapsedSeconds
+      );
+      if (isAllied) {
+        this.callbacks.onBreakAlliance(this.openDiplomacyNationId);
+        this.setDiplomacyFeedback('Sojusz został zerwany.', 'warn');
+      } else {
+        const res = this.callbacks.onProposeAlliance(this.openDiplomacyNationId);
+        if (res.message) {
+          this.setDiplomacyFeedback(res.message, res.accepted ? 'ok' : 'warn');
+        }
+      }
+      this.syncDiplomacyPopover(this.lastSim);
+    });
+
+    this.dipTroopsSlider?.addEventListener('input', () => {
+      if (this.lastSim) this.syncDiplomacySliderPreviews(this.lastSim);
+    });
+
+    this.dipGoldSlider?.addEventListener('input', () => {
+      if (this.lastSim) this.syncDiplomacySliderPreviews(this.lastSim);
+    });
+
+    this.dipSendTroopsBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.openDiplomacyNationId == null || !this.dipTroopsSlider) return;
+      const pct = (Number(this.dipTroopsSlider.value) || 25) / 100;
+      const res = this.callbacks.onSendTroops(this.openDiplomacyNationId, pct);
+      this.setDiplomacyFeedback(
+        res.ok ? 'Wysłano wsparcie wojskowe (+relacje)!' : res.message || 'Nie udało się wysłać.',
+        res.ok ? 'ok' : 'warn'
+      );
+      if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
+    });
+
+    this.dipSendGoldBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.openDiplomacyNationId == null || !this.dipGoldSlider) return;
+      const pct = (Number(this.dipGoldSlider.value) || 25) / 100;
+      const res = this.callbacks.onSendGold(this.openDiplomacyNationId, pct);
+      this.setDiplomacyFeedback(
+        res.ok ? 'Przekazano złoto (+relacje i szansa na sojusz)!' : res.message || 'Za mało złota.',
+        res.ok ? 'ok' : 'warn'
+      );
+      if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
+    });
+
+    // Popover ulepszania Miasta do Dużego Miasta
+    this.cityUpgCloseBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeCityUpgradePopover();
+    });
+
+    this.cityUpgradePopoverEl?.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+
+    this.cityUpgBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.openUpgradeCityId == null || !this.callbacks.onUpgradeCity) return;
+      const res = this.callbacks.onUpgradeCity(this.openUpgradeCityId);
+      if (res && res.ok) {
+        this.closeCityUpgradePopover();
+      } else if (this.cityUpgFeedbackEl) {
+        this.cityUpgFeedbackEl.textContent = res?.message || 'Nie można ulepszyć miasta.';
+        this.cityUpgFeedbackEl.className = 'dip-feedback is-warn';
+        this.cityUpgFeedbackEl.hidden = false;
+      }
+    });
+
+    // Endgame modal
+    this.endgameLobbyBtn?.addEventListener('click', () => {
+      this.hideEndgameModal();
+      this.callbacks.onEndgameLobby();
+    });
+
+    this.endgameMenuBtn?.addEventListener('click', () => {
+      this.hideEndgameModal();
+      this.callbacks.onEndgameMenu();
+    });
+  }
+
+  setMultiplayerSpeedVoting(allowed) {
+    this.isMultiplayerSpeedVotingAllowed = Boolean(allowed);
+    if (this.speedBadgeBtn) {
+      this.speedBadgeBtn.classList.toggle('is-interactive', this.isMultiplayerSpeedVotingAllowed);
+      this.speedBadgeBtn.title = this.isMultiplayerSpeedVotingAllowed
+        ? 'Prędkość gry — kliknij, aby zaproponować głosowanie (>50%)'
+        : 'Prędkość gry (tryb Solo — tylko podgląd)';
+    }
+  }
+
+  setVisible(isRunning) {
+    if (this.matchTopRight) this.matchTopRight.hidden = !isRunning;
+    if (this.worldControlBar) this.worldControlBar.hidden = !isRunning;
+    if (this.frontHud) this.frontHud.hidden = !isRunning;
+    if (this.leaderboardEl) this.leaderboardEl.hidden = !isRunning;
+    if (!isRunning) {
+      if (this.cityBonusesEl) this.cityBonusesEl.hidden = true;
+      this.closeTechModal();
+      this.closeDiplomacy();
+      this.closeCityUpgradePopover();
+      this.hideTooltip();
+      this.hideEndgameModal();
+      this.shownEndgameResult = 'none';
+      this.lastLeaderboardSyncSec = -1;
+    }
+  }
+
+  toggleLeaderboard() {
+    this.leaderboardCollapsed = !this.leaderboardCollapsed;
+    if (this.leaderboardEl) {
+      this.leaderboardEl.classList.toggle('is-collapsed', this.leaderboardCollapsed);
+    }
+    if (this.leaderboardContentEl) {
+      this.leaderboardContentEl.hidden = this.leaderboardCollapsed;
+    }
+    if (this.leaderboardToggleBtn) {
+      this.leaderboardToggleBtn.setAttribute(
+        'aria-expanded',
+        this.leaderboardCollapsed ? 'false' : 'true'
+      );
+    }
+    if (!this.leaderboardCollapsed && this.lastSim) {
+      this.syncLeaderboard(this.lastSim, true);
+    }
+  }
+
+  syncLeaderboard(sim, force = false) {
+    if (!this.leaderboardBodyEl || this.leaderboardCollapsed) return;
+    if (!force && this.lastLeaderboardSyncSec >= 0 && Math.abs(sim.elapsedSeconds - this.lastLeaderboardSyncSec) < 0.4) {
+      return;
+    }
+    this.lastLeaderboardSyncSec = sim.elapsedSeconds;
+
+    const lb = sim.getLeaderboard(5);
+    const fmtPct = (v) => (v > 0 && v < 0.1 ? v.toFixed(2) : v.toFixed(1));
+    const frag = document.createDocumentFragment();
+
+    const appendRow = (row, isExtraPlayer = false) => {
+      const tr = document.createElement('tr');
+      tr.className = 'lb-row';
+      if (row.isPlayer) tr.classList.add('is-player');
+      if (row.isAllied) tr.classList.add('is-ally');
+      if (isExtraPlayer) tr.classList.add('is-player-extra');
+
+      const tdRank = document.createElement('td');
+      tdRank.textContent = String(row.rank);
+
+      const tdName = document.createElement('td');
+      tdName.className = 'lb-name-cell';
+      const wrap = document.createElement('span');
+      wrap.className = 'lb-name-wrap';
+      const dot = document.createElement('span');
+      dot.className = 'lb-color-dot';
+      dot.style.backgroundColor = row.colorHex;
+      const label = document.createElement('span');
+      label.className = 'lb-name-text';
+      label.textContent = row.isAllied ? `★ ${row.name}` : row.name;
+      wrap.append(dot, label);
+      tdName.appendChild(wrap);
+
+      const tdPct = document.createElement('td');
+      tdPct.className = 'lb-num';
+      tdPct.textContent = `${fmtPct(row.controlPct)}%`;
+
+      const tdGold = document.createElement('td');
+      tdGold.className = 'lb-num';
+      tdGold.textContent = formatGold(row.gold);
+
+      const tdArmy = document.createElement('td');
+      tdArmy.className = 'lb-num';
+      tdArmy.textContent = formatTroops(row.soldiers);
+
+      tr.append(tdRank, tdName, tdPct, tdGold, tdArmy);
+      frag.appendChild(tr);
+    };
+
+    for (let i = 0; i < lb.top.length; i += 1) {
+      appendRow(lb.top[i], false);
+    }
+    if (lb.playerRow && lb.playerRank > 5) {
+      appendRow(lb.playerRow, true);
+    }
+
+    this.leaderboardBodyEl.innerHTML = '';
+    this.leaderboardBodyEl.appendChild(frag);
+  }
+
+  // --- Drzewko Badań ---
+
+  toggleTechModal() {
+    if (this.isTechModalOpen) {
+      this.closeTechModal();
+    } else {
+      this.openTechModal();
+    }
+  }
+
+  openTechModal() {
+    this.closeDiplomacy();
+    this.closeCityUpgradePopover();
+    this.hideTooltip();
+    this.isTechModalOpen = true;
+    if (this.techModalEl) {
+      this.techModalEl.hidden = false;
+    }
+    if (this.lastSim) {
+      this.syncTechModal(this.lastSim);
+    }
+  }
+
+  closeTechModal() {
+    this.isTechModalOpen = false;
+    if (this.techModalEl) {
+      this.techModalEl.hidden = true;
+    }
+  }
+
+  syncTechModal(sim) {
+    if (!this.isTechModalOpen || !sim) return;
+    const player = sim.getPlayerFaction();
+    if (!player) return;
+
+    const hasCapital = Boolean(player.capital);
+    const totalPop = player.soldiers + player.workers;
+    const cityCount = player.cities.length;
+
+    if (this.techGoldEl) {
+      this.techGoldEl.textContent = `${formatGold(player.gold)} zł`;
+    }
+    if (this.techCapitalLockEl) {
+      this.techCapitalLockEl.hidden = hasCapital;
+    }
+
+    for (const [techId, entry] of this.techNodeButtons.entries()) {
+      const unlocked = player.techs.has(techId);
+      const check = canUnlockTech(techId, player.techs, player.gold, hasCapital, totalPop, cityCount);
+      const popPctLabel = Math.round((entry.node.popCostPct || 0.1) * 100);
+
+      entry.btn.classList.toggle('is-unlocked', unlocked);
+      entry.btn.classList.toggle('is-affordable', !unlocked && check.ok);
+      entry.btn.classList.toggle(
+        'is-locked',
+        !unlocked &&
+          (check.reason === 'no-capital' ||
+            check.reason === 'no-city' ||
+            check.reason === 'missing-prerequisite')
+      );
+      entry.btn.disabled = unlocked || !check.ok;
+
+      if (unlocked) {
+        entry.stateEl.textContent = '✓ Zbadane';
+        entry.costMeta.textContent = 'Technologia aktywna';
+      } else if (check.reason === 'no-city') {
+        entry.stateEl.textContent = 'Wymaga 1 Miasta';
+        entry.costMeta.textContent = `Postaw 1 Miasto [1] · Koszt: ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
+      } else if (check.reason === 'no-capital') {
+        entry.stateEl.textContent = 'Stolica';
+        entry.costMeta.textContent = `Wymaga Stolicy · ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
+      } else if (check.reason === 'missing-prerequisite') {
+        entry.stateEl.textContent = `Wymaga ${entry.node.tier === 2 ? 'I' : 'II'}`;
+        entry.costMeta.textContent = `Koszt: ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
+      } else {
+        entry.stateEl.textContent = `${formatGold(entry.node.cost)} zł + ${popPctLabel}%`;
+        entry.costMeta.textContent = `Koszt: ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
+      }
+    }
+  }
+
+  // --- Popover ulepszania zwykłego Miasta do Dużego Miasta ---
+
+  openCityUpgradePopover(city, clientX, clientY, sim) {
+    if (!this.cityUpgradePopoverEl || !city || !sim) return;
+    this.closeDiplomacy();
+    this.closeTechModal();
+    this.hideTooltip();
+    this.openUpgradeCityId = city.id;
+    this.lastSim = sim;
+
+    if (this.cityUpgFeedbackEl) {
+      this.cityUpgFeedbackEl.textContent = '';
+      this.cityUpgFeedbackEl.hidden = true;
+    }
+
+    this.cityUpgradePopoverEl.hidden = false;
+    this.syncCityUpgradePopover(sim);
+
+    const popW = 288;
+    const popH = Math.max(175, this.cityUpgradePopoverEl.offsetHeight || 190);
+    const margin = 12;
+    const topSafe = 68;
+    const bottomReserved = 210;
+    let left = clientX + 12;
+    let top = clientY - 24;
+    if (left + popW > window.innerWidth - margin) {
+      left = Math.max(margin, clientX - popW - 12);
+    }
+    const maxTop = Math.max(topSafe, window.innerHeight - popH - bottomReserved);
+    if (top > maxTop) top = maxTop;
+    if (top < topSafe) top = topSafe;
+
+    this.cityUpgradePopoverEl.style.left = `${Math.round(left)}px`;
+    this.cityUpgradePopoverEl.style.top = `${Math.round(top)}px`;
+  }
+
+  closeCityUpgradePopover() {
+    this.openUpgradeCityId = null;
+    if (this.cityUpgradePopoverEl) {
+      this.cityUpgradePopoverEl.hidden = true;
+    }
+  }
+
+  isCityUpgradeOpen() {
+    return this.openUpgradeCityId !== null;
+  }
+
+  syncCityUpgradePopover(sim) {
+    if (this.openUpgradeCityId == null || !this.cityUpgradePopoverEl || this.cityUpgradePopoverEl.hidden) {
+      return;
+    }
+    const player = sim.getPlayerFaction();
+    if (!player) {
+      this.closeCityUpgradePopover();
+      return;
+    }
+    const city = player.cities.find((c) => c.id === this.openUpgradeCityId);
+    if (!city || city.isGrandCity) {
+      this.closeCityUpgradePopover();
+      return;
+    }
+
+    const check = sim.canUpgradeCityToGrandCity(PLAYER_ID, city.id);
+    if (this.cityUpgTitleEl) this.cityUpgTitleEl.textContent = city.name || 'Miasto';
+    if (this.cityUpgLimitEl) {
+      const used = check.used ?? sim.countUpgradedGrandCities(player);
+      const limit = check.limit ?? sim.getUpgradedGrandCityLimit(player);
+      this.cityUpgLimitEl.textContent = `Limit Dużych Miast: ${used} / ${limit} (1 na 5.5% mapy)`;
+    }
+    if (this.cityUpgBtn) {
+      const cost = check.cost ?? sim.getCityUpgradeCostForFaction(player);
+      this.cityUpgBtn.textContent = check.ok
+        ? `Ulepsz do Dużego Miasta (${formatGold(cost)} zł)`
+        : check.reason === 'limit'
+          ? 'Osiągnięto limit terytorialny'
+          : `Wymagane ${formatGold(cost)} zł`;
+      this.cityUpgBtn.disabled = !check.ok;
+    }
+  }
+
+  // --- Panel Dyplomacji pod PPM ---
+
+  openDiplomacy(nationId, clientX, clientY, sim) {
+    if (!this.dipPopoverEl || !sim) return;
+    const nation = sim.factions.get(nationId);
+    if (!nation || nation.type !== 'nation' || nation.tileCount <= 0) return;
+
+    this.closeTechModal();
+    this.hideTooltip();
+    this.openDiplomacyNationId = nationId;
+    this.lastSim = sim;
+
+    if (this.dipFeedbackEl) {
+      this.dipFeedbackEl.textContent = '';
+      this.dipFeedbackEl.hidden = true;
+    }
+
+    this.dipPopoverEl.hidden = false;
+    this.syncDiplomacyPopover(sim);
+
+    // Ustaw pozycję blisko kursora PPM bez ucinania poza viewportem i ponad dolnym HUD/ofertami sojuszu
+    const popW = 296;
+    const popH = Math.max(290, this.dipPopoverEl.offsetHeight || 310);
+    const margin = 12;
+    const topSafe = 68;
+    const bottomReserved = 232;
+    const maxTop = Math.max(topSafe, window.innerHeight - popH - bottomReserved);
+    let left = clientX + 12;
+    let top = clientY - 24;
+    if (left + popW > window.innerWidth - margin) {
+      left = Math.max(margin, clientX - popW - 12);
+    }
+    if (top > maxTop) {
+      top = maxTop;
+    }
+    if (top < topSafe) top = topSafe;
+
+    this.dipPopoverEl.style.left = `${Math.round(left)}px`;
+    this.dipPopoverEl.style.top = `${Math.round(top)}px`;
+  }
+
+  closeDiplomacy() {
+    this.openDiplomacyNationId = null;
+    if (this.dipPopoverEl) {
+      this.dipPopoverEl.hidden = true;
+    }
+  }
+
+  isDiplomacyOpen() {
+    return this.openDiplomacyNationId !== null;
+  }
+
+  setDiplomacyFeedback(msg, tone = 'ok') {
+    if (!this.dipFeedbackEl) return;
+    this.dipFeedbackEl.textContent = msg;
+    this.dipFeedbackEl.className = `dip-feedback is-${tone}`;
+    this.dipFeedbackEl.hidden = !msg;
+  }
+
+  applyFlagStyle(el, flagColors, fallbackHex) {
+    if (!el) return;
+    const colors = flagColors && flagColors.length >= 3
+      ? flagColors
+      : [fallbackHex || '#3b82f6', '#f8fafc', fallbackHex || '#1d4ed8'];
+    el.style.background = `linear-gradient(180deg, ${colors[0]} 0 33.3%, ${colors[1]} 33.3% 66.6%, ${colors[2]} 66.6% 100%)`;
+  }
+
+  syncDiplomacySliderPreviews(sim) {
+    const player = sim.getPlayerFaction();
+    if (!player) return;
+
+    if (this.dipTroopsSlider && this.dipTroopsPreview) {
+      const pct = (Number(this.dipTroopsSlider.value) || 25) / 100;
+      const amt = Math.floor(player.soldiers * pct);
+      this.dipTroopsPreview.textContent = `${Math.round(pct * 100)}% (${formatTroops(amt)})`;
+      if (this.dipSendTroopsBtn) this.dipSendTroopsBtn.disabled = amt < 25;
+    }
+
+    if (this.dipGoldSlider && this.dipGoldPreview) {
+      const pct = (Number(this.dipGoldSlider.value) || 25) / 100;
+      const amt = Math.floor(player.gold * pct);
+      this.dipGoldPreview.textContent = `${Math.round(pct * 100)}% (${formatGold(amt)} zł)`;
+      if (this.dipSendGoldBtn) this.dipSendGoldBtn.disabled = amt < 20;
+    }
+  }
+
+  syncDiplomacyPopover(sim) {
+    if (this.openDiplomacyNationId == null || !this.dipPopoverEl || this.dipPopoverEl.hidden) {
+      return;
+    }
+    const nation = sim.factions.get(this.openDiplomacyNationId);
+    if (!nation || nation.tileCount <= 0) {
+      this.closeDiplomacy();
+      return;
+    }
+
+    this.applyFlagStyle(this.dipFlagEl, nation.flagColors, nation.colorHex);
+    if (this.dipNameEl) this.dipNameEl.textContent = nation.name;
+    if (this.dipArmyEl) {
+      const pct = sim.getFactionControlPercent(nation).toFixed(1);
+      this.dipArmyEl.textContent = `Armia: ${formatTroops(nation.soldiers)} · ${pct}% mapy`;
+    }
+
+    const rel = sim.diplomacy.getRelation(PLAYER_ID, nation.id);
+    const isAllied = sim.diplomacy.isAllied(PLAYER_ID, nation.id, sim.elapsedSeconds);
+    const remSec = sim.diplomacy.getAllianceRemaining(PLAYER_ID, nation.id, sim.elapsedSeconds);
+
+    if (this.dipStatusEl) {
+      if (isAllied) {
+        this.dipStatusEl.textContent = `Sojusznik — pozostało ${formatAllianceTimer(remSec)}`;
+        this.dipStatusEl.className = 'dip-status-text is-ally';
+      } else if (rel.status === 'war') {
+        this.dipStatusEl.textContent = 'W stanie wojny';
+        this.dipStatusEl.className = 'dip-status-text is-war';
+      } else {
+        this.dipStatusEl.textContent = 'Neutralna';
+        this.dipStatusEl.className = 'dip-status-text is-neutral';
+      }
+    }
+
+    if (this.dipAttitudeEl) {
+      const label = sim.diplomacy.getAttitudeLabel(rel.attitude);
+      this.dipAttitudeEl.textContent = label;
+      this.dipAttitudeEl.className = `dip-attitude-badge is-${
+        rel.attitude >= 15 ? 'friendly' : rel.attitude > -20 ? 'neutral' : 'hostile'
+      }`;
+    }
+
+    if (this.dipAllianceBtn) {
+      this.dipAllianceBtn.textContent = isAllied ? 'Zerwij Sojusz' : 'Zaproponuj Sojusz (5 min)';
+      this.dipAllianceBtn.classList.toggle('is-danger', isAllied);
+    }
+
+    this.syncDiplomacySliderPreviews(sim);
+  }
+
+  // --- Taktyczny Tooltip pod kursorem ---
+
+  updateTacticalTooltip(sim, faction, terrainType, clientX, clientY, placementMode, hoverContext = null) {
+    if (
+      !this.tooltipEl ||
+      !sim ||
+      !sim.active ||
+      this.isTechModalOpen ||
+      this.isDiplomacyOpen() ||
+      this.isCityUpgradeOpen() ||
+      placementMode !== 'none' ||
+      (terrainType === 0 && !hoverContext)
+    ) {
+      this.hideTooltip();
+      return;
+    }
+
+    const player = sim.getPlayerFaction();
+    const sendAmt = player ? Math.floor(player.soldiers * sim.sendPercent) : 0;
+
+    if (hoverContext && hoverContext.kind === 'fort') {
+      const { fort, owner } = hoverContext;
+      if (this.ttFlagEl) this.ttFlagEl.hidden = true;
+      if (this.ttNameEl) this.ttNameEl.textContent = `Fort (${owner.name})`;
+      if (this.ttTypeEl) {
+        this.ttTypeEl.textContent = owner.id === PLAYER_ID ? 'Własny Fort' : 'Obrona';
+        this.ttTypeEl.className = `tt-type-tag is-${owner.id === PLAYER_ID ? 'player' : 'nation'}`;
+      }
+      if (this.ttStatsEl) {
+        const stopped = formatTroops(Math.round(fort.enemiesStopped || 0));
+        this.ttStatsEl.textContent = `🛡 Powstrzymano wrogów: ${stopped} · −50% tempa wroga`;
+      }
+      if (this.ttHintLmbEl) {
+        this.ttHintLmbEl.hidden = owner.id === PLAYER_ID;
+        this.ttHintLmbEl.textContent = `LPM: Atakuj siłą ${formatTroops(sendAmt)}`;
+      }
+      if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
+    } else if (hoverContext && hoverContext.kind === 'historicalCity') {
+      const { cap, owner } = hoverContext;
+      const isGarrison = owner && owner.type === 'garrison';
+      if (this.ttFlagEl) this.ttFlagEl.hidden = true;
+      if (this.ttNameEl) {
+        this.ttNameEl.textContent = isGarrison ? `Garnizon: ${cap.name}` : `Duże Miasto: ${cap.name}`;
+      }
+      if (this.ttTypeEl) {
+        this.ttTypeEl.textContent = isGarrison ? 'Garnizon' : 'Duże Miasto';
+        this.ttTypeEl.className = `tt-type-tag is-${isGarrison ? 'garrison' : owner?.id === PLAYER_ID ? 'player' : 'nation'}`;
+      }
+      if (this.ttStatsEl) {
+        const bonusTxt = cap.cityBonusLabel ? `${cap.cityBonusLabel}` : '+3% premia';
+        if (isGarrison) {
+          const stopped = formatTroops(Math.round(owner.enemiesStopped || 0));
+          this.ttStatsEl.textContent = `Armia: ${formatTroops(owner.soldiers)} · Premia: ${bonusTxt} · 🛡 ${stopped}`;
+        } else {
+          this.ttStatsEl.textContent = `${bonusTxt} · 2.75× maxPop · zasoby ×1.5`;
+        }
+      }
+      if (this.ttHintLmbEl) {
+        const isOwn = owner && owner.id === PLAYER_ID;
+        this.ttHintLmbEl.hidden = Boolean(isOwn);
+        this.ttHintLmbEl.textContent = `LPM: Atakuj siłą ${formatTroops(sendAmt)}`;
+      }
+      if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
+    } else if (hoverContext && hoverContext.kind === 'city') {
+      const { city, owner } = hoverContext;
+      if (this.ttFlagEl) this.ttFlagEl.hidden = true;
+      if (this.ttNameEl) this.ttNameEl.textContent = city.name || 'Miasto';
+      if (this.ttTypeEl) {
+        this.ttTypeEl.textContent = city.isGrandCity ? 'Duże Miasto' : 'Miasto';
+        this.ttTypeEl.className = `tt-type-tag is-${owner.id === PLAYER_ID ? 'player' : 'nation'}`;
+      }
+      if (this.ttStatsEl) {
+        this.ttStatsEl.textContent = city.isGrandCity
+          ? 'Ulepszona metropolia · 2.75× pop · zasoby ×1.5'
+          : 'Stacja kolejowa · +2.4K bazowej populacji';
+      }
+      if (this.ttHintLmbEl) {
+        if (owner.id === PLAYER_ID && !city.isGrandCity) {
+          this.ttHintLmbEl.textContent = 'LPM: Ulepsz do Dużego Miasta';
+          this.ttHintLmbEl.hidden = false;
+        } else if (owner.id !== PLAYER_ID) {
+          this.ttHintLmbEl.textContent = `LPM: Atakuj siłą ${formatTroops(sendAmt)}`;
+          this.ttHintLmbEl.hidden = false;
+        } else {
+          this.ttHintLmbEl.hidden = true;
+        }
+      }
+      if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
+    } else if (!faction) {
+      if (this.ttFlagEl) this.ttFlagEl.hidden = true;
+      if (this.ttNameEl) this.ttNameEl.textContent = terrainType === 3 ? 'Wyżyny neutralne' : 'Teren neutralny';
+      if (this.ttTypeEl) {
+        this.ttTypeEl.textContent = terrainType === 3 ? 'Trudny teren' : 'Wolny ląd';
+        this.ttTypeEl.className = 'tt-type-tag is-neutral';
+      }
+      if (this.ttStatsEl) this.ttStatsEl.textContent = 'Brak garnizonu · Niski koszt ekspansji';
+      if (this.ttHintLmbEl) {
+        this.ttHintLmbEl.textContent = `LPM: Ekspansja siłą ${formatTroops(sendAmt)}`;
+        this.ttHintLmbEl.hidden = false;
+      }
+      if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
+    } else if (faction.id === PLAYER_ID) {
+      if (this.ttFlagEl) this.ttFlagEl.hidden = true;
+      if (this.ttNameEl) this.ttNameEl.textContent = `${faction.name} (Ty)`;
+      if (this.ttTypeEl) {
+        this.ttTypeEl.textContent = 'Własne';
+        this.ttTypeEl.className = 'tt-type-tag is-player';
+      }
+      if (this.ttStatsEl) {
+        this.ttStatsEl.textContent = `Armia: ${formatTroops(faction.soldiers)} · ${sim.getFactionControlPercent(faction).toFixed(1)}% mapy`;
+      }
+      if (this.ttHintLmbEl) this.ttHintLmbEl.hidden = true;
+      if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
+    } else {
+      const isNation = faction.type === 'nation';
+      const isGarrison = faction.type === 'garrison';
+      const isAllied =
+        isNation && sim.diplomacy.isAllied(PLAYER_ID, faction.id, sim.elapsedSeconds);
+      if (this.ttFlagEl) {
+        this.ttFlagEl.hidden = !isNation;
+        if (isNation) this.applyFlagStyle(this.ttFlagEl, faction.flagColors, faction.colorHex);
+      }
+      if (this.ttNameEl) this.ttNameEl.textContent = faction.name;
+      if (this.ttTypeEl) {
+        this.ttTypeEl.textContent = isAllied
+          ? 'Sojusznik'
+          : isNation
+            ? 'Nacja'
+            : isGarrison
+              ? 'Garnizon'
+              : 'Bot';
+        this.ttTypeEl.className = `tt-type-tag is-${
+          isAllied ? 'ally' : isNation ? 'nation' : isGarrison ? 'garrison' : 'bot'
+        }`;
+      }
+      if (this.ttStatsEl) {
+        if (isGarrison) {
+          const stopped = formatTroops(Math.round(faction.enemiesStopped || 0));
+          const bonusTxt = faction.historicalCity?.cityBonusLabel
+            ? ` · ${faction.historicalCity.cityBonusLabel}`
+            : '';
+          this.ttStatsEl.textContent = `Armia: ${formatTroops(faction.soldiers)} · 🛡 ${stopped}${bonusTxt}`;
+        } else {
+          const rawPct = sim.getFactionControlPercent(faction);
+          const pct = rawPct > 0 && rawPct < 0.1 ? rawPct.toFixed(2) : rawPct.toFixed(1);
+          this.ttStatsEl.textContent = `Armia: ${formatTroops(faction.soldiers)} · ${pct}% mapy`;
+        }
+      }
+      if (this.ttHintLmbEl) {
+        if (isAllied) {
+          this.ttHintLmbEl.textContent = 'Sojusznik — atak zablokowany';
+        } else {
+          this.ttHintLmbEl.textContent = `LPM: Atakuj siłą ${formatTroops(sendAmt)}`;
+        }
+        this.ttHintLmbEl.hidden = false;
+      }
+      if (this.ttHintRmbEl) {
+        this.ttHintRmbEl.textContent = 'PPM: Dyplomacja';
+        this.ttHintRmbEl.hidden = !isNation;
+      }
+    }
+
+    this.tooltipEl.hidden = false;
+    const tipW = this.tooltipEl.offsetWidth || 210;
+    const tipH = this.tooltipEl.offsetHeight || 72;
+    let left = clientX + 16;
+    let top = clientY + 14;
+    if (left + tipW > window.innerWidth - 10) left = Math.max(10, clientX - tipW - 14);
+    if (top + tipH > window.innerHeight - 10) top = Math.max(10, clientY - tipH - 12);
+    this.tooltipEl.style.left = `${Math.round(left)}px`;
+    this.tooltipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  hideTooltip() {
+    if (this.tooltipEl) this.tooltipEl.hidden = true;
+  }
+
+  // --- Modal Zwycięstwa / Porażki ---
+
+  showEndgameModal(sim) {
+    if (!this.endgameModalEl || sim.matchResult === 'none') return;
+    if (this.shownEndgameResult === sim.matchResult) return;
+    this.shownEndgameResult = sim.matchResult;
+
+    this.closeTechModal();
+    this.closeDiplomacy();
+    this.hideTooltip();
+
+    const isVictory = sim.matchResult === 'victory';
+    if (this.endgameBadgeEl) {
+      this.endgameBadgeEl.textContent = isVictory ? 'DOMINACJA ŚWIATOWA' : 'KONIEC KAMPANII';
+      this.endgameBadgeEl.className = `endgame-badge is-${isVictory ? 'victory' : 'defeat'}`;
+    }
+    if (this.endgameTitleEl) {
+      this.endgameTitleEl.textContent = isVictory ? 'Zwycięstwo!' : 'Porażka';
+    }
+    if (this.endgameSubtitleEl) {
+      this.endgameSubtitleEl.textContent = isVictory
+        ? `Opanowałeś cel ${VICTORY_LAND_PERCENT}% terytorium mapy ${sim.mapData?.config?.name || ''}.`
+        : 'Twoje ostatnie terytorium zostało podbite przez przeciwników.';
+    }
+
+    if (this.endgameStatsEl) {
+      const enemiesConquered =
+        (sim.stats.botsConquered || 0) +
+        (sim.stats.nationsConquered || 0) +
+        (sim.stats.garrisonsConquered || 0);
+      const peakTilesVal = Math.max(sim.stats.peakTiles || 0, sim.getPlayerFaction()?.peakTiles || 0);
+      const items = [
+        ['Czas gry', formatMatchTime(sim.elapsedSeconds)],
+        ['Podbici przeciwnicy', String(enemiesConquered)],
+        ['Łącznie zarobione złoto', `${formatGold(sim.stats.totalGoldEarned || 0)} zł`],
+        ['Maks. zajęte pola', `${formatTroops(peakTilesVal)} (${(sim.stats.peakControlPct || 0).toFixed(1)}%)`],
+        ['Wykonane ataki', String(sim.stats.attacksLaunched || 0)],
+        ['Postawione budynki', String(sim.stats.buildingsBuilt || 0)],
+      ];
+      this.endgameStatsEl.innerHTML = '';
+      for (const [label, val] of items) {
+        const cell = document.createElement('div');
+        cell.className = 'endgame-stat-item';
+        const l = document.createElement('span');
+        l.className = 'endgame-stat-label';
+        l.textContent = label;
+        const v = document.createElement('span');
+        v.className = 'endgame-stat-value';
+        v.textContent = val;
+        cell.append(l, v);
+        this.endgameStatsEl.appendChild(cell);
+      }
+    }
+
+    this.endgameModalEl.hidden = false;
+  }
+
+  hideEndgameModal() {
+    if (this.endgameModalEl) {
+      this.endgameModalEl.hidden = true;
+    }
+  }
+
+  /**
+   * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
+   * @param {import('./simulation.js').GameSimulation} sim
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'capital'} placementMode
+   * @param {boolean} [force=false]
+   */
+  sync(sim, placementMode = 'none', force = false) {
+    if (!sim || !sim.active) return;
+    this.lastSim = sim;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (
+      !force &&
+      placementMode === this.lastPlacementMode &&
+      sim.paused === this.lastPaused &&
+      sim.matchResult === 'none' &&
+      nowMs - this.lastDomSyncMs < 200
+    ) {
+      return;
+    }
+    this.lastDomSyncMs = nowMs;
+
+    const player = sim.getPlayerFaction();
+    if (!player) return;
+
+    // 1. Czas meczu + Pauza + dyskretny wskaźnik prędkości
+    const timerText = formatMatchTime(sim.elapsedSeconds);
+    if (this.matchTimerEl && timerText !== this.lastTimerText) {
+      this.lastTimerText = timerText;
+      this.matchTimerEl.textContent = timerText;
+    }
+    if (this.speedBadgeBtn) {
+      const spdCfg = getGameSpeedConfig(sim.gameSpeed);
+      if (this.speedBadgeBtn.textContent !== spdCfg.label) {
+        this.speedBadgeBtn.textContent = spdCfg.label;
+      }
+    }
+    if (this.pauseBtn && sim.paused !== this.lastPaused) {
+      this.lastPaused = sim.paused;
+      this.pauseBtn.setAttribute('aria-pressed', sim.paused ? 'true' : 'false');
+      this.pauseBtn.title = sim.paused ? 'Wznów symulację (P)' : 'Pauza (P)';
+      this.pauseBtn.textContent = sim.paused ? '▶ Wznów' : '❚❚ Pauza';
+    }
+
+    // 2. Pasek Celu 75% (Kontrola świata + Lider + 30s Ochrony Startowej)
+    const fmtPct = (v) => (v > 0 && v < 0.1 ? v.toFixed(2) : v.toFixed(1));
+    const playerPct = sim.getFactionControlPercent(player);
+    if (this.playerPctEl) {
+      this.playerPctEl.textContent = `${fmtPct(playerPct)}% / ${VICTORY_LAND_PERCENT}%`;
+    }
+    if (this.worldFillEl) {
+      const ratio = Math.max(0, Math.min(1, playerPct / VICTORY_LAND_PERCENT));
+      this.worldFillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    }
+    const leader = sim.getLeaderFaction();
+    if (this.leaderTextEl && leader) {
+      const leaderPct = fmtPct(sim.getFactionControlPercent(leader));
+      this.leaderTextEl.textContent = `♛ ${leader.name} (${leaderPct}%)`;
+    }
+    if (this.shieldBadgeEl) {
+      if (sim.spawnShieldRemaining > 0) {
+        this.shieldBadgeEl.hidden = false;
+        this.shieldBadgeEl.textContent = `🛡 Ochrona: ${Math.ceil(sim.spawnShieldRemaining)}s`;
+      } else {
+        this.shieldBadgeEl.hidden = true;
+      }
+    }
+
+    // 3. Złoto i przychód/s
+    if (this.goldValueEl) {
+      this.goldValueEl.textContent = formatGold(player.gold);
+    }
+    if (this.goldRateEl) {
+      this.goldRateEl.textContent = `(${formatRate(player.goldPerSec)})`;
+    }
+
+    // 4. 4 Kafelki budynków z limitami terytorialnymi (X/Y)
+    const cityCost = sim.getNextBuildingCost('city');
+    const cityLimit = sim.getBuildingLimitForFaction(player, 'city');
+    const canCity = player.gold >= cityCost && player.cities.length < cityLimit;
+    if (this.buildCityBtn) {
+      this.buildCityBtn.classList.toggle('is-affordable', canCity);
+      this.buildCityBtn.classList.toggle('is-active-mode', placementMode === 'city');
+      this.buildCityBtn.disabled = !canCity && placementMode !== 'city';
+    }
+    if (this.buildCityMetaEl) {
+      this.buildCityMetaEl.textContent = `${formatGold(cityCost)} zł · ${player.cities.length}/${cityLimit}`;
+    }
+
+    const fortCost = sim.getNextBuildingCost('fort');
+    const fortLimit = sim.getBuildingLimitForFaction(player, 'fort');
+    const canFort = player.gold >= fortCost && player.forts.length < fortLimit;
+    if (this.buildFortBtn) {
+      this.buildFortBtn.classList.toggle('is-affordable', canFort);
+      this.buildFortBtn.classList.toggle('is-active-mode', placementMode === 'fort');
+      this.buildFortBtn.disabled = !canFort && placementMode !== 'fort';
+    }
+    if (this.buildFortMetaEl) {
+      this.buildFortMetaEl.textContent = `${formatGold(fortCost)} zł · ${player.forts.length}/${fortLimit}`;
+    }
+
+    const factoryCost = sim.getNextBuildingCost('factory');
+    const factoryLimit = sim.getBuildingLimitForFaction(player, 'factory');
+    const factoryCount = (player.factories || []).length;
+    const canFactory = player.gold >= factoryCost && factoryCount < factoryLimit;
+    const isFactoryMode = placementMode === 'factory' || placementMode === 'farm';
+    if (this.buildFactoryBtn) {
+      this.buildFactoryBtn.classList.toggle('is-affordable', canFactory);
+      this.buildFactoryBtn.classList.toggle('is-active-mode', isFactoryMode);
+      this.buildFactoryBtn.disabled = !canFactory && !isFactoryMode;
+    }
+    if (this.buildFactoryMetaEl) {
+      this.buildFactoryMetaEl.textContent = `${formatGold(factoryCost)} zł · ${factoryCount}/${factoryLimit}`;
+    }
+
+    const capProg = sim.getCapitalProgress();
+    if (this.foundCapitalBtn && this.foundCapitalMetaEl) {
+      const titleEl = this.foundCapitalBtn.querySelector('.hud-action-title');
+      if (capProg.founded && capProg.capital) {
+        this.foundCapitalBtn.disabled = true;
+        this.foundCapitalBtn.classList.remove('is-ready', 'is-active-mode');
+        this.foundCapitalBtn.classList.add('is-founded');
+        if (titleEl) titleEl.textContent = `★ ${capProg.capital.landmarkName}`;
+        this.foundCapitalMetaEl.textContent = 'Stolica aktywna';
+      } else {
+        this.foundCapitalBtn.classList.remove('is-founded');
+        this.foundCapitalBtn.classList.toggle('is-ready', capProg.canFound);
+        this.foundCapitalBtn.classList.toggle('is-active-mode', placementMode === 'capital');
+        this.foundCapitalBtn.disabled = !capProg.canFound && placementMode !== 'capital';
+        if (titleEl) titleEl.textContent = capProg.canFound ? 'Załóż Stolicę!' : 'Stolica';
+        this.foundCapitalMetaEl.textContent = capProg.canFound
+          ? 'Gotowe — kliknij'
+          : `${capProg.cities}/${capProg.reqCities}M · ${formatTroops(Math.min(capProg.tiles, capProg.reqTiles))}/${formatTroops(capProg.reqTiles)}`;
+      }
+    }
+
+    const portCost = sim.getNextBuildingCost('port');
+    const portLimit = sim.getBuildingLimitForFaction(player, 'port');
+    const portCount = (player.ports || []).length;
+    const hasPortTech = canBuildPort(player.techs);
+    const canPort = hasPortTech && player.gold >= portCost && portCount < portLimit;
+    if (this.buildPortBtn) {
+      this.buildPortBtn.classList.toggle('is-locked-tech', !hasPortTech);
+      this.buildPortBtn.classList.toggle('is-affordable', canPort);
+      this.buildPortBtn.classList.toggle('is-active-mode', placementMode === 'port');
+      this.buildPortBtn.disabled = !canPort && placementMode !== 'port';
+      this.buildPortBtn.title = hasPortTech
+        ? 'Zbuduj Port [5] (tylko na wybrzeżu: handel morski + +35% prędkości desantów)'
+        : 'Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota';
+    }
+    if (this.buildPortMetaEl) {
+      this.buildPortMetaEl.textContent = hasPortTech
+        ? `${formatGold(portCost)} zł · ${portCount}/${portLimit}`
+        : '🔒 Badania [T]';
+    }
+
+    // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
+    const hasCapital = Boolean(player.capital);
+    const totalPop = player.soldiers + player.workers;
+    const cityCount = player.cities.length;
+    const techAvailable = hasAffordableTech(player.techs, player.gold, hasCapital, totalPop, cityCount);
+    if (this.techBtn) {
+      this.techBtn.classList.toggle('is-affordable', techAvailable);
+      this.techBtn.classList.toggle('is-locked-cap', !hasCapital && cityCount === 0);
+      this.techBtn.setAttribute('aria-expanded', this.isTechModalOpen ? 'true' : 'false');
+    }
+    if (this.techMetaEl) {
+      this.techMetaEl.textContent = hasCapital
+        ? '3×3 ulepsz.'
+        : hasPortTech
+          ? 'Wymaga Stolicy'
+          : cityCount > 0
+            ? 'Porty gotowe!'
+            : 'Porty (1M)';
+    }
+    if (this.techDotEl) {
+      this.techDotEl.hidden = !techAvailable;
+    }
+
+    // 5B. Aktywne premie z podbitych historycznych Dużych Miast
+    if (this.cityBonusesEl && this.cityBonusesTextEl) {
+      const bonuses = sim.getFactionCityBonuses(player);
+      if (bonuses.cities.length > 0) {
+        const summary = bonuses.cities
+          .slice(0, 4)
+          .map((c) => `${c.name} (${c.label})`)
+          .join(' · ');
+        const extra = bonuses.cities.length > 4 ? ` +${bonuses.cities.length - 4}` : '';
+        this.cityBonusesTextEl.textContent = `${summary}${extra}`;
+        this.cityBonusesEl.hidden = false;
+      } else {
+        this.cityBonusesEl.hidden = true;
+      }
+    }
+
+    // 6. Pasek trybu budowy
+    if (this.placementBannerEl && placementMode !== this.lastPlacementMode) {
+      this.lastPlacementMode = placementMode;
+      const modeTexts = {
+        city: 'Budowa Miasta (+2.4K maxPop, lokalna stacja kolejowa): kliknij własne terytorium',
+        fort: 'Budowa Fortu (ostrzał obronny: 2.3× straty i −50% tempa wroga): kliknij własne terytorium',
+        factory: 'Budowa Fabryki (lokalne tory do maks. 3 pobliskich stacji): kliknij swój teren',
+        farm: 'Budowa Fabryki (lokalne tory do maks. 3 pobliskich stacji): kliknij swój teren',
+        port: 'Budowa Portu (handel morski + +35% prędkości desantu): kliknij własne wybrzeże',
+        capital: 'Zakładanie Stolicy (odblokowuje główne Badania 3×3): wskaż miejsce na swoim terenie',
+      };
+      if (placementMode !== 'none' && modeTexts[placementMode]) {
+        this.placementBannerEl.hidden = false;
+        if (this.placementTextEl) this.placementTextEl.textContent = modeTexts[placementMode];
+      } else {
+        this.placementBannerEl.hidden = true;
+      }
+    }
+
+    // 7. Czerwony pasek populacji (Żołnierze + Pracownicy)
+    const fillRatio =
+      player.maxSoldiers > 0 ? Math.max(0, Math.min(1, player.soldiers / player.maxSoldiers)) : 0;
+    if (this.popBarFillEl) {
+      this.popBarFillEl.style.transform = `scaleX(${fillRatio.toFixed(4)})`;
+    }
+    if (this.popTextEl) {
+      this.popTextEl.textContent = `Żołnierze: ${formatTroops(player.soldiers)} / ${formatTroops(player.maxSoldiers)} (${formatRate(player.soldierGrowthPerSec)})`;
+    }
+    if (this.workersTextEl) {
+      this.workersTextEl.textContent = `Pracownicy: ${formatTroops(player.workers)}`;
+    }
+
+    // 8. Suwak 1 (Siła ataku %) i Suwak 2 (Żołnierze ↔ Pracownicy)
+    const pctInt = Math.round(sim.sendPercent * 100);
+    if (this.armySliderEl && Number(this.armySliderEl.value) !== pctInt) {
+      this.armySliderEl.value = String(pctInt);
+    }
+    if (this.armyPercentEl) {
+      this.armyPercentEl.textContent = `${pctInt}%`;
+    }
+    if (this.armyTroopsPreviewEl) {
+      this.armyTroopsPreviewEl.textContent = `⚔ ${formatTroops(Math.floor(player.soldiers * sim.sendPercent))}`;
+    }
+
+    const solPct = Math.round(player.soldierRatio * 100);
+    const wrkPct = 100 - solPct;
+    if (this.ratioSliderEl && Number(this.ratioSliderEl.value) !== solPct) {
+      this.ratioSliderEl.value = String(solPct);
+    }
+    if (this.ratioLabelEl) {
+      this.ratioLabelEl.textContent = `${solPct}% / ${wrkPct}%`;
+    }
+
+    // 9. Listy in-place: Tabela liderów, Przychodzące oferty sojuszu, Aktywne ataki, Dziennik zdarzeń
+    this.syncLeaderboard(sim);
+    this.syncAllianceOffers(sim);
+    this.syncAttacksList(sim);
+    this.syncEventLog(sim);
+
+    // 10. Otwarte panele (Drzewko Badań, Dyplomacja, Ulepszanie Miasta, Koniec meczu)
+    if (this.isTechModalOpen) {
+      this.syncTechModal(sim);
+    }
+    if (this.isDiplomacyOpen()) {
+      this.syncDiplomacyPopover(sim);
+    }
+    if (this.isCityUpgradeOpen()) {
+      this.syncCityUpgradePopover(sim);
+    }
+    if (sim.matchResult !== 'none') {
+      this.showEndgameModal(sim);
+    }
+  }
+
+  syncAllianceOffers(sim) {
+    if (!this.allianceOffersEl) return;
+    const offers = sim.diplomacy.pendingOffers.filter((o) => o.toId === PLAYER_ID);
+    const activeIds = new Set();
+
+    for (const offer of offers) {
+      activeIds.add(offer.id);
+      const nation = sim.factions.get(offer.fromId);
+      if (!nation) continue;
+
+      let entry = this.offerRowNodes.get(offer.id);
+      if (!entry) {
+        const row = document.createElement('div');
+        row.className = 'alliance-offer-row';
+        row.dataset.offerId = String(offer.id);
+
+        const flag = document.createElement('span');
+        flag.className = 'mini-flag-swatch';
+        this.applyFlagStyle(flag, nation.flagColors, nation.colorHex);
+
+        const text = document.createElement('span');
+        text.className = 'alliance-offer-text';
+        text.textContent = `${nation.name} proponuje sojusz (5 min)`;
+
+        const timer = document.createElement('span');
+        timer.className = 'alliance-offer-timer';
+
+        const acceptBtn = document.createElement('button');
+        acceptBtn.type = 'button';
+        acceptBtn.className = 'offer-accept-btn';
+        acceptBtn.textContent = 'Akceptuj';
+        const idCopy = offer.id;
+        acceptBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onRespondAllianceOffer(idCopy, true);
+        });
+
+        const rejectBtn = document.createElement('button');
+        rejectBtn.type = 'button';
+        rejectBtn.className = 'offer-reject-btn';
+        rejectBtn.textContent = 'Odrzuć';
+        rejectBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onRespondAllianceOffer(idCopy, false);
+        });
+
+        row.append(flag, text, timer, acceptBtn, rejectBtn);
+        this.allianceOffersEl.appendChild(row);
+        entry = { row, timer };
+        this.offerRowNodes.set(offer.id, entry);
+      }
+
+      const secsLeft = Math.max(0, Math.ceil(offer.expiresAt - sim.elapsedSeconds));
+      const nextTimer = `${secsLeft}s`;
+      if (entry.timer.textContent !== nextTimer) {
+        entry.timer.textContent = nextTimer;
+      }
+    }
+
+    for (const [id, entry] of this.offerRowNodes.entries()) {
+      if (!activeIds.has(id)) {
+        entry.row.remove();
+        this.offerRowNodes.delete(id);
+      }
+    }
+
+    this.allianceOffersEl.hidden = activeIds.size === 0;
+  }
+
+  syncAttacksList(sim) {
+    if (!this.attacksListEl) return;
+
+    // Pokaż w dolnym pasku aktywne ataki lądowe oraz statki desantowe gracza
+    const playerAttacks = sim.attacks.filter((a) => a.attackerId === PLAYER_ID);
+    const playerTransports = sim.naval
+      ? sim.naval.transports.filter((t) => t.ownerId === PLAYER_ID)
+      : [];
+    const activeKeys = new Set();
+
+    for (const attack of playerAttacks) {
+      const key = `land:${attack.id}`;
+      activeKeys.add(key);
+      let entry = this.attackRowNodes.get(key);
+      if (!entry) {
+        const row = document.createElement('div');
+        row.className = 'attack-row';
+        row.dataset.attackId = String(attack.id);
+
+        const troopsSpan = document.createElement('span');
+        troopsSpan.className = 'attack-row-troops';
+
+        const targetSpan = document.createElement('span');
+        targetSpan.className = 'attack-row-target';
+        targetSpan.textContent = attack.targetLabel;
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'attack-cancel-btn';
+        cancelBtn.setAttribute('aria-label', `Anuluj atak ${attack.id} i zwróć wojsko`);
+        cancelBtn.title = 'Anuluj atak i zwróć wojsko';
+        cancelBtn.textContent = '×';
+        const idCopy = attack.id;
+        cancelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onCancelAttack(idCopy);
+        });
+
+        row.append(troopsSpan, targetSpan, cancelBtn);
+        this.attacksListEl.appendChild(row);
+        entry = { row, troopsSpan };
+        this.attackRowNodes.set(key, entry);
+      }
+
+      const nextTroops = formatTroops(attack.troopsRemaining);
+      if (entry.troopsSpan.textContent !== nextTroops) {
+        entry.troopsSpan.textContent = nextTroops;
+      }
+    }
+
+    for (const transport of playerTransports) {
+      const key = `naval:${transport.id}`;
+      activeKeys.add(key);
+      let entry = this.attackRowNodes.get(key);
+      if (!entry) {
+        const row = document.createElement('div');
+        row.className = 'attack-row is-naval';
+        row.dataset.transportId = String(transport.id);
+
+        const troopsSpan = document.createElement('span');
+        troopsSpan.className = 'attack-row-troops';
+
+        const targetSpan = document.createElement('span');
+        targetSpan.className = 'attack-row-target';
+        targetSpan.textContent = `Desant → ${transport.targetLabel}`;
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'attack-cancel-btn';
+        cancelBtn.setAttribute('aria-label', `Anuluj desant morski ${transport.id} (zwrot 85% wojsk)`);
+        cancelBtn.title = 'Anuluj desant morski (zwrot 85% wojsk)';
+        cancelBtn.textContent = '×';
+        const idCopy = transport.id;
+        cancelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.callbacks.onCancelNavalTransport) {
+            this.callbacks.onCancelNavalTransport(idCopy);
+          }
+        });
+
+        row.append(troopsSpan, targetSpan, cancelBtn);
+        this.attacksListEl.appendChild(row);
+        entry = { row, troopsSpan };
+        this.attackRowNodes.set(key, entry);
+      }
+
+      const nextTroops = `⚓ ${formatTroops(transport.troops)}`;
+      if (entry.troopsSpan.textContent !== nextTroops) {
+        entry.troopsSpan.textContent = nextTroops;
+      }
+    }
+
+    for (const [key, entry] of this.attackRowNodes.entries()) {
+      if (!activeKeys.has(key)) {
+        entry.row.remove();
+        this.attackRowNodes.delete(key);
+      }
+    }
+
+    this.attacksListEl.hidden = playerAttacks.length === 0 && playerTransports.length === 0;
+  }
+
+  syncEventLog(sim) {
+    if (!this.eventLogEl) return;
+    const latest = sim.events.slice(0, 3);
+    const key = latest.map((ev) => `${ev.id}:${ev.text}`).join('|');
+    if (key === this.lastEventKey) return;
+    this.lastEventKey = key;
+
+    this.eventLogEl.innerHTML = '';
+    this.eventLogEl.hidden = latest.length === 0;
+
+    for (const ev of latest) {
+      const line = document.createElement('div');
+      line.className = `event-log-item is-${ev.tone || 'info'}`;
+      line.textContent = ev.text;
+      this.eventLogEl.appendChild(line);
+    }
+  }
+}

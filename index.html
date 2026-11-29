@@ -1,0 +1,1287 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FloatWars — Strategia terytorialna w czasie rzeczywistym</title>
+    <meta
+      name="description"
+      content="FloatWars — przeglądarkowa gra strategiczna czasu rzeczywistego z ostrą pikselową mapą, aktywnym AI, dyplomacją, drzewkiem badań i obiektami 2.5D."
+    />
+    <meta property="og:title" content="FloatWars — Strategia terytorialna w czasie rzeczywistym" />
+    <meta
+      property="og:description"
+      content="Przeglądarkowa gra strategiczna czasu rzeczywistego z ostrą pikselową mapą świata, aktywnymi Nacjami i Botami, dyplomacją, badaniami i stolicami 2.5D."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-state="menu" data-match-state="MENU" data-map="world-small">
+    <main id="viewport-shell" class="viewport-shell">
+      <canvas
+        id="map-canvas"
+        class="map-canvas"
+        data-testid="map-canvas"
+        aria-label="Interaktywna mapa pikselowa FloatWars"
+      ></canvas>
+
+      <!-- 1. Main Menu Overlay (FrontWars-style Top Bar + Centered Modes Stage) -->
+      <section
+        id="menu-overlay"
+        class="screen-overlay menu-overlay"
+        aria-label="Menu Główne FloatWars"
+      >
+        <header class="menu-topbar" aria-label="Pasek nawigacji menu głównego">
+          <div class="topbar-brand">
+            <svg
+              class="brand-emblem topbar-emblem"
+              viewBox="0 0 48 48"
+              width="36"
+              height="36"
+              aria-hidden="true"
+            >
+              <polygon points="24,4 42,13 24,22 6,13" fill="#f0b443" />
+              <polygon points="6,13 24,22 24,42 6,33" fill="#2b4b68" />
+              <polygon points="42,13 24,22 24,42 42,33" fill="#183047" />
+              <polygon points="24,10 34,15 24,20 14,15" fill="#fff3d1" />
+              <rect x="22" y="1" width="4" height="11" fill="#fff3d1" />
+              <polygon points="26,2 34,5 26,8" fill="#e5624c" />
+            </svg>
+            <h1 class="brand-title topbar-title">FloatWars</h1>
+          </div>
+
+          <div class="topbar-nick-group">
+            <label for="player-nick-input" class="topbar-nick-label">Nick</label>
+            <input
+              id="player-nick-input"
+              type="text"
+              class="text-input topbar-nick-input"
+              maxlength="18"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Wpisz swój nick..."
+              aria-label="Nick dowódcy"
+            />
+          </div>
+
+          <div id="account-bar" class="topbar-account" aria-label="Konto i status zapisów">
+            <span
+              id="account-logged-badge"
+              class="topbar-account-badge"
+              hidden
+            >
+              <span id="account-user-label" class="account-user-label">Konto: —</span>
+            </span>
+            <span
+              id="cloud-status-pill"
+              class="topbar-cloud-indicator"
+              title="Baza lokalna (gotowa pod chmurę)"
+            >
+              <span id="cloud-status-dot" class="cloud-dot is-local" aria-hidden="true"></span>
+              <span id="cloud-status-label" class="sr-only">Baza lokalna (gotowa pod chmurę)</span>
+            </span>
+            <button id="btn-open-auth" type="button" class="account-action-btn">
+              Zaloguj się
+            </button>
+            <button id="btn-logout" type="button" class="account-action-btn is-muted" hidden>
+              Wyloguj
+            </button>
+          </div>
+        </header>
+
+        <div class="menu-stage">
+          <div class="menu-center-panel">
+            <div class="menu-stage-head">
+              <p class="menu-stage-tagline">Strategia terytorialna w czasie rzeczywistym</p>
+              <p class="menu-stage-hint">
+                Kolor terytorium przypisywany automatycznie z kontrastowej palety meczu.
+              </p>
+            </div>
+
+            <div class="menu-modes">
+              <button id="mode-solo-btn" type="button" class="primary-cta mode-btn-main">
+                <span>Gra Solo</span>
+                <span class="mode-btn-sub">Szybka konfiguracja mapy, Botów, Nacji i prędkości gry</span>
+              </button>
+
+              <div class="menu-modes-row">
+                <button id="mode-create-btn" type="button" class="secondary-cta mode-btn-half">
+                  <span>Stwórz Lobby</span>
+                  <span class="mode-btn-sub">Pokój z kodem 8 liter</span>
+                </button>
+
+                <button id="mode-public-btn" type="button" class="secondary-cta mode-btn-half">
+                  <span>Gra Publiczna</span>
+                  <span class="mode-btn-sub">Szybkie szukanie pokoju</span>
+                </button>
+              </div>
+
+              <button id="btn-open-load-game" type="button" class="secondary-cta mode-btn-half mode-btn-load">
+                <span>Wczytaj grę / Wczytaj Lobby</span>
+                <span class="mode-btn-sub">Zapisane mecze Solo, zapisane Lobby oraz import pliku .floatwars</span>
+              </button>
+
+              <form id="join-code-form" class="join-code-card" novalidate>
+                <label for="join-code-input" class="field-label">Dołącz kodem 8 liter</label>
+                <div class="join-code-row">
+                  <input
+                    id="join-code-input"
+                    type="text"
+                    class="text-input code-input"
+                    maxlength="8"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                    inputmode="text"
+                    placeholder="NP. KLMNPQRT"
+                    aria-describedby="join-code-error"
+                  />
+                  <button id="join-code-btn" type="submit" class="join-submit-btn">
+                    Dołącz
+                  </button>
+                </div>
+                <p id="join-code-error" class="form-error" role="alert" hidden></p>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Public Matchmaking Queue Overlay -->
+      <section
+        id="searching-overlay"
+        class="screen-overlay searching-overlay"
+        aria-label="Szukanie publicznego lobby"
+        aria-hidden="true"
+        inert
+      >
+        <div class="searching-panel">
+          <div class="searching-spinner" aria-hidden="true"></div>
+          <h2 id="searching-status-text" class="searching-title">Szukanie graczy...</h2>
+          <p class="searching-subtitle">Łączenie z otwartym pokojem publicznym FloatWars</p>
+          <button id="cancel-search-btn" type="button" class="ghost-btn">Anuluj</button>
+        </div>
+      </section>
+
+      <!-- 3. Lobby Screen Overlay (up to 200 Bots, up to 44 Nations, 4 AI Difficulties) -->
+      <section
+        id="lobby-overlay"
+        class="screen-overlay lobby-overlay"
+        aria-label="Ekran Lobby FloatWars"
+        aria-hidden="true"
+        inert
+      >
+        <div class="lobby-panel">
+          <header class="lobby-header">
+            <div class="lobby-header-left">
+              <h2 id="lobby-title" class="lobby-title">Lobby Meczu</h2>
+              <p id="lobby-subtitle" class="lobby-subtitle">Skonfiguruj mapę i zasady przed startem</p>
+            </div>
+
+            <div id="lobby-room-bar" class="lobby-room-bar">
+              <div class="segmented-control" role="group" aria-label="Typ pokoju">
+                <button
+                  id="vis-private-btn"
+                  type="button"
+                  class="segment-btn"
+                  aria-pressed="true"
+                >
+                  Prywatne
+                </button>
+                <button
+                  id="vis-public-btn"
+                  type="button"
+                  class="segment-btn"
+                  aria-pressed="false"
+                >
+                  Publiczne
+                </button>
+              </div>
+
+              <div class="room-code-box">
+                <span class="room-code-label">Kod</span>
+                <span id="lobby-code-value" class="room-code-value" data-testid="lobby-code">
+                  ABCDEFGH
+                </span>
+                <button id="copy-code-btn" type="button" class="code-action-btn">
+                  Kopiuj kod
+                </button>
+                <button id="reroll-code-btn" type="button" class="code-action-btn">
+                  Losuj nowy kod
+                </button>
+              </div>
+
+              <button id="btn-lobby-load-saved" type="button" class="code-action-btn is-gold-outline">
+                Wczytaj zapisane Lobby
+              </button>
+            </div>
+          </header>
+
+          <!-- Saved Lobby Resume Banner -->
+          <div id="saved-lobby-banner" class="saved-lobby-banner" hidden>
+            <div class="saved-lobby-info">
+              <strong id="saved-lobby-title">Wznowienie zapisanego Lobby</strong>
+              <span id="saved-lobby-meta">Mapa zablokowana · Zapisany czas meczu: 0s</span>
+            </div>
+            <button id="btn-clear-saved-lobby" type="button" class="code-action-btn">
+              Nowa konfiguracja
+            </button>
+          </div>
+
+          <div class="lobby-body">
+            <!-- Left Column: Map Selector -->
+            <div class="lobby-maps-col">
+              <div class="section-heading-row">
+                <h3 class="section-heading">Wybierz mapę (8 stref świata)</h3>
+                <span id="lobby-map-summary" class="section-meta">720 × 370 · 15 stolic</span>
+              </div>
+              <div
+                id="lobby-map-grid"
+                class="map-selector-grid"
+                role="radiogroup"
+                aria-label="Wybór mapy w lobby"
+              ></div>
+            </div>
+
+            <!-- Right Column: Match Settings + Player List -->
+            <div class="lobby-side-col">
+              <div class="lobby-card">
+                <h3 class="section-heading">Ustawienia meczu</h3>
+
+                <div id="max-players-setting-row" class="setting-row">
+                  <div class="setting-label-row">
+                    <label for="max-players-slider" class="field-label">Liczba Graczy (Sloty)</label>
+                    <span id="max-players-value" class="setting-mono-value">16</span>
+                  </div>
+                  <input
+                    id="max-players-slider"
+                    type="range"
+                    class="range-slider"
+                    min="2"
+                    max="30"
+                    step="1"
+                    value="16"
+                  />
+                  <div class="slider-ticks" aria-hidden="true">
+                    <span>2</span>
+                    <span id="max-players-tick-mid">16</span>
+                    <span id="max-players-tick-max">30</span>
+                  </div>
+                  <p class="setting-hint">
+                    Maksymalna liczba slotów graczy dopasowana do rozmiaru wybranej mapy (do 100 na Świecie Wielkim).
+                  </p>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-label-row">
+                    <label for="bot-count-slider" class="field-label">Zwykłe Boty</label>
+                    <span id="bot-count-value" class="setting-mono-value">50</span>
+                  </div>
+                  <input
+                    id="bot-count-slider"
+                    type="range"
+                    class="range-slider"
+                    min="0"
+                    max="200"
+                    step="1"
+                    value="50"
+                  />
+                  <div class="slider-ticks" aria-hidden="true">
+                    <span>0</span>
+                    <span id="bot-tick-mid">100</span>
+                    <span id="bot-tick-max">200</span>
+                  </div>
+                  <p class="setting-hint">
+                    Stonowane frakcje AI (do 200): 4–7 nadmorskich startuje z Portem, premia +380–760 zł za podbój.
+                  </p>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-label-row">
+                    <label for="nation-count-slider" class="field-label">Nacje (AI)</label>
+                    <span id="nation-count-value" class="setting-mono-value">16</span>
+                  </div>
+                  <input
+                    id="nation-count-slider"
+                    type="range"
+                    class="range-slider"
+                    min="0"
+                    max="80"
+                    step="1"
+                    value="16"
+                  />
+                  <div class="slider-ticks" aria-hidden="true">
+                    <span>0</span>
+                    <span id="nation-tick-mid">40</span>
+                    <span id="nation-tick-max">80</span>
+                  </div>
+                  <p class="setting-hint">
+                    Równy start na wolnym lądzie jak Gracz. Liczba i położenie Garnizonów Miast są losowane dynamicznie co mecz.
+                  </p>
+                </div>
+
+                <div class="setting-row">
+                  <span class="field-label" id="difficulty-setting-label">Poziom trudności AI</span>
+                  <div
+                    class="segmented-control segmented-quad"
+                    role="group"
+                    aria-labelledby="difficulty-setting-label"
+                  >
+                    <button
+                      id="diff-peaceful-btn"
+                      type="button"
+                      class="segment-btn diff-btn"
+                      data-diff="peaceful"
+                      aria-pressed="false"
+                    >
+                      <span>Spokojny</span>
+                      <span class="diff-mod">−20%</span>
+                    </button>
+                    <button
+                      id="diff-balanced-btn"
+                      type="button"
+                      class="segment-btn diff-btn"
+                      data-diff="balanced"
+                      aria-pressed="true"
+                    >
+                      <span>Zbalansowany</span>
+                      <span class="diff-mod">100%</span>
+                    </button>
+                    <button
+                      id="diff-hard-btn"
+                      type="button"
+                      class="segment-btn diff-btn"
+                      data-diff="hard"
+                      aria-pressed="false"
+                    >
+                      <span>Trudny</span>
+                      <span class="diff-mod">+30%</span>
+                    </button>
+                    <button
+                      id="diff-impossible-btn"
+                      type="button"
+                      class="segment-btn diff-btn"
+                      data-diff="impossible"
+                      aria-pressed="false"
+                    >
+                      <span>Niemożliwy</span>
+                      <span class="diff-mod">+65%</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <span class="field-label" id="speed-setting-label">Prędkość gry</span>
+                  <div
+                    class="segmented-control segmented-quad"
+                    role="group"
+                    aria-labelledby="speed-setting-label"
+                  >
+                    <button
+                      id="speed-slow-btn"
+                      type="button"
+                      class="segment-btn diff-btn speed-btn"
+                      data-speed="slow"
+                      aria-pressed="false"
+                    >
+                      <span>0.75×</span>
+                      <span class="diff-mod">Spokojna</span>
+                    </button>
+                    <button
+                      id="speed-normal-btn"
+                      type="button"
+                      class="segment-btn diff-btn speed-btn"
+                      data-speed="normal"
+                      aria-pressed="true"
+                    >
+                      <span>1×</span>
+                      <span class="diff-mod">Normalna</span>
+                    </button>
+                    <button
+                      id="speed-fast-btn"
+                      type="button"
+                      class="segment-btn diff-btn speed-btn"
+                      data-speed="fast"
+                      aria-pressed="false"
+                    >
+                      <span>1.5×</span>
+                      <span class="diff-mod">Szybka</span>
+                    </button>
+                    <button
+                      id="speed-turbo-btn"
+                      type="button"
+                      class="segment-btn diff-btn speed-btn"
+                      data-speed="turbo"
+                      aria-pressed="false"
+                    >
+                      <span>2×</span>
+                      <span class="diff-mod">Turbo</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div id="save-mode-setting-row" class="setting-row" hidden>
+                  <span class="field-label" id="save-mode-setting-label">Tryb zapisu meczu (Lobby)</span>
+                  <div
+                    class="segmented-control segmented-full"
+                    role="group"
+                    aria-labelledby="save-mode-setting-label"
+                  >
+                    <button
+                      id="save-mode-vote-btn"
+                      type="button"
+                      class="segment-btn"
+                      aria-pressed="true"
+                    >
+                      Głosowanie graczy
+                    </button>
+                    <button
+                      id="save-mode-host-btn"
+                      type="button"
+                      class="segment-btn"
+                      aria-pressed="false"
+                    >
+                      Zapis Hosta
+                    </button>
+                  </div>
+                  <p class="setting-hint">
+                    Głosowanie wymaga 100% głosów „Za”; Zapis Hosta pozwala Hostowi zapisać stan gry od ręki.
+                  </p>
+                </div>
+              </div>
+
+              <div id="lobby-players-card" class="lobby-card lobby-players-card">
+                <div class="section-heading-row">
+                  <h3 class="section-heading">Gracze w pokoju</h3>
+                  <span id="lobby-players-count" class="section-meta">1 / 6</span>
+                </div>
+                <ul id="lobby-players-list" class="players-list"></ul>
+              </div>
+            </div>
+          </div>
+
+          <footer class="lobby-footer">
+            <button id="lobby-back-btn" type="button" class="ghost-btn">
+              Wróć do menu
+            </button>
+            <button
+              id="lobby-start-btn"
+              type="button"
+              class="primary-cta lobby-start-cta"
+              data-start="true"
+            >
+              Rozpocznij mecz
+            </button>
+          </footer>
+        </div>
+      </section>
+
+      <!-- 4. Active Map HUD (Countdown & Running) -->
+      <div id="hud-layer" class="hud-layer" aria-hidden="true">
+        <!-- Top-Left Compact Menu / Lobby Button + Current Map Label -->
+        <div class="hud-cluster hud-top-left">
+          <div class="hud-topleft-bar">
+            <button
+              id="hud-menu-btn"
+              type="button"
+              class="hud-menu-btn"
+              title="Menu i powrót do Lobby (ESC)"
+            >
+              <svg
+                class="hud-icon"
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4 6h16M4 12h16M4 18h16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Menu / Lobby</span>
+            </button>
+
+            <div class="hud-map-badge" aria-label="Aktualna mapa">
+              <span id="hud-map-name" class="hud-map-name">Świat (Mała)</span>
+              <span id="hud-map-meta" class="hud-map-meta">720 × 370 · 15 stolic</span>
+            </div>
+          </div>
+
+          <!-- Collapsible Top 5 Leaderboard (visible in RUNNING) -->
+          <section
+            id="hud-leaderboard"
+            class="hud-leaderboard"
+            aria-label="Tabela liderów meczu"
+            hidden
+          >
+            <button
+              id="hud-leaderboard-toggle"
+              type="button"
+              class="lb-header"
+              aria-expanded="true"
+              aria-controls="hud-leaderboard-content"
+            >
+              <span class="lb-title">♛ Top 5 państw</span>
+              <span id="hud-leaderboard-chevron" class="lb-chevron" aria-hidden="true">▾</span>
+            </button>
+            <div id="hud-leaderboard-content" class="lb-content">
+              <table class="lb-table">
+                <thead>
+                  <tr>
+                    <th class="lb-col-rank">#</th>
+                    <th class="lb-col-name">Państwo</th>
+                    <th class="lb-col-num">%</th>
+                    <th class="lb-col-num">Złoto</th>
+                    <th class="lb-col-num">Armia</th>
+                  </tr>
+                </thead>
+                <tbody id="hud-leaderboard-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Grand City Active Bonuses Badge (shown when player controls historical Grand Cities) -->
+          <div
+            id="hud-city-bonuses"
+            class="hud-city-bonuses"
+            aria-label="Premie z podbitych Dużych Miast"
+            hidden
+          >
+            <span class="city-bonus-heading">🏛 Premie Dużych Miast:</span>
+            <span id="hud-city-bonuses-text" class="city-bonus-summary"></span>
+          </div>
+        </div>
+
+        <!-- Top-Center World Control Goal Bar (visible in RUNNING) -->
+        <div
+          id="hud-world-control"
+          class="hud-cluster hud-top-center world-control-bar"
+          role="region"
+          aria-label="Kontrola świata i cel zwycięstwa"
+          hidden
+        >
+          <div class="world-control-header">
+            <span class="world-control-title">
+              Kontrola świata: <strong id="hud-player-pct" class="world-control-pct">0.0% / 75%</strong>
+            </span>
+            <span id="hud-leader-text" class="world-control-leader">♛ Lider (0.0%)</span>
+            <span id="hud-shield-badge" class="world-shield-badge" hidden>🛡 Ochrona: 30s</span>
+          </div>
+          <div class="world-control-track" aria-hidden="true">
+            <div id="hud-world-fill" class="world-control-fill"></div>
+          </div>
+        </div>
+
+        <!-- Top-Center Multiplayer Save Vote Bar -->
+        <div
+          id="save-vote-bar"
+          class="hud-cluster save-vote-bar"
+          role="region"
+          aria-label="Głosowanie za zapisem meczu"
+          hidden
+        >
+          <span id="save-vote-text" class="save-vote-text">Głosowanie za zapisem meczu: 0/1</span>
+          <div class="save-vote-actions">
+            <button id="btn-save-vote-yes" type="button" class="offer-accept-btn">Za</button>
+            <button id="btn-save-vote-no" type="button" class="offer-reject-btn">Przeciw</button>
+          </div>
+        </div>
+
+        <!-- Top-Center Multiplayer Speed Majority Vote Bar (>50%) -->
+        <div
+          id="speed-vote-bar"
+          class="hud-cluster save-vote-bar speed-vote-bar"
+          role="region"
+          aria-label="Głosowanie za zmianą prędkości gry"
+          hidden
+        >
+          <span id="speed-vote-text" class="save-vote-text">
+            Głosowanie: Prędkość 1.5× — Za: 0 / 1 (wymagane &gt;50%)
+          </span>
+          <div class="save-vote-actions">
+            <button id="btn-speed-vote-yes" type="button" class="offer-accept-btn">Za</button>
+            <button id="btn-speed-vote-no" type="button" class="offer-reject-btn">Przeciw</button>
+          </div>
+        </div>
+
+        <!-- Top-Right Compact Match Panel (visible in RUNNING) -->
+        <div id="hud-match-top-right" class="hud-cluster hud-top-right" hidden>
+          <div class="match-top-bar" role="region" aria-label="Sterowanie meczem">
+            <button
+              id="hud-pause-btn"
+              type="button"
+              class="match-bar-btn"
+              aria-pressed="false"
+              title="Pauza (P)"
+            >
+              ❚❚ Pauza
+            </button>
+            <button
+              id="hud-settings-btn"
+              type="button"
+              class="match-bar-icon-btn"
+              aria-label="Ustawienia i menu pauzy"
+              title="Menu pauzy (ESC)"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                <path
+                  d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm8.5 3.5-.9-.6a7.6 7.6 0 0 0-.5-1.3l.5-1a.8.8 0 0 0-.2-.9l-1.3-1.3a.8.8 0 0 0-.9-.2l-1 .5c-.4-.2-.9-.4-1.3-.5l-.6-.9a.8.8 0 0 0-.7-.4h-1.8a.8.8 0 0 0-.7.4l-.6.9c-.4.1-.9.3-1.3.5l-1-.5a.8.8 0 0 0-.9.2L5.6 7.8a.8.8 0 0 0-.2.9l.5 1c-.2.4-.4.9-.5 1.3l-.9.6a.8.8 0 0 0-.4.7v1.8c0 .3.1.5.4.7l.9.6c.1.4.3.9.5 1.3l-.5 1a.8.8 0 0 0 .2.9l1.3 1.3c.2.2.6.3.9.2l1-.5c.4.2.9.4 1.3.5l.6.9c.1.3.4.4.7.4h1.8c.3 0 .6-.1.7-.4l.6-.9c.4-.1.9-.3 1.3-.5l1 .5c.3.1.7 0 .9-.2l1.3-1.3c.2-.2.3-.6.2-.9l-.5-1c.2-.4.4-.9.5-1.3l.9-.6c.3-.2.4-.4.4-.7v-1.8a.8.8 0 0 0-.4-.7Z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+            <button
+              id="hud-speed-badge"
+              type="button"
+              class="match-speed-badge"
+              title="Prędkość gry"
+              aria-label="Aktualna prędkość gry"
+            >
+              1×
+            </button>
+            <span id="hud-match-timer" class="match-timer" aria-label="Czas meczu">0s</span>
+          </div>
+        </div>
+
+        <!-- Top-Center Pre-Start Countdown Bar -->
+        <div
+          id="countdown-bar"
+          class="hud-cluster hud-top-center countdown-bar"
+          role="region"
+          aria-label="Odliczanie przed startem i wybór punktu startowego"
+          hidden
+        >
+          <div class="countdown-main">
+            <span class="countdown-copy">
+              Wybierz punkt startowy na mapie • Start za
+              <strong id="countdown-seconds" class="countdown-seconds">10s</strong>
+            </span>
+            <button
+              id="skip-countdown-btn"
+              type="button"
+              class="countdown-skip-btn"
+            >
+              Pomiń
+            </button>
+          </div>
+          <div class="countdown-track" aria-hidden="true">
+            <div id="countdown-progress" class="countdown-progress"></div>
+          </div>
+        </div>
+
+        <!-- Transient START! Banner (pointer-events: none) -->
+        <div
+          id="start-banner"
+          class="start-banner"
+          role="status"
+          aria-live="assertive"
+          hidden
+        >
+          <span class="start-banner-text">START!</span>
+        </div>
+
+        <!-- Floating Near-Cursor Validation Toast -->
+        <div
+          id="spawn-error-toast"
+          class="spawn-error-toast"
+          role="alert"
+          aria-live="assertive"
+          hidden
+        ></div>
+
+        <!-- Tactical Hover Tooltip near cursor (visible during RUNNING on land) -->
+        <div id="tactical-tooltip" class="tactical-tooltip" hidden>
+          <div class="tt-header">
+            <span id="tt-flag" class="mini-flag-swatch" hidden></span>
+            <span id="tt-name" class="tt-name">Teren neutralny</span>
+            <span id="tt-type" class="tt-type-tag is-neutral">Wolny ląd</span>
+          </div>
+          <div id="tt-stats" class="tt-stats">Brak garnizonu</div>
+          <div class="tt-hints">
+            <span id="tt-hint-lmb" class="tt-hint-lmb">LPM: Atakuj</span>
+            <span id="tt-hint-rmb" class="tt-hint-rmb" hidden>PPM: Dyplomacja</span>
+          </div>
+        </div>
+
+        <!-- Bottom-Left Subtle Legend / Coordinates Readout -->
+        <div class="hud-cluster hud-bottom-left">
+          <div id="cursor-readout" class="hud-readout" aria-live="polite">
+            <span id="readout-primary" class="readout-primary">
+              Kliknij wolny ląd na mapie, aby ustawić punkt startowy
+            </span>
+            <span id="readout-coords" class="readout-coords">0, 0</span>
+          </div>
+        </div>
+
+        <!-- Bottom-Center Warfront / FrontWars Gameplay HUD (visible in RUNNING) -->
+        <section
+          id="frontwars-hud"
+          class="hud-cluster hud-bottom-center frontwars-hud"
+          aria-label="Panel dowodzenia Warfront / FrontWars"
+          hidden
+        >
+          <!-- Incoming AI Alliance Offers -->
+          <div id="hud-alliance-offers" class="hud-alliance-offers" hidden></div>
+
+          <!-- Placement Mode Banner -->
+          <div id="hud-placement-banner" class="placement-banner" hidden>
+            <span id="hud-placement-text" class="placement-text">
+              Tryb budowy: kliknij własne terytorium na mapie
+            </span>
+            <button id="hud-placement-cancel" type="button" class="placement-cancel-btn">
+              Anuluj (ESC)
+            </button>
+          </div>
+
+          <!-- Event Log -->
+          <div id="hud-event-log" class="hud-event-log" aria-live="polite" hidden></div>
+
+          <!-- Active Player Attacks (with immediate [x] cancel & troop refund) -->
+          <div id="hud-attacks-list" class="hud-attacks-list" hidden></div>
+
+          <!-- Main Warfront / FrontWars Command Dock -->
+          <div class="fw-dock">
+            <!-- Row 1: Gold + 5 Building Tiles [1-5] + Tech Tree [T] -->
+            <div class="fw-dock-top">
+              <div class="fw-gold-box" title="Złoto i przychód pasywny/s (Pracownicy + Fabryki + pociągi + handel morski)">
+                <span class="fw-gold-icon" aria-hidden="true">◈</span>
+                <div class="fw-gold-values">
+                  <span id="hud-gold-value" class="fw-gold-value">350</span>
+                  <span id="hud-gold-rate" class="fw-gold-rate">(+12/s)</span>
+                </div>
+              </div>
+
+              <button
+                id="hud-build-city-btn"
+                type="button"
+                class="fw-tile-btn"
+                disabled
+                title="Zbuduj Miasto [1] (+2.4K maxPop, stacja kolejowa; kliknij własne Miasto, aby ulepszyć do Dużego Miasta)"
+              >
+                <span class="fw-tile-head">
+                  <kbd class="fw-kbd">1</kbd>
+                  <span class="hud-action-title">Miasto</span>
+                </span>
+                <span id="hud-build-city-meta" class="hud-action-meta">2.4K zł · 0/1</span>
+              </button>
+
+              <button
+                id="hud-build-fort-btn"
+                type="button"
+                class="fw-tile-btn"
+                disabled
+                title="Zbuduj Fort [2] (ostrzał obronny: 2.3× straty i −50% tempa wroga w zasięgu)"
+              >
+                <span class="fw-tile-head">
+                  <kbd class="fw-kbd">2</kbd>
+                  <span class="hud-action-title">Fort</span>
+                </span>
+                <span id="hud-build-fort-meta" class="hud-action-meta">1.85K zł · 0/1</span>
+              </button>
+
+              <button
+                id="hud-build-factory-btn"
+                type="button"
+                class="fw-tile-btn"
+                disabled
+                title="Zbuduj Fabrykę [3] (lokalna kolej do maks. 3 pobliskich stacji, wyższy dochód z Dużych Miast)"
+              >
+                <span class="fw-tile-head">
+                  <kbd class="fw-kbd">3</kbd>
+                  <span class="hud-action-title">Fabryka</span>
+                </span>
+                <span id="hud-build-factory-meta" class="hud-action-meta">2.2K zł · 0/1</span>
+              </button>
+
+              <button
+                id="hud-found-capital-btn"
+                type="button"
+                class="fw-tile-btn fw-capital-btn"
+                disabled
+                title="Załóż Stolicę [4] (wymaga 3.5–4% mapy, 9K zł i min. 2 Miasta; odblokowuje główne Badania 3×3)"
+              >
+                <span class="fw-tile-head">
+                  <kbd class="fw-kbd">4</kbd>
+                  <span class="hud-action-title">Stolica</span>
+                </span>
+                <span id="hud-found-capital-meta" class="hud-action-meta">0/2M · 0/1200p</span>
+              </button>
+
+              <button
+                id="hud-build-port-btn"
+                type="button"
+                class="fw-tile-btn fw-port-btn is-locked-tech"
+                disabled
+                title="Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota"
+              >
+                <span class="fw-tile-head">
+                  <kbd class="fw-kbd">5</kbd>
+                  <span class="hud-action-title">Port</span>
+                </span>
+                <span id="hud-build-port-meta" class="hud-action-meta">🔒 Badania [T]</span>
+              </button>
+
+              <button
+                id="hud-tech-btn"
+                type="button"
+                class="fw-tile-btn fw-tech-btn"
+                aria-expanded="false"
+                title="Otwórz Drzewko Badań [T] (Żegluga i Porty od 1 Miasta; główne 3×3 od Stolicy)"
+              >
+                <span class="fw-tile-head">
+                  <kbd class="fw-kbd">T</kbd>
+                  <span class="hud-action-title">Badania</span>
+                </span>
+                <span id="hud-tech-meta" class="hud-action-meta">Porty / 3×3</span>
+                <span id="hud-tech-dot" class="tech-avail-dot" hidden aria-hidden="true"></span>
+              </button>
+            </div>
+
+            <!-- Row 2A: FrontWars Red Population Bar (Soldiers + Workers) -->
+            <div class="fw-pop-bar" role="meter" aria-label="Populacja: Żołnierze i Pracownicy">
+              <div id="hud-pop-fill" class="fw-pop-fill"></div>
+              <div class="fw-pop-labels">
+                <span id="hud-pop-text" class="fw-pop-text">Żołnierze: 900 / 2.6K (+42/s)</span>
+                <span id="hud-workers-text" class="fw-workers-text">Pracownicy: 380</span>
+              </div>
+            </div>
+
+            <!-- Row 2B: Two Sliders (Attack Strength % & Soldiers <-> Workers Ratio) -->
+            <div class="fw-sliders-row">
+              <div class="fw-slider-group" title="Procent Żołnierzy wysyłany przy kliknięciu LPM">
+                <span class="fw-slider-tag">⚔ Atak</span>
+                <input
+                  id="hud-army-slider"
+                  type="range"
+                  class="fw-army-slider"
+                  min="10"
+                  max="100"
+                  step="5"
+                  value="35"
+                  aria-label="Siła ataku w procentach"
+                />
+                <span id="hud-army-percent" class="fw-army-percent">35%</span>
+                <span id="hud-army-preview" class="fw-army-preview">⚔ 315</span>
+              </div>
+
+              <div class="fw-slider-divider" aria-hidden="true"></div>
+
+              <div
+                class="fw-slider-group fw-ratio-group"
+                title="Proporcja populacji: Żołnierze (armia) ↔ Pracownicy (złoto)"
+              >
+                <span class="fw-slider-tag is-ratio">⚔ / ⚒</span>
+                <input
+                  id="hud-ratio-slider"
+                  type="range"
+                  class="fw-ratio-slider"
+                  min="20"
+                  max="90"
+                  step="5"
+                  value="70"
+                  aria-label="Proporcja Żołnierze a Pracownicy"
+                />
+                <span id="hud-ratio-label" class="fw-ratio-label">70% / 30%</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bottom-Right Camera Controls (guaranteed non-clipping) -->
+        <div class="hud-cluster hud-bottom-right">
+          <div class="camera-controls" role="group" aria-label="Sterowanie kamerą">
+            <button
+              id="zoom-out-btn"
+              type="button"
+              class="hud-icon-btn"
+              aria-label="Oddal mapę"
+              title="Oddal (-)"
+            >
+              −
+            </button>
+            <span id="zoom-readout" class="zoom-readout" aria-label="Przybliżenie kamery">
+              1.0x
+            </span>
+            <button
+              id="zoom-in-btn"
+              type="button"
+              class="hud-icon-btn"
+              aria-label="Przybliż mapę"
+              title="Przybliż (+)"
+            >
+              +
+            </button>
+            <button
+              id="reset-camera-btn"
+              type="button"
+              class="hud-reset-btn"
+              aria-label="Resetuj kamerę"
+              title="Wyśrodkuj mapę (R)"
+            >
+              Resetuj kamerę
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5. Small Tech Tree Modal [T] (does not pause game) -->
+      <div
+        id="tech-modal"
+        class="tech-modal-backdrop"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby="tech-modal-title"
+        hidden
+      >
+        <div class="tech-modal-panel">
+          <header class="tech-modal-header">
+            <div class="tech-modal-head-left">
+              <h2 id="tech-modal-title" class="tech-modal-title">Drzewko Badań</h2>
+              <span class="tech-modal-sub">Żegluga i Porty od 1 Miasta · Główne gałęzie 3×3 wymagają Stolicy</span>
+            </div>
+            <div class="tech-modal-head-right">
+              <span class="tech-gold-pill">
+                ◈ <strong id="tech-gold-readout">350 zł</strong>
+              </span>
+              <button
+                id="tech-close-btn"
+                type="button"
+                class="popover-close-btn"
+                aria-label="Zamknij drzewko badań"
+              >
+                ×
+              </button>
+            </div>
+          </header>
+          <div id="tech-early-container" class="tech-early-container"></div>
+          <div id="tech-capital-lock" class="tech-capital-lock" role="status">
+            <strong>Główne gałęzie 3×3 wymagają Stolicy</strong> — rozbuduj imperium, postaw min. 2 Miasta i załóż Stolicę [4], aby odblokować badania Armii, Obrony i Ekonomii.
+          </div>
+          <div id="tech-grid" class="tech-grid"></div>
+        </div>
+      </div>
+
+      <!-- 5B. City Upgrade Popover (clicking owned Regular City) -->
+      <aside
+        id="city-upgrade-popover"
+        class="city-upgrade-popover"
+        role="dialog"
+        aria-label="Ulepszenie Miasta do Dużego Miasta"
+        hidden
+      >
+        <header class="city-upg-header">
+          <div class="city-upg-title-wrap">
+            <h3 id="city-upg-title" class="city-upg-title">Miasto #1</h3>
+            <span id="city-upg-limit" class="city-upg-limit">Limit Dużych Miast: 0 / 1</span>
+          </div>
+          <button
+            id="city-upg-close-btn"
+            type="button"
+            class="popover-close-btn"
+            aria-label="Zamknij panel ulepszenia miasta"
+          >
+            ×
+          </button>
+        </header>
+        <p class="city-upg-desc">
+          Przekształć w metropolię: <strong>2.75× limit populacji</strong>, wyższy dochód z pociągów i zasoby <strong>×1.5</strong> (nie zastępuje Stolicy).
+        </p>
+        <button id="btn-upgrade-grand-city" type="button" class="primary-cta city-upg-btn">
+          Ulepsz do Dużego Miasta (5.5K zł)
+        </button>
+        <p id="city-upg-feedback" class="dip-feedback" hidden></p>
+      </aside>
+
+      <!-- 6. Right-Click Contextual Diplomacy Popover -->
+      <aside
+        id="diplomacy-popover"
+        class="diplomacy-popover"
+        role="dialog"
+        aria-label="Panel Dyplomacji Nacji"
+        hidden
+      >
+        <header class="dip-header">
+          <div class="dip-identity">
+            <span id="dip-flag" class="dip-flag-swatch"></span>
+            <div class="dip-title-col">
+              <h3 id="dip-name" class="dip-name">Nacja</h3>
+              <span id="dip-army" class="dip-army">Armia: 0</span>
+            </div>
+          </div>
+          <button
+            id="dip-close-btn"
+            type="button"
+            class="popover-close-btn"
+            aria-label="Zamknij panel dyplomacji"
+          >
+            ×
+          </button>
+        </header>
+
+        <div class="dip-status-row">
+          <span id="dip-status-text" class="dip-status-text is-neutral">Neutralna</span>
+          <span id="dip-attitude-badge" class="dip-attitude-badge is-neutral">Ostrożna</span>
+        </div>
+
+        <button id="dip-alliance-btn" type="button" class="dip-alliance-btn">
+          Zaproponuj Sojusz (5 min)
+        </button>
+
+        <div class="dip-transfer-box">
+          <div class="dip-transfer-head">
+            <span class="dip-transfer-label">Wyślij Żołnierzy</span>
+            <span id="dip-troops-preview" class="dip-transfer-preview">25% (0)</span>
+          </div>
+          <div class="dip-transfer-controls">
+            <input
+              id="dip-troops-slider"
+              type="range"
+              class="dip-slider"
+              min="10"
+              max="100"
+              step="5"
+              value="25"
+              aria-label="Procent żołnierzy do wysłania"
+            />
+            <button id="dip-send-troops-btn" type="button" class="dip-send-btn">
+              Wyślij
+            </button>
+          </div>
+        </div>
+
+        <div class="dip-transfer-box">
+          <div class="dip-transfer-head">
+            <span class="dip-transfer-label">Wyślij Złoto</span>
+            <span id="dip-gold-preview" class="dip-transfer-preview">25% (0 zł)</span>
+          </div>
+          <div class="dip-transfer-controls">
+            <input
+              id="dip-gold-slider"
+              type="range"
+              class="dip-slider is-gold"
+              min="10"
+              max="100"
+              step="5"
+              value="25"
+              aria-label="Procent złota do wysłania"
+            />
+            <button id="dip-send-gold-btn" type="button" class="dip-send-btn">
+              Wyślij
+            </button>
+          </div>
+        </div>
+
+        <p id="dip-feedback" class="dip-feedback" hidden></p>
+      </aside>
+
+      <!-- 7. ESC / Menu-Lobby Pause Modal -->
+      <div
+        id="escape-modal"
+        class="escape-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="escape-modal-title"
+        hidden
+      >
+        <div class="escape-modal-panel">
+          <h2 id="escape-modal-title" class="escape-modal-title">FloatWars — Pauza</h2>
+          <p id="escape-modal-meta" class="escape-modal-meta">Świat (Mała)</p>
+
+          <!-- Speed Display (Solo read-only) / Majority Vote Proposal (Lobby/Multiplayer) -->
+          <div id="esc-speed-section" class="esc-speed-section" hidden>
+            <div class="esc-speed-head">
+              <span class="field-label">Prędkość gry</span>
+              <span id="esc-speed-current" class="setting-mono-value">1× (Normalna)</span>
+            </div>
+            <p id="esc-speed-solo-note" class="esc-speed-note">
+              Tryb Solo — prędkość ustawiana przed startem meczu.
+            </p>
+            <div
+              id="esc-speed-vote-group"
+              class="segmented-control segmented-quad"
+              role="group"
+              aria-label="Zaproponuj zmianę prędkości gry (głosowanie większościowe)"
+              hidden
+            >
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="slow">0.75×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="normal">1×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="fast">1.5×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="turbo">2×</button>
+            </div>
+            <p id="esc-speed-vote-hint" class="esc-speed-note" hidden>
+              Zmiana prędkości w Lobby wymaga większości głosów (&gt;50%, 20s na głosowanie).
+            </p>
+            <p id="esc-speed-feedback" class="esc-save-feedback" role="status" hidden></p>
+          </div>
+
+          <div class="escape-modal-actions">
+            <button id="esc-resume-btn" type="button" class="primary-cta">
+              Wznów mecz
+            </button>
+            <button id="esc-save-account-btn" type="button" class="secondary-cta is-save-cta">
+              Zapisz grę na koncie
+            </button>
+            <button id="esc-export-file-btn" type="button" class="secondary-cta">
+              Eksportuj plik .floatwars
+            </button>
+            <p id="esc-save-feedback" class="esc-save-feedback" role="status" hidden></p>
+            <button id="esc-lobby-btn" type="button" class="secondary-cta">
+              Wróć do Lobby
+            </button>
+            <button id="esc-menu-btn" type="button" class="ghost-btn">
+              Menu Główne
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7B. Minimalist Account Login / Register Modal (Login + Password ONLY) -->
+      <div
+        id="auth-modal"
+        class="escape-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-modal-title"
+        hidden
+      >
+        <div class="escape-modal-panel auth-modal-panel">
+          <div class="modal-head-row">
+            <h2 id="auth-modal-title" class="escape-modal-title">Konto FloatWars</h2>
+            <button id="auth-close-btn" type="button" class="popover-close-btn" aria-label="Zamknij okno konta">
+              ×
+            </button>
+          </div>
+          <p class="escape-modal-meta">
+            Tylko Login i Hasło — bez e-maila. Zapisy działają lokalnie i są gotowe pod synchronizację z chmurą.
+          </p>
+          <div class="segmented-control segmented-full" role="tablist" aria-label="Tryb logowania">
+            <button id="auth-tab-login" type="button" class="segment-btn" role="tab" aria-selected="true" aria-pressed="true">
+              Logowanie
+            </button>
+            <button id="auth-tab-register" type="button" class="segment-btn" role="tab" aria-selected="false" aria-pressed="false">
+              Załóż konto
+            </button>
+          </div>
+          <form id="auth-form" class="auth-form" novalidate>
+            <div class="field-group">
+              <label for="auth-login-input" class="field-label">Login (3–20 znaków)</label>
+              <input
+                id="auth-login-input"
+                type="text"
+                class="text-input"
+                minlength="3"
+                maxlength="20"
+                autocomplete="username"
+                spellcheck="false"
+                placeholder="np. Dowodca01"
+                required
+              />
+            </div>
+            <div class="field-group">
+              <label for="auth-password-input" class="field-label">Hasło (min. 4 znaki)</label>
+              <input
+                id="auth-password-input"
+                type="password"
+                class="text-input"
+                minlength="4"
+                maxlength="64"
+                autocomplete="current-password"
+                placeholder="Wpisz hasło..."
+                required
+              />
+            </div>
+            <p id="auth-error-msg" class="form-error" role="alert" hidden></p>
+            <button id="auth-submit-btn" type="submit" class="primary-cta">
+              Zaloguj się
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 7C. Load Game / Saved Lobby Modal -->
+      <div
+        id="load-game-modal"
+        class="escape-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="load-modal-title"
+        hidden
+      >
+        <div class="escape-modal-panel load-modal-panel">
+          <div class="modal-head-row">
+            <div>
+              <h2 id="load-modal-title" class="escape-modal-title">Wczytaj grę</h2>
+              <p id="load-modal-subtitle" class="escape-modal-meta">
+                Wybierz zapisany stan meczu z konta lub zaimportuj plik .floatwars.
+              </p>
+            </div>
+            <button id="load-close-btn" type="button" class="popover-close-btn" aria-label="Zamknij okno wczytywania">
+              ×
+            </button>
+          </div>
+
+          <div class="load-toolbar">
+            <div class="segmented-control" role="group" aria-label="Filtr zapisów">
+              <button id="load-filter-all" type="button" class="segment-btn" aria-pressed="true">Wszystkie</button>
+              <button id="load-filter-solo" type="button" class="segment-btn" aria-pressed="false">Solo</button>
+              <button id="load-filter-lobby" type="button" class="segment-btn" aria-pressed="false">Lobby</button>
+            </div>
+            <button id="btn-import-save" type="button" class="code-action-btn is-gold-outline">
+              Importuj .floatwars
+            </button>
+            <input id="import-save-file" type="file" accept=".floatwars,.json" hidden />
+          </div>
+
+          <p id="load-saves-status" class="load-saves-status" hidden></p>
+          <div id="load-saves-list" class="load-saves-list" role="list"></div>
+        </div>
+      </div>
+
+      <!-- 8. Endgame Victory / Defeat Modal -->
+      <div
+        id="endgame-modal"
+        class="escape-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="endgame-title"
+        hidden
+      >
+        <div class="endgame-modal-panel">
+          <span id="endgame-badge" class="endgame-badge is-victory">DOMINACJA ŚWIATOWA</span>
+          <h2 id="endgame-title" class="endgame-title">Zwycięstwo!</h2>
+          <p id="endgame-subtitle" class="endgame-subtitle">Opanowałeś 75% lądu na mapie.</p>
+          <div id="endgame-stats" class="endgame-stats"></div>
+          <div class="endgame-actions">
+            <button id="endgame-lobby-btn" type="button" class="primary-cta">
+              Nowy mecz (Lobby)
+            </button>
+            <button id="endgame-menu-btn" type="button" class="secondary-cta">
+              Menu Główne
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Non-blocking Atlas Loading Banner -->
+      <div id="loading-toast" class="loading-toast" role="status" aria-live="polite" hidden>
+        <span id="loading-text">Generowanie siatki pikseli...</span>
+      </div>
+    </main>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>

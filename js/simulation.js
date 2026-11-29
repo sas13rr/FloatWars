@@ -1,0 +1,3788 @@
+import {
+  TERRAIN,
+  computeDynamicPointCount,
+  formatCityBonusLabel,
+  generateRandomGarrisonCapitals,
+} from './mapsConfig.js';
+import { findNearestRegionalBuilding, hasSeaBarrierBetween } from './landmarksConfig.js';
+import {
+  BOT_FACTION_CONFIG,
+  GARRISON_FACTION_CONFIG,
+  MAX_NATION_COUNT,
+  NATION_FACTION_CONFIG,
+  generateBotTribalName,
+  generateExtraNationName,
+  getDifficultyConfig,
+  pickAutoPlayerColor,
+  pickBotMutedColor,
+  pickNationColor,
+} from './aiConfig.js';
+import {
+  getGameSpeedConfig,
+  normalizeGameSpeed,
+  validateSpawnPoint,
+} from './lobbyManager.js';
+import { canUnlockTech, getTechModifiers } from './techTree.js';
+import { DiplomacyManager } from './diplomacy.js';
+import { AIController } from './aiController.js';
+import { RailwayManager } from './railways.js';
+import { NavalManager, isCoastalLandCell } from './naval.js';
+import { decodeOwnerGridRLE } from './saveManager.js';
+
+export { computeDynamicPointCount, generateRandomGarrisonCapitals };
+
+/**
+ * Rdzeń symulacji FloatWars (Cegła 5):
+ * - Mapy mniejsze o ~12%, szybsza regeneracja (+80%) i bogatsza ekonomia (+70%) z wyższymi cenami bazowymi.
+ * - Równy start wszystkich Nacji i Gracza (na zwykłym lądzie, bez darmowej Stolicy).
+ * - 3. typ AI: Garnizony Miast na historycznych metropoliach (stały okrąg, silna obrona, kontratak tylko w granicach okręgu).
+ * - Duże Miasta (podbite historyczne z subtelną premią % + ulepszane zwykłe Miasta) i resourceMultiplier: 1.5.
+ * - Porty odblokowywane w Badaniach („Żegluga i Porty”) + rzadkie startowe Porty u szarych botów.
+ * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
+ */
+
+export const PLAYER_ID = 1;
+export const SIM_TICK_RATE = 20;
+export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+
+export const VICTORY_LAND_PERCENT = 75;
+export const SPAWN_SHIELD_SECONDS = 30;
+
+// Cegła 5.5: Wyraźnie wyższe ceny bazowe pod szybszą ekonomię + skalowanie ×2.1
+export const BUILDING_COST_SCALING = 2.1;
+export const BUILDING_BASE_COSTS = Object.freeze({
+  city: 2400,
+  fort: 1850,
+  factory: 2200,
+  farm: 2200,
+  port: 2600,
+});
+
+export const CITY_POP_BONUS = 2400;
+export const GRAND_CITY_POP_MULT = 2.75;
+export const GRAND_CITY_PASSIVE_GOLD = 9.0;
+export const GRAND_CITY_UPGRADE_COST = 5500;
+export const GRAND_CITY_LAND_PCT_STEP = 5.5;
+export const FORT_BASE_RADIUS = 22;
+export const FACTORY_GOLD_STEP = 0.05;
+export const FARM_GOLD_STEP = FACTORY_GOLD_STEP;
+export const BUILDING_MIN_SPACING = 17;
+
+// Limity liczby budynków przeskalowane pod mapy -12% (1 bazowy + 1 za każde N pól)
+export const BUILDING_TILE_LIMIT_STEP = Object.freeze({
+  city: 680,
+  fort: 920,
+  factory: 960,
+  farm: 960,
+  port: 1000,
+});
+
+// Wysokie, wspólne wymagania na Stolicę dla Gracza i wszystkich Nacji AI (Cegła 5.5: 9000 zł)
+export const CAPITAL_REQ_GOLD = 9000;
+export const CAPITAL_REQ_MIN_CITIES = 2;
+export const CAPITAL_POP_MULT = 1.25;
+export const CAPITAL_GROWTH_MULT = 1.2;
+export const CAPITAL_GOLD_MULT = 1.25;
+
+const NATION_PERSONALITIES = ['aggressive', 'expansionist', 'diplomatic'];
+
+export const DEFAULT_ATTACK_PERCENT = 0.35;
+export const DEFAULT_SOLDIER_RATIO = 0.7;
+
+const CARDINAL_DX = [1, -1, 0, 0];
+const CARDINAL_DY = [0, 0, 1, -1];
+const OCT_DX = [1, -1, 0, 0, 1, -1, 1, -1];
+const OCT_DY = [0, 0, 1, -1, 1, 1, -1, -1];
+const OCT_STEP_DIST = [1, 1, 1, 1, 1.414, 1.414, 1.414, 1.414];
+
+/**
+ * Formatuje duże liczby wojska/złota w stylu Warfront/FrontWars (np. 850, 2.45K, 14.2K, 1.25M).
+ */
+export function formatTroops(value) {
+  const num = Math.max(0, Math.floor(Number(value) || 0));
+  if (num < 1000) return String(num);
+  if (num < 10000) return `${(num / 1000).toFixed(2)}K`.replace(/\.00K$/, 'K').replace(/(\.\d)0K$/, '$1K');
+  if (num < 100000) return `${(num / 1000).toFixed(1)}K`;
+  if (num < 1000000) return `${Math.round(num / 1000)}K`;
+  return `${(num / 1000000).toFixed(2)}M`;
+}
+
+export function formatGold(value) {
+  return formatTroops(value);
+}
+
+export function formatRate(value) {
+  const num = Math.max(0, Number(value) || 0);
+  if (num < 1000) return `+${Math.round(num)}/s`;
+  return `+${(num / 1000).toFixed(2)}K/s`;
+}
+
+export function formatMatchTime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (total < 60) return `${total}s`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}m ${secs}s`;
+}
+
+/**
+ * Oblicza cenę kolejnego budynku danego typu (skalowanie ×2.1 z opcją rabatu z badań).
+ */
+export function computeBuildingCost(type, existingCount, costMult = 1.0) {
+  const normType = type === 'farm' ? 'factory' : type;
+  const base = BUILDING_BASE_COSTS[normType] || 950;
+  const raw = base * Math.pow(BUILDING_COST_SCALING, Math.max(0, existingCount));
+  return Math.round((raw * costMult) / 10) * 10;
+}
+
+/**
+ * Oblicza maksymalną liczbę budynków danego typu na podstawie wielkości terytorium.
+ */
+export function computeBuildingLimit(type, tileCount) {
+  const normType = type === 'farm' ? 'factory' : type;
+  const step = BUILDING_TILE_LIMIT_STEP[normType] || 1800;
+  const extra = Math.floor(Math.max(0, tileCount) / step);
+  return Math.min(12, 1 + extra);
+}
+
+/**
+ * Oblicza wymagane pola do założenia Stolicy (wspólne dla Gracza i Nacji AI):
+ * ~3.8% lądu danej mapy w przedziale [700, 1500] pól (pod mniejsze o 12% mapy Cegły 5).
+ */
+export function computeCapitalRequiredTiles(totalLandPixels) {
+  if (!totalLandPixels || totalLandPixels <= 0) return 1000;
+  const scaled = Math.round(totalLandPixels * 0.038);
+  return Math.max(700, Math.min(1500, scaled));
+}
+
+/**
+ * Realistyczny limit populacji (Żołnierze + Pracownicy):
+ * - Wczesna gra: 500–8K, środek: 15K–65K, 100K+ dla wielkich imperiów.
+ * - Duże Miasta (podbite historyczne i ulepszone) dają 2.75× więcej maxPop niż zwykłe Miasto.
+ */
+export function computeMaxPop(
+  tileCount,
+  cityCount,
+  hasCapital,
+  maxPopMult = 1.0,
+  grandCityCount = 0
+) {
+  const tiles = Math.max(0, tileCount);
+  let cityBonus = 0;
+  for (let k = 0; k < Math.max(0, cityCount); k += 1) {
+    cityBonus += CITY_POP_BONUS / (1 + k * 0.28);
+  }
+  let grandBonus = 0;
+  for (let g = 0; g < Math.max(0, grandCityCount); g += 1) {
+    grandBonus += (CITY_POP_BONUS * GRAND_CITY_POP_MULT) / (1 + g * 0.16);
+  }
+  const base = 500 + tiles * 1.18 + Math.sqrt(tiles) * 88 + cityBonus + grandBonus;
+  const withCap = hasCapital ? base * CAPITAL_POP_MULT : base;
+  return Math.round(withCap * maxPopMult);
+}
+
+/**
+ * Dynamiczna krzywa logistyczna regeneracji populacji (Cegła 5.5: +22% względem Cegły 5).
+ */
+export function computeTroopGrowthPerSec(totalPop, maxPop, hasCapital, growthMult = 1.0) {
+  if (maxPop <= 0 || totalPop >= maxPop) return 0;
+  const ratio = Math.max(0, Math.min(1, totalPop / maxPop));
+  const bell = 4 * ratio * (1 - ratio);
+  const peakBias = 1 + 0.16 * (1 - Math.min(1, Math.abs(ratio - 0.45) / 0.45));
+  const curve = 0.18 + 1.42 * bell * peakBias;
+  const baseRate = maxPop * 0.0127 * curve;
+  const withCap = hasCapital ? baseRate * CAPITAL_GROWTH_MULT : baseRate;
+  return withCap * growthMult;
+}
+
+/**
+ * Dynamiczny przychód Złota na sekundę (Cegła 5.5: +23% względem Cegły 5 + dochód z Dużych Miast).
+ */
+export function computeGoldPerSec(
+  tileCount,
+  workers,
+  factoryCount,
+  hasCapital,
+  workerGoldMult = 1.0,
+  grandCityCount = 0
+) {
+  const tiles = Math.max(0, tileCount);
+  const factorySynergy = 1 + factoryCount * FACTORY_GOLD_STEP;
+  const workerIncome = Math.max(0, workers) * 0.008 * factorySynergy * workerGoldMult;
+  const taxIncome =
+    5.2 +
+    Math.sqrt(tiles) * 0.245 +
+    tiles * 0.00105 +
+    Math.max(0, grandCityCount) * GRAND_CITY_PASSIVE_GOLD;
+  const total = taxIncome + workerIncome;
+  return hasCapital ? total * CAPITAL_GOLD_MULT : total;
+}
+
+/**
+ * Deterministyczny szum przestrzenny [0..1] do bardzo delikatnego zmiękczania łuków ekspansji.
+ */
+function spatialNoise(x, y) {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function createRng(seed = 1337) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Szybki kopiec binarny Min-Heap dla kolejki frontu ataku O(log N) — gwarantuje równą, zwartą falę
+ * ekspansji bez poszarpanego efektu szachownicy.
+ */
+class FrontierMinHeap {
+  constructor() {
+    this.items = [];
+  }
+
+  get length() {
+    return this.items.length;
+  }
+
+  push(node) {
+    const arr = this.items;
+    arr.push(node);
+    let i = arr.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (arr[parent].score <= arr[i].score) break;
+      const tmp = arr[parent];
+      arr[parent] = arr[i];
+      arr[i] = tmp;
+      i = parent;
+    }
+  }
+
+  pop() {
+    const arr = this.items;
+    if (arr.length === 0) return null;
+    const top = arr[0];
+    const last = arr.pop();
+    if (arr.length > 0 && last) {
+      arr[0] = last;
+      let i = 0;
+      const len = arr.length;
+      while (true) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let smallest = i;
+        if (l < len && arr[l].score < arr[smallest].score) smallest = l;
+        if (r < len && arr[r].score < arr[smallest].score) smallest = r;
+        if (smallest === i) break;
+        const tmp = arr[i];
+        arr[i] = arr[smallest];
+        arr[smallest] = tmp;
+        i = smallest;
+      }
+    }
+    return top;
+  }
+}
+
+export class GameSimulation {
+  constructor() {
+    this.mapData = null;
+    this.width = 0;
+    this.height = 0;
+    this.totalLandPixels = 1;
+
+    /** @type {Int16Array | null} */
+    this.ownerGrid = null;
+    /** @type {Uint8Array | null} */
+    this.frontGrid = null;
+
+    this.factions = new Map();
+    this.attacks = [];
+    this.events = [];
+    this.floatingTexts = [];
+    this.combatTracers = [];
+    this.capturedLandmarks = [];
+    this.usedLandmarkIds = new Set();
+
+    this.diplomacy = new DiplomacyManager();
+    this.aiController = new AIController();
+    this.railways = new RailwayManager();
+    this.naval = new NavalManager();
+
+    this.nextAttackId = 1;
+    this.nextEventId = 1;
+    this.nextBuildingId = 1;
+    this.nextFloatingId = 1;
+    this.nextTracerId = 1;
+
+    this.elapsedSeconds = 0;
+    this.spawnShieldRemaining = SPAWN_SHIELD_SECONDS;
+    this.tickAccumulator = 0;
+    this.speedMultiplier = 1;
+    this.gameSpeed = 'normal';
+    this.difficultyId = 'balanced';
+    this.difficultyConfig = getDifficultyConfig('balanced');
+
+    this.sendPercent = DEFAULT_ATTACK_PERCENT;
+    this.paused = false;
+    this.active = false;
+    /** @type {'none' | 'victory' | 'defeat'} */
+    this.matchResult = 'none';
+
+    // Statystyki meczu do ekranu końcowego (6 kluczowych metryk w stylu FrontWars)
+    this.stats = {
+      botsConquered: 0,
+      nationsConquered: 0,
+      garrisonsConquered: 0,
+      buildingsBuilt: 0,
+      peakControlPct: 0,
+      peakTiles: 0,
+      totalGoldEarned: 0,
+      attacksLaunched: 0,
+      techsResearched: 0,
+    };
+
+    this.dirtyPixels = [];
+    this.fullOverlayDirty = true;
+    this.rng = createRng(2026);
+    this.activeNationCapitalIds = new Set();
+    this.capitalReqTiles = 1000;
+  }
+
+  /**
+   * Zmienia prędkość symulacji w trakcie meczu (np. po przegłosowaniu >50% w Multiplayer).
+   */
+  setGameSpeed(speedRaw) {
+    const spd = getGameSpeedConfig(speedRaw);
+    this.gameSpeed = spd.id;
+    this.speedMultiplier = spd.mult;
+    return spd;
+  }
+
+  /**
+   * Rejestruje przychód złota frakcji (pasywny, pociągi, statki handlowe, nagrody za podboje)
+   * do statystyki „Łącznie zarobione złoto” na ekranie końcowym.
+   */
+  recordGoldEarned(faction, amount) {
+    if (!faction || !(amount > 0)) return;
+    if (faction.id === PLAYER_ID) {
+      this.stats.totalGoldEarned = (this.stats.totalGoldEarned || 0) + amount;
+    }
+  }
+
+  /**
+   * Inicjalizuje nowy mecz z graczem, do 80 Nacjami, do 200 Zwykłymi Botami i dynamicznymi Garnizonami Miast.
+   */
+  startMatch(mapData, options = {}) {
+    const {
+      playerNick = 'Dowódca',
+      playerColorDef = null,
+      spawnPoint = null,
+      botCount = 50,
+      nationCount = 10,
+      playerCount = 1,
+      difficulty = 'balanced',
+      gameSpeed = 'normal',
+      seed = 2026,
+      randomizeGarrisons = false,
+    } = options;
+
+    this.rng = createRng(seed);
+
+    const clampedNations = Math.max(
+      0,
+      Math.min(MAX_NATION_COUNT, Math.round(Number(nationCount) || 0))
+    );
+
+    if (randomizeGarrisons && !mapData.isRandomizedForMatch) {
+      const activeCapitals = generateRandomGarrisonCapitals(
+        mapData,
+        { playerCount, nationCount: clampedNations, botCount },
+        this.rng
+      );
+      this.mapData = {
+        ...mapData,
+        capitals: activeCapitals,
+        isRandomizedForMatch: true,
+      };
+    } else {
+      this.mapData = mapData;
+    }
+
+    this.width = this.mapData.width;
+    this.height = this.mapData.height;
+    this.ownerGrid = new Int16Array(this.width * this.height);
+    this.frontGrid = new Uint8Array(this.width * this.height);
+
+    // Policz całkowitą liczbę pikseli lądu na mapie (do paska 75% kontroli i wymagań Stolicy)
+    let landCount = 0;
+    const grid = this.mapData.grid;
+    for (let i = 0; i < grid.length; i += 1) {
+      if (grid[i] !== TERRAIN.WATER) landCount += 1;
+    }
+    this.totalLandPixels = Math.max(1, landCount);
+    this.capitalReqTiles = computeCapitalRequiredTiles(this.totalLandPixels);
+
+    this.factions.clear();
+    this.attacks = [];
+    this.events = [];
+    this.floatingTexts = [];
+    this.combatTracers = [];
+    this.capturedLandmarks = [];
+    this.usedLandmarkIds.clear();
+    this.diplomacy.reset();
+    this.railways.reset();
+    this.naval.reset();
+
+    this.dirtyPixels = [];
+    this.fullOverlayDirty = true;
+
+    this.nextAttackId = 1;
+    this.nextEventId = 1;
+    this.nextBuildingId = 1;
+    this.nextFloatingId = 1;
+    this.nextTracerId = 1;
+
+    this.elapsedSeconds = 0;
+    this.spawnShieldRemaining = SPAWN_SHIELD_SECONDS;
+    this.tickAccumulator = 0;
+    const speedCfg = getGameSpeedConfig(gameSpeed);
+    this.gameSpeed = speedCfg.id;
+    this.speedMultiplier = speedCfg.mult;
+    this.difficultyId = difficulty || 'balanced';
+    this.difficultyConfig = getDifficultyConfig(this.difficultyId);
+    this.sendPercent = DEFAULT_ATTACK_PERCENT;
+    this.paused = false;
+    this.active = true;
+    this.matchResult = 'none';
+    this.botCount = botCount;
+    this.nationCount = nationCount;
+
+    this.stats = {
+      botsConquered: 0,
+      nationsConquered: 0,
+      garrisonsConquered: 0,
+      buildingsBuilt: 0,
+      peakControlPct: 0,
+      peakTiles: 0,
+      totalGoldEarned: 0,
+      attacksLaunched: 0,
+      techsResearched: 0,
+    };
+
+    const pColor = playerColorDef || pickAutoPlayerColor(playerNick);
+    const playerSpawnRadius = this.getSpawnRadius('player');
+    const nationSpawnRadius = this.getSpawnRadius('nation');
+
+    // 1. Frakcja gracza (ID = 1)
+    const playerFaction = this.createFactionRecord({
+      id: PLAYER_ID,
+      type: 'player',
+      name: playerNick,
+      colorHex: pColor.hex,
+      rgb: pColor.rgb,
+      borderRgb: pColor.border,
+      flagColors: pColor.flag || [pColor.hex, '#ffffff', pColor.hex],
+      gold: 500,
+      soldierRatio: DEFAULT_SOLDIER_RATIO,
+    });
+    this.factions.set(PLAYER_ID, playerFaction);
+
+    let nextFactionId = PLAYER_ID + 1;
+    const usedNames = new Set([playerNick]);
+
+    // 2. 3. TYP AI — GARNIZONY MIAST (dynamiczna liczba i losowe lokacje co mecz)
+    const capitals = this.mapData.capitals || [];
+    let spawnedGarrisons = 0;
+    for (let i = 0; i < capitals.length; i += 1) {
+      const cap = capitals[i];
+      const garrisonId = nextFactionId++;
+      const gColor = GARRISON_FACTION_CONFIG.color;
+      const homeRadius = Math.max(
+        13,
+        Math.min(17, Math.round(cap.spawnBlockedRadius || this.mapData.config?.spawnBlockedRadius || 14))
+      );
+      const gx = Math.round(cap.x);
+      const gy = Math.round(cap.y);
+
+      const garrisonFaction = this.createFactionRecord({
+        id: garrisonId,
+        type: 'garrison',
+        name: `Garnizon: ${cap.name}`,
+        colorHex: gColor.hex,
+        rgb: gColor.rgb,
+        borderRgb: gColor.border,
+        flagColors: gColor.flag,
+        gold: 0,
+        soldierRatio: 0.92,
+        homeX: gx,
+        homeY: gy,
+        homeRadius,
+        historicalCap: {
+          id: cap.id,
+          name: cap.name,
+          country: cap.country,
+          landmarkName: cap.landmark || cap.name,
+          modelType: cap.modelType,
+          x: cap.x,
+          y: cap.y,
+          tier: cap.tier || 3,
+          cityBonus: cap.cityBonus || null,
+          cityBonusLabel: cap.cityBonusLabel || formatCityBonusLabel(cap.cityBonus),
+          resourceMultiplier: cap.resourceMultiplier || 1.5,
+          isHistorical: true,
+        },
+      });
+      garrisonFaction.nextThinkAt = 2.0 + this.rng() * 1.5;
+      this.factions.set(garrisonId, garrisonFaction);
+
+      const claimed = this.seedCircularTerritory(garrisonId, gx, gy, homeRadius);
+      if (claimed < 20) {
+        this.clearFactionPixels(garrisonId);
+        this.factions.delete(garrisonId);
+        continue;
+      }
+
+      this.recomputeFactionStats(garrisonFaction);
+      garrisonFaction.soldiers = Math.round(garrisonFaction.maxSoldiers * 0.8);
+      garrisonFaction.workers = Math.round(garrisonFaction.maxWorkers * 0.5);
+      garrisonFaction.troops = garrisonFaction.soldiers;
+      spawnedGarrisons += 1;
+    }
+    this.activeNationCapitalIds = new Set();
+
+    // 3. Punkt startowy gracza (pełny, zwarty okrąg na zwykłym wolnym lądzie)
+    let resolvedSpawn = spawnPoint;
+    if (
+      !resolvedSpawn ||
+      !validateSpawnPoint(resolvedSpawn.x, resolvedSpawn.y, this.mapData).valid ||
+      this.ownerGrid[Math.floor(resolvedSpawn.y) * this.width + Math.floor(resolvedSpawn.x)] !== 0
+    ) {
+      resolvedSpawn = this.findSafeRandomSpawn();
+    }
+
+    if (resolvedSpawn) {
+      this.seedCircularTerritory(
+        PLAYER_ID,
+        Math.round(resolvedSpawn.x),
+        Math.round(resolvedSpawn.y),
+        playerSpawnRadius
+      );
+    }
+
+    this.recomputeFactionStats(playerFaction);
+    playerFaction.soldiers = Math.round(playerFaction.maxSoldiers * 0.36);
+    playerFaction.workers = Math.round(playerFaction.maxWorkers * 0.36);
+    playerFaction.troops = playerFaction.soldiers;
+    this.stats.peakTiles = playerFaction.tileCount;
+    this.stats.peakControlPct = this.getFactionControlPercent(playerFaction);
+    this.recomputeFactionStats(playerFaction);
+
+    // 4. RÓWNY START WSZYSTKICH NACJI AI (wyłącznie zwykły wolny ląd — zero darmowych stolic!)
+    const nationResult = this.spawnExtraNations(
+      clampedNations,
+      nextFactionId,
+      pColor.id,
+      usedNames,
+      0,
+      nationSpawnRadius
+    );
+    nextFactionId = nationResult.nextFactionId;
+    const totalNationsSpawned = nationResult.spawned;
+
+    // 5. Spawn do 200 Zwykłych Botów na wolnym lądzie (zwarte okręgi w stonowanych barwach)
+    const spawnedBots = this.spawnRegularBots(botCount, nextFactionId);
+
+    // 6. Rzadkie startowe Porty u przybrzeżnych szarych Botów (3–4 na małych/reg., 6–8 na Świat Wielka)
+    const startingBotPorts = this.spawnStartingBotPorts();
+
+    // Zainicjalizuj kolejkę rotacyjną AI
+    this.aiController.reset(this.factions);
+
+    this.pushEvent(
+      `Mecz rozpoczęty (${totalNationsSpawned} Nacji, ${spawnedGarrisons} Garnizonów, ${spawnedBots} Botów, ${startingBotPorts} Portów botów)! Ochrona: ${SPAWN_SHIELD_SECONDS}s.`,
+      'info'
+    );
+
+    return {
+      spawn: resolvedSpawn,
+      nationCount: totalNationsSpawned,
+      garrisonCount: spawnedGarrisons,
+      botCount: spawnedBots,
+      startingBotPorts,
+    };
+  }
+
+  /**
+   * Wyznacza promień okrągłego terytorium startowego dopasowany do map Cegły 5 (-12%)
+   * (6–8 px dla Gracza/Nacji, 5–6 px dla gęsto rozmieszczonych Zwykłych Botów).
+   */
+  getSpawnRadius(type = 'player') {
+    const minDim = Math.min(this.width || 720, this.height || 370);
+    const base = Math.max(6, Math.min(8, Math.round(minDim * 0.012)));
+    if (type === 'bot') {
+      return Math.max(5, Math.min(6, base - 1));
+    }
+    return base;
+  }
+
+  createFactionRecord(base) {
+    const factories = [];
+    return {
+      id: base.id,
+      type: base.type,
+      name: base.name,
+      colorHex: base.colorHex,
+      rgb: base.rgb,
+      borderRgb: base.borderRgb,
+      flagColors: base.flagColors || null,
+      tileCount: 0,
+      peakTiles: 0,
+      sumX: 0,
+      sumY: 0,
+      borderList: [],
+      borderIndex: new Map(),
+      soldiers: 0,
+      workers: 0,
+      troops: 0, // alias zsynchronizowany z soldiers dla kompatybilności
+      maxPop: 2000,
+      maxSoldiers: 1400,
+      maxWorkers: 600,
+      soldierRatio: base.soldierRatio ?? DEFAULT_SOLDIER_RATIO,
+      growthPerSec: 0,
+      soldierGrowthPerSec: 0,
+      gold: base.gold ?? 0,
+      goldPerSec: 0,
+      cities: [],
+      grandCities: [],
+      forts: [],
+      factories,
+      farms: factories, // alias kompatybilności
+      ports: [],
+      capitalId: base.capitalId || null,
+      capital: base.capital || null,
+      homeLandmark: base.homeLandmark || null,
+      homeX: base.homeX ?? null,
+      homeY: base.homeY ?? null,
+      homeRadius: base.homeRadius ?? null,
+      historicalCap: base.historicalCap || null,
+      enemiesStopped: base.enemiesStopped ?? 0,
+      lastFiredAt: -999,
+      lastDamageTextAt: -999,
+      pendingBlockedDmg: 0,
+      personality: base.personality || 'expansionist',
+      techs: new Set(),
+      activeAttackCount: 0,
+      nextThinkAt: 2.0,
+    };
+  }
+
+  /**
+   * Rozmieszcza dodatkowe Nacje (powyżej liczby historycznych stolic, aż do 80) na wolnym lądzie
+   * z bezpiecznym odstępem, pełnym okrągłym terytorium, unikalną nazwą, flagą i regionalną stolicą 2.5D.
+   */
+  spawnExtraNations(requestedCount, startFactionId, playerColorId, usedNames, colorOffset, radius) {
+    const count = Math.max(0, Math.round(Number(requestedCount) || 0));
+    if (count === 0) return { spawned: 0, nextFactionId: startFactionId };
+
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+
+    // Adaptacyjny bezpieczny dystans — maleje łagodnie przy bardzo dużej liczbie Nacji (np. 60–80)
+    const idealDist = Math.sqrt((this.totalLandPixels / Math.max(12, count + colorOffset + 4)) * 0.44);
+    let minDist = Math.max(radius * 2 + 5, Math.min(44, Math.round(idealDist)));
+
+    const placedCenters = [];
+    for (const f of this.factions.values()) {
+      if (f.tileCount > 0) {
+        placedCenters.push({ x: f.sumX / f.tileCount, y: f.sumY / f.tileCount });
+      }
+    }
+
+    let nextId = startFactionId;
+    let spawned = 0;
+    const maxAttempts = Math.max(900, count * 65);
+
+    for (let attempt = 0; attempt < maxAttempts && spawned < count; attempt += 1) {
+      // Jeśli kończy się miejsce na mniejszej mapie, delikatnie poluźnij minimalny odstęp
+      if (attempt === Math.floor(maxAttempts * 0.55) && spawned < count) {
+        minDist = Math.max(radius * 2 + 2, Math.round(minDist * 0.78));
+      }
+      const minDistSq = minDist * minDist;
+
+      const gx = radius + 2 + Math.floor(this.rng() * Math.max(1, w - (radius * 2 + 4)));
+      const gy = radius + 2 + Math.floor(this.rng() * Math.max(1, h - (radius * 2 + 4)));
+      const idx = gy * w + gx;
+      if (grid[idx] === TERRAIN.WATER || owner[idx] !== 0) continue;
+      // Nacje NIGDY nie spawnują się wewnątrz strefy Garnizonów historycznych miast!
+      if (!validateSpawnPoint(gx, gy, this.mapData).valid) continue;
+
+      let tooClose = false;
+      for (let i = 0; i < placedCenters.length; i += 1) {
+        const dx = gx - placedCenters[i].x;
+        const dy = gy - placedCenters[i].y;
+        if (dx * dx + dy * dy < minDistSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const nationId = nextId++;
+      const colorIdx = colorOffset + spawned;
+      const nColor = pickNationColor(colorIdx, playerColorId);
+      const nName = generateExtraNationName(spawned, usedNames);
+      const landmark = findNearestRegionalBuilding(
+        gx,
+        gy,
+        this.usedLandmarkIds,
+        this.mapData.config,
+        grid
+      );
+      if (landmark && !landmark.isRegionalFallback) {
+        this.usedLandmarkIds.add(landmark.id);
+      }
+
+      const personality =
+        NATION_PERSONALITIES[Math.floor(this.rng() * NATION_PERSONALITIES.length)];
+      const nationFaction = this.createFactionRecord({
+        id: nationId,
+        type: 'nation',
+        name: nName,
+        colorHex: nColor.hex,
+        rgb: nColor.rgb,
+        borderRgb: nColor.border,
+        flagColors: nColor.flag || [nColor.hex, '#f8fafc', nColor.hex],
+        gold: Math.round(500 * this.difficultyConfig.statMultiplier),
+        soldierRatio: DEFAULT_SOLDIER_RATIO,
+        personality,
+        capitalId: null,
+        capital: null,
+        homeLandmark: landmark
+          ? {
+              id: landmark.id,
+              x: gx,
+              y: gy,
+              name: `Stolica ${nName}`,
+              landmarkName: landmark.name,
+              modelType: landmark.modelType,
+            }
+          : null,
+      });
+      nationFaction.nextThinkAt = 1.8 + this.rng() * 2.4;
+      this.factions.set(nationId, nationFaction);
+
+      const claimed = this.seedCircularTerritory(nationId, gx, gy, radius);
+      if (claimed < Math.max(24, Math.round(radius * radius * 0.9))) {
+        this.clearFactionPixels(nationId);
+        this.factions.delete(nationId);
+        continue;
+      }
+
+      this.recomputeFactionStats(nationFaction);
+      nationFaction.soldiers = Math.round(nationFaction.maxSoldiers * 0.36);
+      nationFaction.workers = Math.round(nationFaction.maxWorkers * 0.36);
+      nationFaction.troops = nationFaction.soldiers;
+      placedCenters.push({ x: gx, y: gy });
+      spawned += 1;
+    }
+
+    return { spawned, nextFactionId: nextId };
+  }
+
+  /**
+   * Gęsto rozmieszcza do 200 Zwykłych Botów po całym wolnym lądzie (styl FrontWars):
+   * ciasny odstęp minimalny + progresywne luzowanie gwarantuje żywą mapę bez pustyń.
+   */
+  spawnRegularBots(requestedCount, startFactionId) {
+    const count = Math.max(0, Math.min(200, Math.round(Number(requestedCount) || 0)));
+    if (count === 0) return 0;
+
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+    const botRadius = this.getSpawnRadius('bot');
+
+    const idealDist = Math.sqrt((this.totalLandPixels / Math.max(15, count)) * 0.23);
+    let minDist = Math.max(botRadius + 4, Math.min(18, Math.round(idealDist)));
+
+    const placedCenters = [];
+    for (const f of this.factions.values()) {
+      if (f.tileCount > 0) {
+        placedCenters.push({ x: f.sumX / f.tileCount, y: f.sumY / f.tileCount });
+      }
+    }
+
+    let nextId = startFactionId;
+    let spawned = 0;
+    const maxAttempts = Math.max(2800, count * 68);
+    const relax1 = Math.floor(maxAttempts * 0.45);
+    const relax2 = Math.floor(maxAttempts * 0.75);
+
+    for (let attempt = 0; attempt < maxAttempts && spawned < count; attempt += 1) {
+      if (attempt === relax1 && spawned < count) {
+        minDist = Math.max(botRadius + 2, Math.round(minDist * 0.78));
+      } else if (attempt === relax2 && spawned < count) {
+        minDist = Math.max(botRadius + 1, Math.round(minDist * 0.74));
+      }
+      const minDistSq = minDist * minDist;
+
+      const gx = 3 + Math.floor(this.rng() * Math.max(1, w - 6));
+      const gy = 3 + Math.floor(this.rng() * Math.max(1, h - 6));
+      const idx = gy * w + gx;
+      if (grid[idx] === TERRAIN.WATER || owner[idx] !== 0) continue;
+
+      let tooClose = false;
+      for (let i = 0; i < placedCenters.length; i += 1) {
+        const dx = gx - placedCenters[i].x;
+        const dy = gy - placedCenters[i].y;
+        if (dx * dx + dy * dy < minDistSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const botId = nextId++;
+      const bColor = pickBotMutedColor(spawned);
+      const botFaction = this.createFactionRecord({
+        id: botId,
+        type: 'bot',
+        name: generateBotTribalName(spawned),
+        colorHex: bColor.hex,
+        rgb: bColor.rgb,
+        borderRgb: bColor.border,
+        gold: 0,
+        soldierRatio: 0.85,
+      });
+      botFaction.nextThinkAt = 1.6 + this.rng() * 3.4;
+      this.factions.set(botId, botFaction);
+
+      const claimed = this.seedCircularTerritory(botId, gx, gy, botRadius);
+      if (claimed < 12) {
+        this.clearFactionPixels(botId);
+        this.factions.delete(botId);
+        continue;
+      }
+
+      this.recomputeFactionStats(botFaction);
+      botFaction.soldiers = Math.round(botFaction.maxSoldiers * 0.28);
+      botFaction.workers = Math.round(botFaction.maxWorkers * 0.28);
+      botFaction.troops = botFaction.soldiers;
+      placedCenters.push({ x: gx, y: gy });
+      spawned += 1;
+    }
+
+    return spawned;
+  }
+
+  /**
+   * Rozmieszcza rzadkie startowe Porty (3–4 na małych/reg. mapach, 6–8 na Świat Wielka)
+   * u przybrzeżnych szarych Botów — ich podbicie od razu daje działający Port jeszcze przed badaniem.
+   */
+  spawnStartingBotPorts() {
+    if (!this.mapData || !this.ownerGrid) return 0;
+    const mapId = this.mapData.config?.id || 'world-small';
+    const targetCount = mapId === 'world-large' ? 7 : 4;
+    const minSpacing = Math.max(45, Math.round(Math.min(this.width, this.height) * 0.14));
+    const minSpacingSq = minSpacing * minSpacing;
+
+    const coastalBots = [];
+    for (const faction of this.factions.values()) {
+      if (faction.type !== 'bot' || faction.tileCount <= 0) continue;
+      const spot = this.findCoastalPortSpotForFaction(faction);
+      if (spot) {
+        coastalBots.push({ faction, spot });
+      }
+    }
+
+    // Deterministyczne przetasowanie kandydatów (Fisher-Yates na this.rng)
+    for (let i = coastalBots.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = coastalBots[i];
+      coastalBots[i] = coastalBots[j];
+      coastalBots[j] = tmp;
+    }
+
+    const placed = [];
+    for (let i = 0; i < coastalBots.length && placed.length < targetCount; i += 1) {
+      const { faction, spot } = coastalBots[i];
+      let tooClose = false;
+      for (let p = 0; p < placed.length; p += 1) {
+        const dx = spot.x - placed[p].x;
+        const dy = spot.y - placed[p].y;
+        if (dx * dx + dy * dy < minSpacingSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const portRec = {
+        id: `port-${this.nextBuildingId++}`,
+        type: 'port',
+        name: `Port ${faction.name}`,
+        x: spot.x,
+        y: spot.y,
+        isStartingBotPort: true,
+      };
+      faction.ports.push(portRec);
+      this.naval.onPortBuilt(this, faction, portRec);
+      placed.push(spot);
+    }
+
+    return placed.length;
+  }
+
+  clearFactionPixels(factionId) {
+    const faction = this.factions.get(factionId);
+    if (!faction || !this.ownerGrid) return;
+    const owner = this.ownerGrid;
+    for (let i = 0; i < owner.length; i += 1) {
+      if (owner[i] === factionId) {
+        owner[i] = 0;
+      }
+    }
+    faction.tileCount = 0;
+    faction.borderList.length = 0;
+    faction.borderIndex.clear();
+  }
+
+  findSafeRandomSpawn() {
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+
+    for (let attempt = 0; attempt < 900; attempt += 1) {
+      const gx = 8 + Math.floor(this.rng() * Math.max(1, w - 16));
+      const gy = 8 + Math.floor(this.rng() * Math.max(1, h - 16));
+      const idx = gy * w + gx;
+      if (grid[idx] === TERRAIN.WATER || this.ownerGrid[idx] !== 0) continue;
+      if (validateSpawnPoint(gx, gy, this.mapData).valid) {
+        return { x: gx, y: gy };
+      }
+    }
+
+    for (let y = 4; y < h - 4; y += 3) {
+      for (let x = 4; x < w - 4; x += 3) {
+        const idx = y * w + x;
+        if (grid[idx] !== TERRAIN.WATER && this.ownerGrid[idx] === 0) {
+          return { x, y };
+        }
+      }
+    }
+    return { x: Math.floor(w * 0.5), y: Math.floor(h * 0.5) };
+  }
+
+  /**
+   * Zasiewa pełne, zwarte, zaokrąglone kółko terytorium startowego na spójnym lądzie (bez dziur w środku).
+   */
+  seedCircularTerritory(factionId, startX, startY, radius = 8) {
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+
+    const sx = Math.max(0, Math.min(w - 1, Math.round(startX)));
+    const sy = Math.max(0, Math.min(h - 1, Math.round(startY)));
+    const startIdx = sy * w + sx;
+    if (grid[startIdx] === TERRAIN.WATER || owner[startIdx] !== 0) return 0;
+
+    const r = Math.max(3, Math.round(radius));
+    const rSq = (r + 0.35) * (r + 0.35);
+
+    const visited = new Set([startIdx]);
+    const queue = [startIdx];
+    let head = 0;
+    let claimed = 0;
+
+    // 4-kierunkowy BFS ograniczony ściśle do koła o promieniu r -> spójna, gładka wyspa bez dziur i bez przeskakiwania wody
+    while (head < queue.length) {
+      const idx = queue[head++];
+      if (owner[idx] !== 0 || grid[idx] === TERRAIN.WATER) continue;
+
+      this.claimPixel(idx, factionId, false);
+      claimed += 1;
+
+      const x = idx % w;
+      const y = (idx - x) / w;
+      for (let d = 0; d < 4; d += 1) {
+        const nx = x + CARDINAL_DX[d];
+        const ny = y + CARDINAL_DY[d];
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+        const dx = nx - sx;
+        const dy = ny - sy;
+        if (dx * dx + dy * dy > rSq) continue;
+        const nIdx = ny * w + nx;
+        if (visited.has(nIdx) || owner[nIdx] !== 0 || grid[nIdx] === TERRAIN.WATER) continue;
+        visited.add(nIdx);
+        queue.push(nIdx);
+      }
+    }
+
+    // Domknij ewentualne 1-pikselowe wgłębienia otoczone z 3–4 stron własnym terytorium
+    const minX = Math.max(1, sx - r - 1);
+    const maxX = Math.min(w - 2, sx + r + 1);
+    const minY = Math.max(1, sy - r - 1);
+    const maxY = Math.min(h - 2, sy + r + 1);
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        const idx = y * w + x;
+        if (owner[idx] !== 0 || grid[idx] === TERRAIN.WATER) continue;
+        let ownCount = 0;
+        if (owner[idx - 1] === factionId) ownCount += 1;
+        if (owner[idx + 1] === factionId) ownCount += 1;
+        if (owner[idx - w] === factionId) ownCount += 1;
+        if (owner[idx + w] === factionId) ownCount += 1;
+        if (ownCount >= 3) {
+          this.claimPixel(idx, factionId, false);
+          claimed += 1;
+        }
+      }
+    }
+
+    return claimed;
+  }
+
+  seedOrganicTerritory(factionId, startX, startY, radius = 8) {
+    return this.seedCircularTerritory(factionId, startX, startY, radius);
+  }
+
+  /**
+   * O(1) utrzymanie listy pikseli granicznych `borderList` + `borderIndex` dla danej komórki.
+   */
+  refreshBorderStatusAt(idx) {
+    const ownerId = this.ownerGrid[idx];
+    if (ownerId <= 0) return;
+    const faction = this.factions.get(ownerId);
+    if (!faction) return;
+
+    const w = this.width;
+    const h = this.height;
+    const x = idx % w;
+    const y = (idx - x) / w;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+
+    let isBorder = false;
+    for (let d = 0; d < 4; d += 1) {
+      const nx = x + CARDINAL_DX[d];
+      const ny = y + CARDINAL_DY[d];
+      if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+      const nIdx = ny * w + nx;
+      if (grid[nIdx] !== TERRAIN.WATER && owner[nIdx] !== ownerId) {
+        isBorder = true;
+        break;
+      }
+    }
+
+    const existingPos = faction.borderIndex.get(idx);
+    if (isBorder && existingPos === undefined) {
+      faction.borderIndex.set(idx, faction.borderList.length);
+      faction.borderList.push(idx);
+    } else if (!isBorder && existingPos !== undefined) {
+      const lastIdx = faction.borderList[faction.borderList.length - 1];
+      faction.borderList[existingPos] = lastIdx;
+      faction.borderIndex.set(lastIdx, existingPos);
+      faction.borderList.pop();
+      faction.borderIndex.delete(idx);
+    }
+  }
+
+  removeBorderEntry(faction, idx) {
+    const pos = faction.borderIndex.get(idx);
+    if (pos === undefined) return;
+    const lastIdx = faction.borderList[faction.borderList.length - 1];
+    faction.borderList[pos] = lastIdx;
+    faction.borderIndex.set(lastIdx, pos);
+    faction.borderList.pop();
+    faction.borderIndex.delete(idx);
+  }
+
+  /**
+   * Przypisuje pojedynczy piksel do frakcji, aktualizując statystyki, granice O(1) oraz dirtyPixels.
+   */
+  claimPixel(idx, newOwnerId, trackDirty = true) {
+    const prevOwnerId = this.ownerGrid[idx];
+    if (prevOwnerId === newOwnerId) return prevOwnerId;
+
+    const x = idx % this.width;
+    const y = (idx - x) / this.width;
+
+    if (prevOwnerId > 0) {
+      const prevFaction = this.factions.get(prevOwnerId);
+      if (prevFaction) {
+        prevFaction.tileCount = Math.max(0, prevFaction.tileCount - 1);
+        prevFaction.sumX -= x;
+        prevFaction.sumY -= y;
+        this.removeBorderEntry(prevFaction, idx);
+      }
+    }
+
+    this.ownerGrid[idx] = newOwnerId;
+
+    if (newOwnerId > 0) {
+      const nextFaction = this.factions.get(newOwnerId);
+      if (nextFaction) {
+        nextFaction.tileCount += 1;
+        if (nextFaction.tileCount > nextFaction.peakTiles) {
+          nextFaction.peakTiles = nextFaction.tileCount;
+        }
+        nextFaction.sumX += x;
+        nextFaction.sumY += y;
+      }
+    }
+
+    // Odśwież status graniczny dla zmienionego piksela oraz 4 sąsiadów
+    this.refreshBorderStatusAt(idx);
+    const w = this.width;
+    const h = this.height;
+    for (let d = 0; d < 4; d += 1) {
+      const nx = x + CARDINAL_DX[d];
+      const ny = y + CARDINAL_DY[d];
+      if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+        const nIdx = ny * w + nx;
+        this.refreshBorderStatusAt(nIdx);
+        if (trackDirty) this.dirtyPixels.push(nIdx);
+      }
+    }
+    if (trackDirty) {
+      this.dirtyPixels.push(idx);
+    }
+
+    return prevOwnerId;
+  }
+
+  getPlayerFaction() {
+    return this.factions.get(PLAYER_ID) || null;
+  }
+
+  getFactionAt(gridX, gridY) {
+    if (!this.ownerGrid) return null;
+    const gx = Math.floor(gridX);
+    const gy = Math.floor(gridY);
+    if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) return null;
+    const ownerId = this.ownerGrid[gy * this.width + gx];
+    if (ownerId <= 0) return null;
+    return this.factions.get(ownerId) || null;
+  }
+
+  getFactionCentroid(faction) {
+    if (!faction || faction.tileCount <= 0) return null;
+    return {
+      x: faction.sumX / faction.tileCount,
+      y: faction.sumY / faction.tileCount,
+    };
+  }
+
+  getFactionControlPercent(faction) {
+    if (!faction || faction.tileCount <= 0) return 0;
+    return (faction.tileCount / this.totalLandPixels) * 100;
+  }
+
+  getLeaderFaction() {
+    let best = null;
+    let bestTiles = 0;
+    for (const faction of this.factions.values()) {
+      if (faction.tileCount > bestTiles) {
+        bestTiles = faction.tileCount;
+        best = faction;
+      }
+    }
+    return best;
+  }
+
+  getLeaderFactionId() {
+    const leader = this.getLeaderFaction();
+    return leader ? leader.id : null;
+  }
+
+  /**
+   * Zwraca posortowaną tabelę liderów (Top N + pozycję Gracza jeśli jest poza Top N).
+   */
+  getLeaderboard(limit = 5) {
+    const alive = [];
+    for (const f of this.factions.values()) {
+      if (f.tileCount > 0 && f.type !== 'garrison') {
+        alive.push(f);
+      }
+    }
+    alive.sort((a, b) => b.tileCount - a.tileCount);
+
+    const makeRow = (f, rank) => ({
+      rank,
+      id: f.id,
+      name: f.name,
+      type: f.type,
+      colorHex: f.colorHex,
+      flagColors: f.flagColors,
+      controlPct: this.getFactionControlPercent(f),
+      gold: Math.floor(f.gold),
+      soldiers: Math.floor(f.soldiers),
+      isPlayer: f.id === PLAYER_ID,
+      isAllied:
+        f.id !== PLAYER_ID &&
+        f.type === 'nation' &&
+        this.diplomacy.isAllied(PLAYER_ID, f.id, this.elapsedSeconds),
+    });
+
+    const top = [];
+    let playerRow = null;
+    let playerRank = -1;
+
+    for (let i = 0; i < alive.length; i += 1) {
+      const f = alive[i];
+      const rank = i + 1;
+      if (i < limit) {
+        const row = makeRow(f, rank);
+        top.push(row);
+        if (f.id === PLAYER_ID) {
+          playerRow = row;
+          playerRank = rank;
+        }
+      } else if (f.id === PLAYER_ID) {
+        playerRow = makeRow(f, rank);
+        playerRank = rank;
+        break;
+      }
+    }
+
+    return {
+      top,
+      playerRow,
+      playerRank,
+      totalAlive: alive.length,
+    };
+  }
+
+  getBuildingCostForFaction(faction, type) {
+    const normType = type === 'farm' ? 'factory' : type;
+    if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
+    const mods = getTechModifiers(faction.techs);
+    const existing =
+      normType === 'city'
+        ? faction.cities.length
+        : normType === 'fort'
+          ? faction.forts.length
+          : normType === 'port'
+            ? (faction.ports || []).length
+            : faction.factories.length;
+    return computeBuildingCost(normType, existing, mods.buildingCostMult);
+  }
+
+  getBuildingLimitForFaction(faction, type) {
+    if (!faction) return 1;
+    return computeBuildingLimit(type, faction.tileCount);
+  }
+
+  getBuildingCountForFaction(faction, type) {
+    if (!faction) return 0;
+    const normType = type === 'farm' ? 'factory' : type;
+    if (normType === 'city') return faction.cities.length;
+    if (normType === 'fort') return faction.forts.length;
+    if (normType === 'port') return (faction.ports || []).length;
+    return faction.factories.length;
+  }
+
+  getNextBuildingCost(type) {
+    return this.getBuildingCostForFaction(this.getPlayerFaction(), type);
+  }
+
+  getNextCityCost() {
+    return this.getNextBuildingCost('city');
+  }
+
+  getFortRadiusForFaction(faction) {
+    const mods = getTechModifiers(faction?.techs);
+    return Math.round(FORT_BASE_RADIUS * mods.fortRangeMult);
+  }
+
+  canFactionFoundCapital(faction) {
+    if (!faction || faction.capital) return false;
+    return (
+      faction.tileCount >= this.capitalReqTiles &&
+      faction.gold >= CAPITAL_REQ_GOLD &&
+      faction.cities.length >= CAPITAL_REQ_MIN_CITIES
+    );
+  }
+
+  getCapitalProgress() {
+    const player = this.getPlayerFaction();
+    const tiles = player ? player.tileCount : 0;
+    const gold = player ? Math.floor(player.gold) : 0;
+    const cities = player ? player.cities.length : 0;
+    const founded = Boolean(player && player.capital);
+    const reqTiles = this.capitalReqTiles;
+    const canFound =
+      !founded &&
+      tiles >= reqTiles &&
+      gold >= CAPITAL_REQ_GOLD &&
+      cities >= CAPITAL_REQ_MIN_CITIES;
+
+    return {
+      founded,
+      canFound,
+      tiles,
+      reqTiles,
+      gold,
+      reqGold: CAPITAL_REQ_GOLD,
+      cities,
+      reqCities: CAPITAL_REQ_MIN_CITIES,
+      capital: player ? player.capital : null,
+    };
+  }
+
+  setSendPercent(pct) {
+    const clamped = Math.max(0.1, Math.min(1.0, Number(pct) || DEFAULT_ATTACK_PERCENT));
+    this.sendPercent = clamped;
+    return clamped;
+  }
+
+  setPlayerSoldierRatio(ratio) {
+    const player = this.getPlayerFaction();
+    if (!player) return DEFAULT_SOLDIER_RATIO;
+    const clamped = Math.max(0.2, Math.min(0.9, Number(ratio) || DEFAULT_SOLDIER_RATIO));
+    player.soldierRatio = clamped;
+    this.recomputeFactionStats(player);
+    return clamped;
+  }
+
+  togglePause() {
+    this.paused = !this.paused;
+    return this.paused;
+  }
+
+  setPaused(value) {
+    this.paused = Boolean(value);
+  }
+
+  pushEvent(text, tone = 'info') {
+    this.events.unshift({
+      id: this.nextEventId++,
+      timeSec: Math.floor(this.elapsedSeconds),
+      text,
+      tone,
+    });
+    if (this.events.length > 4) {
+      this.events.length = 4;
+    }
+  }
+
+  pushFloatingText(x, y, text, color = '#ffe07d') {
+    this.floatingTexts.push({
+      id: this.nextFloatingId++,
+      x,
+      y,
+      text,
+      color,
+      age: 0,
+      duration: 2.0,
+    });
+    if (this.floatingTexts.length > 12) {
+      this.floatingTexts.shift();
+    }
+  }
+
+  /**
+   * Zbiera łączne subtelne premie % (+2.5% do +5% za miasto) ze wszystkich podbitych historycznych Dużych Miast.
+   */
+  getFactionCityBonuses(faction) {
+    const totals = {
+      popPct: 0,
+      attackPct: 0,
+      defensePct: 0,
+      goldPct: 0,
+      regenPct: 0,
+      tradePct: 0,
+      cities: [],
+    };
+    if (!faction || !Array.isArray(faction.grandCities)) return totals;
+    for (let i = 0; i < faction.grandCities.length; i += 1) {
+      const gc = faction.grandCities[i];
+      const b = gc.cityBonus;
+      if (b) {
+        if (b.popPct) totals.popPct += b.popPct;
+        if (b.attackPct) totals.attackPct += b.attackPct;
+        if (b.defensePct) totals.defensePct += b.defensePct;
+        if (b.goldPct) totals.goldPct += b.goldPct;
+        if (b.regenPct) totals.regenPct += b.regenPct;
+        if (b.tradePct) totals.tradePct += b.tradePct;
+      }
+      totals.cities.push({
+        id: gc.id,
+        name: gc.name,
+        label: gc.cityBonusLabel || formatCityBonusLabel(gc.cityBonus),
+      });
+    }
+    return totals;
+  }
+
+  getUpgradedGrandCityLimit(faction) {
+    if (!faction) return 0;
+    const pct = this.getFactionControlPercent(faction);
+    return Math.max(1, Math.floor(pct / GRAND_CITY_LAND_PCT_STEP));
+  }
+
+  countUpgradedGrandCities(faction) {
+    if (!faction || !Array.isArray(faction.cities)) return 0;
+    let count = 0;
+    for (let i = 0; i < faction.cities.length; i += 1) {
+      if (faction.cities[i].isGrandCity) count += 1;
+    }
+    return count;
+  }
+
+  getCityUpgradeCostForFaction(faction) {
+    const mods = getTechModifiers(faction?.techs);
+    const existing = this.countUpgradedGrandCities(faction);
+    const raw = GRAND_CITY_UPGRADE_COST * Math.pow(1.45, existing) * mods.buildingCostMult;
+    return Math.round(raw / 50) * 50;
+  }
+
+  canUpgradeCityToGrandCity(factionId, cityId) {
+    const faction = this.factions.get(factionId);
+    if (!faction || faction.tileCount <= 0) return { ok: false, reason: 'no-faction' };
+    const city = faction.cities.find((c) => c.id === cityId);
+    if (!city) return { ok: false, reason: 'not-found' };
+    if (city.isGrandCity) return { ok: false, reason: 'already-upgraded' };
+
+    const used = this.countUpgradedGrandCities(faction);
+    const limit = this.getUpgradedGrandCityLimit(faction);
+    const cost = this.getCityUpgradeCostForFaction(faction);
+    if (used >= limit) {
+      return {
+        ok: false,
+        reason: 'limit',
+        used,
+        limit,
+        cost,
+        message: `Limit ulepszonych Dużych Miast (${used}/${limit}) — 1 na każde ${GRAND_CITY_LAND_PCT_STEP}% mapy`,
+      };
+    }
+    if (faction.gold < cost) {
+      return {
+        ok: false,
+        reason: 'gold',
+        used,
+        limit,
+        cost,
+        message: `Za mało złota (wymagane ${formatGold(cost)})`,
+      };
+    }
+    return { ok: true, city, used, limit, cost };
+  }
+
+  upgradeCityToGrandCity(factionId, cityId) {
+    const check = this.canUpgradeCityToGrandCity(factionId, cityId);
+    if (!check.ok) return check;
+
+    const faction = this.factions.get(factionId);
+    const city = check.city;
+    faction.gold -= check.cost;
+    city.isGrandCity = true;
+    city.isHistorical = false;
+    city.resourceMultiplier = 1.5;
+    if (!city.name.startsWith('Duże ')) {
+      city.name = `Duże ${city.name}`;
+    }
+
+    this.recomputeFactionStats(faction);
+    if (factionId === PLAYER_ID) {
+      this.stats.buildingsBuilt += 1;
+      this.pushFloatingText(city.x, city.y, '🏛 Duże Miasto!', '#7dd3fc');
+      this.pushEvent(
+        `Ulepszono ${city.name} (2.75× limit populacji, wyższy dochód z pociągów i zasobów ×1.5)!`,
+        'city'
+      );
+    }
+    return { ok: true, city, cost: check.cost };
+  }
+
+  recomputeFactionStats(faction) {
+    if (!faction) return;
+    const mods = getTechModifiers(faction.techs);
+    const cityBonuses = this.getFactionCityBonuses(faction);
+    const hasCap = Boolean(faction.capital);
+
+    let aiPopMult = 1.0;
+    let aiGrowthMult = 1.0;
+    if (faction.type === 'bot') {
+      aiPopMult = BOT_FACTION_CONFIG.maxPopMultiplier * this.difficultyConfig.statMultiplier;
+      aiGrowthMult = BOT_FACTION_CONFIG.growthMultiplier * this.difficultyConfig.statMultiplier;
+    } else if (faction.type === 'nation') {
+      aiPopMult = NATION_FACTION_CONFIG.maxPopMultiplier * this.difficultyConfig.statMultiplier;
+      aiGrowthMult = NATION_FACTION_CONFIG.growthMultiplier * this.difficultyConfig.statMultiplier;
+    } else if (faction.type === 'garrison') {
+      const tierMult =
+        faction.historicalCap?.tier === 1 ? 1.25 : faction.historicalCap?.tier === 2 ? 1.08 : 0.96;
+      aiPopMult = 2.75 * tierMult * Math.max(0.85, this.difficultyConfig.statMultiplier);
+      aiGrowthMult = GARRISON_FACTION_CONFIG.regenMultiplier * Math.max(0.85, this.difficultyConfig.statMultiplier);
+    }
+
+    let regularCityCount = 0;
+    let upgradedGrandCount = 0;
+    for (let i = 0; i < faction.cities.length; i += 1) {
+      if (faction.cities[i].isGrandCity) upgradedGrandCount += 1;
+      else regularCityCount += 1;
+    }
+    const historicalGrandCount = (faction.grandCities || []).length;
+    const totalGrandCities = historicalGrandCount + upgradedGrandCount;
+
+    faction.maxPop = computeMaxPop(
+      faction.tileCount,
+      regularCityCount,
+      hasCap,
+      mods.maxPopMult * (1 + cityBonuses.popPct) * aiPopMult,
+      totalGrandCities
+    );
+    faction.maxSoldiers = Math.max(100, Math.round(faction.maxPop * faction.soldierRatio));
+    faction.maxWorkers = Math.max(0, faction.maxPop - faction.maxSoldiers);
+
+    const totalPop = faction.soldiers + faction.workers;
+    faction.growthPerSec = computeTroopGrowthPerSec(
+      totalPop,
+      faction.maxPop,
+      hasCap,
+      mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult
+    );
+    faction.soldierGrowthPerSec = faction.growthPerSec * faction.soldierRatio;
+    faction.goldPerSec =
+      faction.type === 'garrison'
+        ? 0
+        : computeGoldPerSec(
+            faction.tileCount,
+            faction.workers,
+            faction.factories.length,
+            hasCap,
+            mods.workerGoldMult * (1 + cityBonuses.goldPct),
+            totalGrandCities
+          );
+    faction.troops = faction.soldiers;
+  }
+
+  recomputePlayerStats() {
+    this.recomputeFactionStats(this.getPlayerFaction());
+  }
+
+  /**
+   * Kupuje badanie z Drzewka Badań (w tym wczesną technologię „Żegluga i Porty” wymagającą 1 Miasta)
+   * dla dowolnej frakcji (Gracza lub Nacji AI).
+   */
+  unlockTechForFaction(factionId, techId) {
+    const faction = this.factions.get(factionId);
+    if (!faction || faction.tileCount <= 0) {
+      return { ok: false, message: 'Brak aktywnej frakcji' };
+    }
+
+    const totalPop = faction.soldiers + faction.workers;
+    const check = canUnlockTech(
+      techId,
+      faction.techs,
+      faction.gold,
+      Boolean(faction.capital),
+      totalPop,
+      faction.cities.length
+    );
+    if (!check.ok) {
+      const reasonText =
+        check.reason === 'no-city'
+          ? 'Wymaga zbudowania min. 1 zwykłego Miasta'
+          : check.reason === 'no-capital'
+            ? 'Wymaga założenia własnej Stolicy'
+            : check.reason === 'insufficient-gold'
+              ? 'Za mało złota na to badanie'
+              : check.reason === 'insufficient-pop'
+                ? 'Za mało ludności na przeprowadzenie badania'
+                : 'Badanie niedostępne';
+      return { ok: false, reason: check.reason, message: reasonText };
+    }
+
+    const popPct = check.node.popCostPct || 0;
+    const lostSoldiers = Math.floor(faction.soldiers * popPct);
+    const lostWorkers = Math.floor(faction.workers * popPct);
+    faction.gold -= check.node.cost;
+    faction.soldiers = Math.max(0, faction.soldiers - lostSoldiers);
+    faction.workers = Math.max(0, faction.workers - lostWorkers);
+    faction.techs.add(techId);
+    this.recomputeFactionStats(faction);
+
+    if (factionId === PLAYER_ID) {
+      this.stats.techsResearched += 1;
+      const pctLabel = Math.round(popPct * 100);
+      this.pushEvent(
+        `Zbadano: ${check.node.name} (-${pctLabel}% ludności, ${check.node.summary}).`,
+        'tech'
+      );
+    }
+    return { ok: true, node: check.node, lostPop: lostSoldiers + lostWorkers };
+  }
+
+  unlockPlayerTech(techId) {
+    return this.unlockTechForFaction(PLAYER_ID, techId);
+  }
+
+  // --- Akcje Dyplomatyczne gracza (wywoływane z panelu PPM i paska ofert) ---
+
+  proposeAllianceToNation(targetId) {
+    const player = this.getPlayerFaction();
+    const target = this.factions.get(targetId);
+    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+      return { ok: false, message: 'Sojusz można zawrzeć wyłącznie z Nacją' };
+    }
+
+    if (this.diplomacy.isAllied(PLAYER_ID, targetId, this.elapsedSeconds)) {
+      return { ok: false, message: 'Już macie aktywny sojusz' };
+    }
+
+    const evalRes = this.diplomacy.evaluateAllianceAcceptance(
+      player,
+      target,
+      this.elapsedSeconds,
+      this.difficultyConfig.aggression
+    );
+    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
+    rel.lastProposalAt = this.elapsedSeconds;
+
+    if (evalRes.accepted) {
+      this.diplomacy.formAlliance(PLAYER_ID, targetId, this.elapsedSeconds);
+      // Anuluj ewentualne ataki pomiędzy nowymi sojusznikami i odśwież zielony akcent wspólnej granicy
+      this.cancelMutualAttacks(PLAYER_ID, targetId);
+      this.fullOverlayDirty = true;
+      this.pushEvent(`Zawarto 5-minutowy sojusz z: ${target.name}!`, 'diplomacy');
+      return { ok: true, accepted: true, message: `${target.name} zaakceptowała sojusz!` };
+    }
+
+    const reasonMsg =
+      evalRes.reason === 'at-war'
+        ? `${target.name} odrzuca sojusz — jesteście w stanie wojny (wyślij złoto lub wojsko).`
+        : `${target.name} odrzuciła propozycję sojuszu (popraw relacje darowizną).`;
+    this.pushEvent(reasonMsg, 'info');
+    return { ok: true, accepted: false, message: reasonMsg };
+  }
+
+  breakAllianceWithNation(targetId) {
+    const target = this.factions.get(targetId);
+    if (!target) return { ok: false };
+    const broken = this.diplomacy.breakAlliance(PLAYER_ID, targetId, this.elapsedSeconds);
+    if (broken) {
+      this.fullOverlayDirty = true;
+      this.pushEvent(`Zerwano sojusz z: ${target.name}.`, 'warning');
+      return { ok: true };
+    }
+    return { ok: false };
+  }
+
+  sendTroopsToNation(targetId, percent) {
+    const player = this.getPlayerFaction();
+    const target = this.factions.get(targetId);
+    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+      return { ok: false, message: 'Nieprawidłowy odbiorca' };
+    }
+    const pct = Math.max(0.1, Math.min(1.0, Number(percent) || 0.25));
+    const amount = Math.floor(player.soldiers * pct);
+    if (amount < 25) {
+      return { ok: false, message: 'Za mało żołnierzy do wysłania' };
+    }
+
+    player.soldiers = Math.max(0, player.soldiers - amount);
+    target.soldiers = Math.min(target.maxSoldiers * 1.15, target.soldiers + amount);
+    this.recomputeFactionStats(player);
+    this.recomputeFactionStats(target);
+
+    const attitudeBoost = Math.round(10 + pct * 22);
+    this.diplomacy.adjustAttitude(PLAYER_ID, targetId, attitudeBoost);
+    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
+    if (rel.status === 'war' && rel.attitude >= 15) {
+      rel.status = 'neutral';
+    }
+
+    this.pushEvent(
+      `Wysłano ${formatTroops(amount)} żołnierzy do ${target.name} (+${attitudeBoost} relacji).`,
+      'diplomacy'
+    );
+    return { ok: true, amount, attitudeBoost };
+  }
+
+  sendGoldToNation(targetId, percent) {
+    const player = this.getPlayerFaction();
+    const target = this.factions.get(targetId);
+    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+      return { ok: false, message: 'Nieprawidłowy odbiorca' };
+    }
+    const pct = Math.max(0.1, Math.min(1.0, Number(percent) || 0.25));
+    const amount = Math.floor(player.gold * pct);
+    if (amount < 20) {
+      return { ok: false, message: 'Za mało złota do wysłania' };
+    }
+
+    player.gold = Math.max(0, player.gold - amount);
+    target.gold += amount;
+
+    const attitudeBoost = Math.round(14 + pct * 30);
+    this.diplomacy.adjustAttitude(PLAYER_ID, targetId, attitudeBoost);
+    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
+    if (rel.status === 'war' && rel.attitude >= 10) {
+      rel.status = 'neutral';
+    }
+
+    this.pushEvent(
+      `Przekazano ${formatGold(amount)} złota do ${target.name} (+${attitudeBoost} relacji).`,
+      'diplomacy'
+    );
+    return { ok: true, amount, attitudeBoost };
+  }
+
+  respondToAllianceOffer(offerId, accept) {
+    const res = this.diplomacy.resolveOffer(offerId, accept, this.elapsedSeconds);
+    if (!res) return false;
+    const nation = this.factions.get(res.offer.fromId);
+    const name = nation ? nation.name : 'Nacja';
+    if (accept) {
+      this.cancelMutualAttacks(PLAYER_ID, res.offer.fromId);
+      this.fullOverlayDirty = true;
+      this.pushEvent(`Zaakceptowano 5-minutowy sojusz z: ${name}!`, 'diplomacy');
+    } else {
+      this.pushEvent(`Odrzucono propozycję sojuszu od: ${name}.`, 'info');
+    }
+    return true;
+  }
+
+  cancelMutualAttacks(idA, idB) {
+    for (let i = this.attacks.length - 1; i >= 0; i -= 1) {
+      const a = this.attacks[i];
+      if (
+        (a.attackerId === idA && a.targetOwnerId === idB) ||
+        (a.attackerId === idB && a.targetOwnerId === idA)
+      ) {
+        this.cancelAttack(a.id);
+      }
+    }
+  }
+
+  // --- Ataki i ekspansja (Gracz + AI, 8-kierunkowy organiczny BFS) ---
+
+  launchExpansionAttack(clickX, clickY) {
+    return this.launchAttackForFaction(PLAYER_ID, clickX, clickY, this.sendPercent);
+  }
+
+  launchAttackForFaction(attackerId, clickX, clickY, sendPct) {
+    if (!this.active || !this.mapData || !this.ownerGrid || this.matchResult !== 'none') {
+      return { ok: false, message: 'Mecz nie jest aktywny' };
+    }
+    const attacker = this.factions.get(attackerId);
+    if (!attacker || attacker.tileCount === 0) {
+      return { ok: false, message: 'Brak terytorium' };
+    }
+
+    const gx = Math.floor(clickX);
+    const gy = Math.floor(clickY);
+    if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) {
+      return { ok: false, message: 'Kliknij ląd na mapie' };
+    }
+
+    const idx = gy * this.width + gx;
+    if (this.mapData.grid[idx] === TERRAIN.WATER) {
+      return { ok: false, message: 'Kliknij wybrzeże lub ląd za wodą, aby wysłać desant morski' };
+    }
+
+    const targetOwnerId = this.ownerGrid[idx];
+    if (targetOwnerId === attackerId) {
+      return { ok: false, reason: 'own-land', message: '' };
+    }
+
+    // Sprawdź sojusz
+    if (targetOwnerId > 0 && this.diplomacy.isAllied(attackerId, targetOwnerId, this.elapsedSeconds)) {
+      return {
+        ok: false,
+        reason: 'allied',
+        message: 'Nie możesz atakować Sojusznika (PPM: Dyplomacja)',
+      };
+    }
+
+    // 30-sekundowa ochrona startowa gracza przed atakiem AI
+    if (targetOwnerId === PLAYER_ID && attackerId !== PLAYER_ID && this.spawnShieldRemaining > 0) {
+      return { ok: false, reason: 'shield', message: '' };
+    }
+
+    const troopsToSend = Math.floor(attacker.soldiers * sendPct);
+    const minTroops = attackerId === PLAYER_ID ? 25 : 35;
+    if (troopsToSend < minTroops) {
+      return { ok: false, message: `Za mało żołnierzy do ataku (min. ${minTroops})` };
+    }
+
+    const targetFaction = targetOwnerId > 0 ? this.factions.get(targetOwnerId) : null;
+
+    // 1. KONTRATAK / STARCIE BEZPOŚREDNIE (FrontWars-style):
+    // Jeśli kliknięty wróg aktualnie nas atakuje, wojska najpierw ścierają się bezpośrednio z jego falą!
+    let remainingTroops = troopsToSend;
+    let clashed = false;
+    let incomingWiped = false;
+
+    if (targetOwnerId > 0) {
+      const incomingIdx = this.attacks.findIndex(
+        (a) => a.attackerId === targetOwnerId && a.targetOwnerId === attackerId && a.troopsRemaining > 0
+      );
+      if (incomingIdx !== -1) {
+        const incoming = this.attacks[incomingIdx];
+        attacker.soldiers = Math.max(0, attacker.soldiers - troopsToSend);
+        clashed = true;
+
+        const atkMods = getTechModifiers(attacker.techs);
+        const incMods = getTechModifiers(targetFaction?.techs);
+        const powerRatio = atkMods.attackPowerMult / Math.max(0.5, incMods.attackPowerMult);
+
+        const dmgToIncoming = Math.min(incoming.troopsRemaining, troopsToSend * powerRatio);
+        const costToAttacker = Math.min(troopsToSend, incoming.troopsRemaining / powerRatio);
+
+        incoming.troopsRemaining = Math.max(0, incoming.troopsRemaining - dmgToIncoming);
+        remainingTroops = Math.floor(troopsToSend - costToAttacker);
+
+        if (incoming.troopsRemaining < 4) {
+          this.clearAttackFront(incoming);
+          this.attacks.splice(incomingIdx, 1);
+          if (targetFaction) {
+            targetFaction.activeAttackCount = Math.max(0, targetFaction.activeAttackCount - 1);
+          }
+          incomingWiped = true;
+          if (attackerId === PLAYER_ID && targetFaction) {
+            this.pushEvent(`Odparto ofensywę ${targetFaction.name}!`, 'info');
+          }
+        } else if (attackerId === PLAYER_ID && targetFaction) {
+          this.pushEvent(
+            `Kontratak osłabił falę ${targetFaction.name} (-${formatTroops(dmgToIncoming)}).`,
+            'info'
+          );
+        }
+
+        if (remainingTroops < 15) {
+          if (remainingTroops > 0) {
+            attacker.soldiers += remainingTroops;
+          }
+          if (attackerId === PLAYER_ID) {
+            this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
+          }
+          this.recomputeFactionStats(attacker);
+          return {
+            ok: true,
+            clashed: true,
+            incomingWiped,
+            reinforced: false,
+            attack: null,
+          };
+        }
+      }
+    }
+
+    // 2. Sprawdź, czy cel leży za barierą wodną (wyspa / inny kontynent) — także dla terenu neutralnego
+    const borderSeeds = this.collectTargetBorderSeeds(attacker, targetOwnerId, gx, gy);
+    let wantsOverseasLanding = borderSeeds.length === 0;
+    if (!wantsOverseasLanding && targetOwnerId === 0 && borderSeeds.length > 0 && borderSeeds[0].dist >= 8) {
+      const bestIdx = borderSeeds[0].idx;
+      const bestX = bestIdx % this.width;
+      const bestY = (bestIdx - bestX) / this.width;
+      if (hasSeaBarrierBetween(this.mapData.grid, this.width, this.height, bestX, bestY, gx, gy)) {
+        wantsOverseasLanding = true;
+      }
+    }
+
+    if (wantsOverseasLanding && !clashed) {
+      const navalRes = this.naval.launchTransport(
+        this,
+        attacker,
+        targetOwnerId,
+        gx,
+        gy,
+        remainingTroops
+      );
+      if (navalRes.ok) {
+        attacker.soldiers = Math.max(0, attacker.soldiers - remainingTroops);
+        this.recomputeFactionStats(attacker);
+
+        if (targetFaction && (attackerId === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
+          this.diplomacy.markWar(attackerId, targetOwnerId, this.elapsedSeconds);
+        }
+
+        if (attackerId === PLAYER_ID) {
+          this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
+          const portNote = navalRes.transport.fromPort ? ' (+35% prędkości z Portu)' : '';
+          this.pushEvent(
+            `⚓ Wysłano desant morski (${formatTroops(remainingTroops)}) → ${navalRes.transport.targetLabel}${portNote}.`,
+            'info'
+          );
+        }
+
+        return {
+          ok: true,
+          naval: true,
+          transport: navalRes.transport,
+          clashed: false,
+          reinforced: false,
+          attack: null,
+        };
+      }
+      if (borderSeeds.length === 0) {
+        return {
+          ok: false,
+          reason: navalRes.reason || 'no-route',
+          message: navalRes.message || 'Brak połączenia lądowego ani drogi wodnej do celu',
+        };
+      }
+    }
+
+    // 3. WZMOCNIENIE ISTNIEJĄCEGO FRONTU (REINFORCE — 1 front na tego samego wroga/neutralny cel):
+    const existingAttack = this.attacks.find(
+      (a) => a.attackerId === attackerId && a.targetOwnerId === targetOwnerId
+    );
+    if (existingAttack) {
+      if (!clashed) {
+        attacker.soldiers = Math.max(0, attacker.soldiers - remainingTroops);
+      }
+      if (attackerId === PLAYER_ID) {
+        this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
+      }
+      this.recomputeFactionStats(attacker);
+
+      existingAttack.troopsRemaining += remainingTroops;
+      existingAttack.initialTroops += remainingTroops;
+      existingAttack.originX = gx;
+      existingAttack.originY = gy;
+
+      for (let i = 0; i < borderSeeds.length; i += 1) {
+        const seed = borderSeeds[i];
+        if (!existingAttack.inFrontier.has(seed.idx)) {
+          existingAttack.inFrontier.add(seed.idx);
+          existingAttack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+          this.addFrontPixel(existingAttack, seed.idx);
+        }
+      }
+
+      return { ok: true, clashed, incomingWiped, reinforced: true, attack: existingAttack };
+    }
+
+    // 4. NOWY FRONT ATAKU: brak bezpośredniej granicy po starciu kontrataku
+    if (borderSeeds.length === 0) {
+      if (clashed && remainingTroops > 0) {
+        attacker.soldiers += remainingTroops;
+        if (attackerId === PLAYER_ID) {
+          this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
+        }
+        this.recomputeFactionStats(attacker);
+        return { ok: true, clashed: true, incomingWiped, reinforced: false, attack: null };
+      }
+      return {
+        ok: false,
+        reason: 'no-route',
+        message: 'Brak połączenia lądowego ani drogi wodnej do celu',
+      };
+    }
+
+    if (!clashed) {
+      attacker.soldiers = Math.max(0, attacker.soldiers - remainingTroops);
+    }
+    if (attackerId === PLAYER_ID) {
+      this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
+    }
+    attacker.activeAttackCount += 1;
+    this.recomputeFactionStats(attacker);
+
+    if (targetFaction && (attackerId === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
+      this.diplomacy.markWar(attackerId, targetOwnerId, this.elapsedSeconds);
+    }
+
+    const attackId = this.nextAttackId++;
+    const attack = {
+      id: attackId,
+      attackerId,
+      targetOwnerId,
+      targetLabel: targetFaction ? targetFaction.name : 'Teren neutralny',
+      originX: gx,
+      originY: gy,
+      troopsRemaining: remainingTroops,
+      initialTroops: remainingTroops,
+      frontier: new FrontierMinHeap(),
+      inFrontier: new Set(),
+      frontPixels: new Set(),
+      frontSumX: 0,
+      frontSumY: 0,
+      stepCarry: 0,
+    };
+
+    for (let i = 0; i < borderSeeds.length; i += 1) {
+      const seed = borderSeeds[i];
+      if (!attack.inFrontier.has(seed.idx)) {
+        attack.inFrontier.add(seed.idx);
+        attack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+        this.addFrontPixel(attack, seed.idx);
+      }
+    }
+
+    this.attacks.push(attack);
+    return { ok: true, clashed, incomingWiped, reinforced: false, attack };
+  }
+
+  /**
+   * Oblicza priorytet pola w kolejce frontu (niższy = przejęty wcześniej):
+   * - Minimalny szum (0.35), brak kolczastej szachownicy.
+   * - Silny bonus za wklęsłości (pola przylegające do 2–4 własnych pikseli są wypełniane natychmiast!).
+   */
+  computeFrontierScore(nx, ny, nextDepth, attackerId, originX, originY) {
+    const w = this.width;
+    const h = this.height;
+    const owner = this.ownerGrid;
+
+    let ownCardinal = 0;
+    if (nx > 0 && owner[ny * w + (nx - 1)] === attackerId) ownCardinal += 1;
+    if (nx + 1 < w && owner[ny * w + (nx + 1)] === attackerId) ownCardinal += 1;
+    if (ny > 0 && owner[(ny - 1) * w + nx] === attackerId) ownCardinal += 1;
+    if (ny + 1 < h && owner[(ny + 1) * w + nx] === attackerId) ownCardinal += 1;
+
+    let ownDiag = 0;
+    if (nx > 0 && ny > 0 && owner[(ny - 1) * w + (nx - 1)] === attackerId) ownDiag += 1;
+    if (nx + 1 < w && ny > 0 && owner[(ny - 1) * w + (nx + 1)] === attackerId) ownDiag += 1;
+    if (nx > 0 && ny + 1 < h && owner[(ny + 1) * w + (nx - 1)] === attackerId) ownDiag += 1;
+    if (nx + 1 < w && ny + 1 < h && owner[(ny + 1) * w + (nx + 1)] === attackerId) ownDiag += 1;
+
+    const distToOrigin = Math.hypot(nx - originX, ny - originY);
+    return (
+      nextDepth * 1.0 +
+      distToOrigin * 0.25 +
+      spatialNoise(nx, ny) * 0.35 -
+      (ownCardinal * 2.15 + ownDiag * 0.55)
+    );
+  }
+
+  isInsideGarrisonHomeCircle(faction, x, y) {
+    if (!faction || faction.type !== 'garrison') return true;
+    const r = (faction.homeRadius || 14) + 0.35;
+    const dx = x - faction.homeX;
+    const dy = y - faction.homeY;
+    return dx * dx + dy * dy <= r * r;
+  }
+
+  /**
+   * Zbiera graniczne pola celu przylegające bezpośrednio do atakującego:
+   * - Dla Garnizonu Miasta: ściśle przycięte do pierwotnego okręgu `homeRadius` (nigdy nie wychodzi poza swój okrąg!).
+   * - Dla wrogiej frakcji: pełny aktywny front wzdłuż wspólnej granicy (do 260 pikseli najbliżej kliku).
+   * - Dla neutralnego lądu: gładki łuk od strony kliknięcia.
+   */
+  collectTargetBorderSeeds(attacker, targetOwnerId, targetX, targetY) {
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+    const border = attacker.borderList;
+    const seen = new Set();
+    const candidates = [];
+    const isGarrison = attacker.type === 'garrison';
+
+    const stride = border.length > 3500 ? Math.ceil(border.length / 3500) : 1;
+
+    for (let i = 0; i < border.length; i += stride) {
+      const bIdx = border[i];
+      const bx = bIdx % w;
+      const by = (bIdx - bx) / w;
+
+      for (let d = 0; d < 4; d += 1) {
+        const nx = bx + CARDINAL_DX[d];
+        const ny = by + CARDINAL_DY[d];
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+        if (isGarrison && !this.isInsideGarrisonHomeCircle(attacker, nx, ny)) continue;
+        const nIdx = ny * w + nx;
+        if (seen.has(nIdx) || grid[nIdx] === TERRAIN.WATER || owner[nIdx] !== targetOwnerId) {
+          continue;
+        }
+        seen.add(nIdx);
+        const dist = Math.hypot(nx - targetX, ny - targetY);
+        const score = this.computeFrontierScore(nx, ny, 0, attacker.id, targetX, targetY);
+        candidates.push({ idx: nIdx, dist, score });
+      }
+    }
+
+    if (candidates.length === 0) return [];
+    candidates.sort((a, b) => a.dist - b.dist);
+
+    if (targetOwnerId > 0) {
+      // Atak celowany na wroga: obejmuj całą wspólną granicę (do 260 pikseli) dla realistycznego frontu FrontWars
+      return candidates.slice(0, 260);
+    }
+
+    const minDist = candidates[0].dist;
+    const maxDist = minDist + 42;
+    const picked = [];
+    for (let i = 0; i < candidates.length && picked.length < 110; i += 1) {
+      if (i < 16 || candidates[i].dist <= maxDist) {
+        picked.push(candidates[i]);
+      }
+    }
+    return picked;
+  }
+
+  addFrontPixel(attack, idx) {
+    if (attack.frontPixels.has(idx)) return;
+    attack.frontPixels.add(idx);
+    const x = idx % this.width;
+    const y = (idx - x) / this.width;
+    attack.frontSumX += x;
+    attack.frontSumY += y;
+    this.frontGrid[idx] = Math.min(255, this.frontGrid[idx] + 1);
+    this.dirtyPixels.push(idx);
+  }
+
+  removeFrontPixel(attack, idx) {
+    if (!attack.frontPixels.has(idx)) return;
+    attack.frontPixels.delete(idx);
+    const x = idx % this.width;
+    const y = (idx - x) / this.width;
+    attack.frontSumX -= x;
+    attack.frontSumY -= y;
+    if (this.frontGrid[idx] > 0) {
+      this.frontGrid[idx] -= 1;
+    }
+    this.dirtyPixels.push(idx);
+  }
+
+  clearAttackFront(attack) {
+    for (const idx of attack.frontPixels) {
+      if (this.frontGrid[idx] > 0) {
+        this.frontGrid[idx] -= 1;
+      }
+      this.dirtyPixels.push(idx);
+    }
+    attack.frontPixels.clear();
+    attack.frontSumX = 0;
+    attack.frontSumY = 0;
+  }
+
+  cancelAttack(attackId) {
+    const index = this.attacks.findIndex((a) => a.id === attackId);
+    if (index === -1) return { ok: false, refunded: 0 };
+
+    const [attack] = this.attacks.splice(index, 1);
+    this.clearAttackFront(attack);
+
+    const attacker = this.factions.get(attack.attackerId);
+    const refunded = Math.max(0, Math.floor(attack.troopsRemaining));
+    if (attacker) {
+      attacker.activeAttackCount = Math.max(0, attacker.activeAttackCount - 1);
+      if (refunded > 0) {
+        attacker.soldiers = Math.min(
+          Math.max(attacker.maxSoldiers, attacker.soldiers + refunded),
+          attacker.soldiers + refunded
+        );
+      }
+      this.recomputeFactionStats(attacker);
+    }
+
+    return { ok: true, refunded };
+  }
+
+  cancelNavalTransport(transportId) {
+    return this.naval.cancelTransport(this, transportId);
+  }
+
+  /**
+   * Lądowanie Statku Transportowego na wybrzeżu docelowym:
+   * otwiera mały, półokrągły przyczółek lądowy (4–5 px) i przekształca resztę wojska
+   * w zwykłą, aktywną falę ataku lądowego na cel.
+   */
+  executeNavalBeachhead(transport) {
+    if (!this.active || !this.mapData || !this.ownerGrid || !transport) return false;
+    const attacker = this.factions.get(transport.ownerId);
+    if (!attacker || attacker.tileCount <= 0) return false;
+
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+
+    const lx = Math.max(0, Math.min(w - 1, Math.round(transport.targetLandX)));
+    const ly = Math.max(0, Math.min(h - 1, Math.round(transport.targetLandY)));
+    const startIdx = ly * w + lx;
+    if (grid[startIdx] === TERRAIN.WATER) return false;
+
+    const currentTargetOwner = owner[startIdx];
+    // Jeśli w międzyczasie pole należy do sojusznika, zwróć wojsko
+    if (
+      currentTargetOwner > 0 &&
+      currentTargetOwner !== attacker.id &&
+      this.diplomacy.isAllied(attacker.id, currentTargetOwner, this.elapsedSeconds)
+    ) {
+      attacker.soldiers = Math.min(
+        Math.max(attacker.maxSoldiers, attacker.soldiers + transport.troops),
+        attacker.soldiers + transport.troops
+      );
+      this.recomputeFactionStats(attacker);
+      return false;
+    }
+
+    // Jeśli przyczółek jest już własny, wzmocnij żołnierzy i spróbuj rozlać w głąb wyspy
+    const targetOwnerId =
+      currentTargetOwner === attacker.id ? transport.targetOwnerId : currentTargetOwner;
+    const targetFaction = targetOwnerId > 0 ? this.factions.get(targetOwnerId) : null;
+
+    if (targetFaction && (attacker.id === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
+      this.diplomacy.markWar(attacker.id, targetOwnerId, this.elapsedSeconds);
+    }
+
+    let troopsLeft = Math.max(0, transport.troops);
+    const atkMods = getTechModifiers(attacker.techs);
+
+    // 1. Zajmij mały półokrągły przyczółek na wybrzeżu (promień 4.5 px, do 30 pikseli)
+    const r = 4.5;
+    const rSq = r * r;
+    const visited = new Set([startIdx]);
+    const queue = [startIdx];
+    let head = 0;
+    let beachheadClaimed = 0;
+
+    while (head < queue.length && beachheadClaimed < 30 && troopsLeft >= 4) {
+      const idx = queue[head++];
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (grid[idx] === TERRAIN.WATER) continue;
+
+      const cellOwner = owner[idx];
+      if (cellOwner !== attacker.id) {
+        if (
+          cellOwner > 0 &&
+          this.diplomacy.isAllied(attacker.id, cellOwner, this.elapsedSeconds)
+        ) {
+          continue;
+        }
+        const isHighland = grid[idx] === TERRAIN.HIGHLAND;
+        let pixelCost = isHighland ? 6.5 : 3.4;
+        if (cellOwner > 0) {
+          const def = this.factions.get(cellOwner);
+          if (def && def.tileCount > 0) {
+            const fortMult = this.getFortDefenseMultiplierAt(def, x, y);
+            const defDensity = def.soldiers / Math.max(40, def.tileCount);
+            pixelCost = Math.max(3.5, (3.2 + defDensity * 1.1) * fortMult / atkMods.attackPowerMult);
+            const defLoss = Math.min(def.soldiers, Math.max(1.2, defDensity * 0.85));
+            def.soldiers = Math.max(0, def.soldiers - defLoss);
+            def.troops = def.soldiers;
+            this.handleBuildingCaptureAt(x, y, attacker, def);
+          }
+        }
+        if (troopsLeft < pixelCost && beachheadClaimed > 0) break;
+        troopsLeft = Math.max(0, troopsLeft - pixelCost);
+        const prevOwner = this.claimPixel(idx, attacker.id, true);
+        beachheadClaimed += 1;
+        if (prevOwner > 0) {
+          const victim = this.factions.get(prevOwner);
+          if (victim && victim.tileCount === 0) {
+            this.onFactionEliminated(attacker, victim, x, y);
+          }
+        }
+      }
+
+      for (let d = 0; d < 4; d += 1) {
+        const nx = x + CARDINAL_DX[d];
+        const ny = y + CARDINAL_DY[d];
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+        const dx = nx - lx;
+        const dy = ny - ly;
+        if (dx * dx + dy * dy > rSq) continue;
+        const nIdx = ny * w + nx;
+        if (visited.has(nIdx) || grid[nIdx] === TERRAIN.WATER) continue;
+        visited.add(nIdx);
+        queue.push(nIdx);
+      }
+    }
+
+    if (attacker.id === PLAYER_ID && beachheadClaimed > 0) {
+      this.pushEvent(`⚓ Desant wylądował — utworzono przyczółek (${transport.targetLabel})!`, 'city');
+    }
+
+    // 2. Przekształć pozostałe wojska transportu w aktywną falę ataku lądowego od przyczółka
+    // (wyłącznie lokalne ziarna przy (lx, ly), aby front nie mieszał się z granicą po drugiej stronie morza)
+    if (troopsLeft >= 15) {
+      const seeds = [];
+      const seenSeeds = new Set();
+      for (const bIdx of visited) {
+        if (owner[bIdx] !== attacker.id) continue;
+        const bx = bIdx % w;
+        const by = (bIdx - bx) / w;
+        for (let d = 0; d < 4; d += 1) {
+          const nx = bx + CARDINAL_DX[d];
+          const ny = by + CARDINAL_DY[d];
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          if (seenSeeds.has(nIdx) || grid[nIdx] === TERRAIN.WATER) continue;
+          if (owner[nIdx] !== targetOwnerId) continue;
+          seenSeeds.add(nIdx);
+          const dist = Math.hypot(nx - lx, ny - ly);
+          seeds.push({ idx: nIdx, score: dist + (grid[nIdx] === TERRAIN.HIGHLAND ? 2.5 : 0) });
+        }
+      }
+
+      if (seeds.length > 0) {
+        const existing = this.attacks.find(
+          (a) =>
+            a.attackerId === attacker.id &&
+            a.targetOwnerId === targetOwnerId &&
+            Math.hypot(a.originX - lx, a.originY - ly) <= 42 &&
+            !hasSeaBarrierBetween(grid, w, h, a.originX, a.originY, lx, ly)
+        );
+        if (existing) {
+          existing.troopsRemaining += troopsLeft;
+          existing.initialTroops += troopsLeft;
+          existing.originX = lx;
+          existing.originY = ly;
+          for (let i = 0; i < seeds.length; i += 1) {
+            const seed = seeds[i];
+            if (!existing.inFrontier.has(seed.idx)) {
+              existing.inFrontier.add(seed.idx);
+              existing.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+              this.addFrontPixel(existing, seed.idx);
+            }
+          }
+        } else {
+          attacker.activeAttackCount += 1;
+          const attack = {
+            id: this.nextAttackId++,
+            attackerId: attacker.id,
+            targetOwnerId,
+            targetLabel: targetFaction ? targetFaction.name : 'Teren neutralny',
+            originX: lx,
+            originY: ly,
+            troopsRemaining: troopsLeft,
+            initialTroops: troopsLeft,
+            frontier: new FrontierMinHeap(),
+            inFrontier: new Set(),
+            frontPixels: new Set(),
+            frontSumX: 0,
+            frontSumY: 0,
+            stepCarry: 0,
+          };
+          for (let i = 0; i < seeds.length; i += 1) {
+            const seed = seeds[i];
+            if (!attack.inFrontier.has(seed.idx)) {
+              attack.inFrontier.add(seed.idx);
+              attack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+              this.addFrontPixel(attack, seed.idx);
+            }
+          }
+          this.attacks.push(attack);
+        }
+      } else {
+        attacker.soldiers = Math.min(
+          Math.max(attacker.maxSoldiers, attacker.soldiers + troopsLeft),
+          attacker.soldiers + troopsLeft
+        );
+      }
+    }
+
+    this.recomputeFactionStats(attacker);
+    return beachheadClaimed > 0;
+  }
+
+  getAttackFrontCenter(attack) {
+    const count = attack.frontPixels.size;
+    if (count === 0) return { x: attack.originX, y: attack.originY };
+    return {
+      x: attack.frontSumX / count,
+      y: attack.frontSumY / count,
+    };
+  }
+
+  // --- Budynki: Miasto, Fort, Gospodarstwo, Stolica ---
+
+  isSpotClearOfFactionBuildings(faction, gx, gy) {
+    const minSq = BUILDING_MIN_SPACING * BUILDING_MIN_SPACING;
+    if (faction.capital) {
+      if ((gx - faction.capital.x) ** 2 + (gy - faction.capital.y) ** 2 < minSq) {
+        return { ok: false, message: 'Zbyt blisko Stolicy' };
+      }
+    }
+    for (const b of faction.cities) {
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innego Miasta' };
+    }
+    for (const b of faction.forts) {
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innego Fortu' };
+    }
+    for (const b of faction.factories) {
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innej Fabryki' };
+    }
+    for (const b of faction.ports || []) {
+      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < minSq) return { ok: false, message: 'Zbyt blisko innego Portu' };
+    }
+    return { ok: true };
+  }
+
+  buildStructureForFaction(factionId, rawType, gridX, gridY) {
+    if (!this.active || !this.ownerGrid) {
+      return { ok: false, message: 'Mecz nie jest aktywny' };
+    }
+    const faction = this.factions.get(factionId);
+    if (!faction) return { ok: false, message: 'Nieznana frakcja' };
+
+    const type = rawType === 'farm' ? 'factory' : rawType;
+
+    // Porty wymagają odblokowania technologii „Żegluga i Porty” w Badaniach [T]
+    if (type === 'port' && !faction.techs.has('naval_ports')) {
+      return {
+        ok: false,
+        reason: 'tech-locked',
+        message: 'Odblokuj w Badaniach [T] („Żegluga i Porty”) lub podbij startowy port szarego bota',
+      };
+    }
+
+    const currentCount = this.getBuildingCountForFaction(faction, type);
+    const limit = this.getBuildingLimitForFaction(faction, type);
+    if (currentCount >= limit) {
+      const typeLabel =
+        type === 'city' ? 'Miast' : type === 'fort' ? 'Fortów' : type === 'port' ? 'Portów' : 'Fabryk';
+      return {
+        ok: false,
+        reason: 'limit',
+        message: `Osiągnięto limit ${typeLabel} (${currentCount}/${limit}) — podbij więcej terenu`,
+      };
+    }
+
+    const cost = this.getBuildingCostForFaction(faction, type);
+    if (faction.gold < cost) {
+      return { ok: false, message: `Za mało złota (wymagane ${formatGold(cost)})` };
+    }
+
+    const gx = Math.floor(gridX);
+    const gy = Math.floor(gridY);
+    if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) {
+      return { ok: false, message: 'Wybierz pole na własnym terytorium' };
+    }
+    if (this.ownerGrid[gy * this.width + gx] !== factionId) {
+      return { ok: false, message: 'Budować można wyłącznie na własnym terytorium' };
+    }
+
+    if (type === 'port') {
+      if (!isCoastalLandCell(this.mapData.grid, this.width, this.height, gx, gy, 2)) {
+        return {
+          ok: false,
+          reason: 'requires-coast',
+          message: 'Port wymaga wybrzeża',
+        };
+      }
+    }
+
+    const spacing = this.isSpotClearOfFactionBuildings(faction, gx, gy);
+    if (!spacing.ok) return spacing;
+
+    faction.gold -= cost;
+    const record = {
+      id: `${type}-${this.nextBuildingId++}`,
+      type,
+      x: gx,
+      y: gy,
+    };
+
+    if (type === 'city') {
+      record.name = `Miasto #${faction.cities.length + 1}`;
+      record.isGrandCity = false;
+      record.resourceMultiplier = 1.0;
+      faction.cities.push(record);
+      this.railways.onNewStationBuilt(this, gx, gy, 'city');
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        const nextBonus = Math.round(CITY_POP_BONUS / (1 + (faction.cities.length - 1) * 0.28));
+        this.pushEvent(`Zbudowano ${record.name} (+${formatTroops(nextBonus)} maxPop).`, 'city');
+      }
+    } else if (type === 'fort') {
+      record.name = `Fort #${faction.forts.length + 1}`;
+      record.enemiesStopped = 0;
+      record.lastFiredAt = -999;
+      record.lastDamageTextAt = -999;
+      record.pendingBlockedDmg = 0;
+      faction.forts.push(record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        this.pushEvent(
+          `Wzniesiono ${record.name} (-50% tempa i 2.3× straty wroga w zasięgu).`,
+          'city'
+        );
+      }
+    } else if (type === 'factory') {
+      record.name = `Fabryka #${faction.factories.length + 1}`;
+      faction.factories.push(record);
+      const tracksPlanned = this.railways.connectFactory(this, faction, record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        const railNote =
+          tracksPlanned > 0
+            ? `lokalna kolej: ${tracksPlanned} ${tracksPlanned === 1 ? 'trasa' : 'trasy'}`
+            : 'brak stacji w zasięgu lokalnym';
+        this.pushEvent(`Zbudowano ${record.name} (${railNote}).`, 'city');
+      }
+    } else if (type === 'port') {
+      record.name = `Port #${faction.ports.length + 1}`;
+      faction.ports.push(record);
+      const routesPlanned = this.naval.onPortBuilt(this, faction, record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        const seaNote =
+          routesPlanned > 0
+            ? `handel morski: ${routesPlanned} ${routesPlanned === 1 ? 'szlak' : 'szlaki'}, +35% desantów`
+            : '+35% prędkości pobliskich desantów';
+        this.pushEvent(`⚓ Zbudowano ${record.name} (${seaNote}).`, 'city');
+      }
+    }
+
+    this.recomputeFactionStats(faction);
+    return { ok: true, building: record, cost };
+  }
+
+  buildPlayerCity(gridX, gridY) {
+    return this.buildStructureForFaction(PLAYER_ID, 'city', gridX, gridY);
+  }
+
+  buildPlayerFort(gridX, gridY) {
+    return this.buildStructureForFaction(PLAYER_ID, 'fort', gridX, gridY);
+  }
+
+  buildPlayerFactory(gridX, gridY) {
+    return this.buildStructureForFaction(PLAYER_ID, 'factory', gridX, gridY);
+  }
+
+  buildPlayerFarm(gridX, gridY) {
+    return this.buildStructureForFaction(PLAYER_ID, 'factory', gridX, gridY);
+  }
+
+  buildPlayerPort(gridX, gridY) {
+    return this.buildStructureForFaction(PLAYER_ID, 'port', gridX, gridY);
+  }
+
+  /**
+   * Zakłada Stolicę dla dowolnej frakcji (Gracza lub Nacji AI) na równych, wysokich zasadach:
+   * min. `capitalReqTiles` pól (2800–4500), 4200 złota oraz co najmniej 2 Zwykłe Miasta.
+   */
+  foundCapitalForFaction(factionId, gridX, gridY) {
+    if (!this.active || !this.ownerGrid || !this.mapData) {
+      return { ok: false, message: 'Mecz nie jest aktywny' };
+    }
+    const faction = this.factions.get(factionId);
+    if (!faction) return { ok: false, message: 'Nieznana frakcja' };
+    if (faction.capital) {
+      return { ok: false, message: 'Stolica została już założona' };
+    }
+
+    if (!this.canFactionFoundCapital(faction)) {
+      return {
+        ok: false,
+        message: `Wymagane: ${this.capitalReqTiles} pól, ${formatGold(CAPITAL_REQ_GOLD)} złota i min. ${CAPITAL_REQ_MIN_CITIES} Miasta`,
+      };
+    }
+
+    const gx = Math.floor(gridX);
+    const gy = Math.floor(gridY);
+    if (
+      Number.isNaN(gx) ||
+      Number.isNaN(gy) ||
+      gx < 0 ||
+      gx >= this.width ||
+      gy < 0 ||
+      gy >= this.height ||
+      this.ownerGrid[gy * this.width + gx] !== factionId
+    ) {
+      return { ok: false, message: 'Wskaż punkt na własnym terytorium' };
+    }
+
+    faction.gold = Math.max(0, faction.gold - CAPITAL_REQ_GOLD);
+
+    let landmarkName = 'Wielka Cytadela';
+    let modelType = 'fortress_citadel';
+    let landmarkId = 'regional-citadel';
+    let originalCapId = null;
+
+    if (
+      faction.homeLandmark &&
+      Math.hypot(faction.homeLandmark.x - gx, faction.homeLandmark.y - gy) <= 24
+    ) {
+      landmarkName = faction.homeLandmark.landmarkName || faction.homeLandmark.name;
+      modelType = faction.homeLandmark.modelType;
+      landmarkId = faction.homeLandmark.id;
+      originalCapId = faction.homeLandmark.id;
+    } else {
+      const landmark = findNearestRegionalBuilding(
+        gx,
+        gy,
+        this.usedLandmarkIds,
+        this.mapData.config,
+        this.mapData.grid
+      );
+      if (landmark) {
+        if (!landmark.isRegionalFallback) {
+          this.usedLandmarkIds.add(landmark.id);
+        }
+        landmarkName = landmark.name;
+        modelType = landmark.modelType;
+        landmarkId = landmark.id;
+      }
+    }
+
+    faction.capital = {
+      x: gx,
+      y: gy,
+      name: factionId === PLAYER_ID ? landmarkName : `Stolica ${faction.name}`,
+      landmarkId,
+      landmarkName,
+      modelType,
+      originalCapId,
+    };
+    faction.capitalId = landmarkId;
+
+    this.railways.onNewStationBuilt(this, gx, gy, 'capital');
+    this.recomputeFactionStats(faction);
+
+    if (factionId === PLAYER_ID) {
+      this.stats.buildingsBuilt += 1;
+      this.pushEvent(
+        `Założono Stolicę: ${faction.capital.landmarkName} (odblokowano Drzewko Badań)!`,
+        'capital'
+      );
+    } else {
+      this.pushEvent(`🏛 ${faction.name} założyła Stolicę (${landmarkName})!`, 'info');
+    }
+
+    return { ok: true, capital: faction.capital };
+  }
+
+  foundPlayerCapital(gridX, gridY) {
+    return this.foundCapitalForFaction(PLAYER_ID, gridX, gridY);
+  }
+
+  /**
+   * Pomocniki dla AI Nacji do wybierania miejsca na Miasta i Forty bez skanowania mapy.
+   */
+  findInteriorSpotForFaction(faction, attempts = 14) {
+    const centroid = this.getFactionCentroid(faction);
+    if (!centroid) return null;
+    const spread = Math.max(10, Math.sqrt(faction.tileCount) * 0.45);
+    for (let i = 0; i < attempts; i += 1) {
+      const gx = Math.round(centroid.x + (this.rng() - 0.5) * spread * 2);
+      const gy = Math.round(centroid.y + (this.rng() - 0.5) * spread * 2);
+      if (gx < 2 || gx >= this.width - 2 || gy < 2 || gy >= this.height - 2) continue;
+      if (this.ownerGrid[gy * this.width + gx] !== faction.id) continue;
+      if (this.isSpotClearOfFactionBuildings(faction, gx, gy).ok) {
+        return { x: gx, y: gy };
+      }
+    }
+    return null;
+  }
+
+  findBorderFortSpotForFaction(faction) {
+    const border = faction.borderList;
+    if (border.length === 0) return null;
+    const w = this.width;
+    for (let i = 0; i < 12; i += 1) {
+      const idx = border[Math.floor(this.rng() * border.length)];
+      const gx = idx % w;
+      const gy = (idx - gx) / w;
+      if (this.isSpotClearOfFactionBuildings(faction, gx, gy).ok) {
+        return { x: gx, y: gy };
+      }
+    }
+    return null;
+  }
+
+  findCoastalPortSpotForFaction(faction) {
+    const border = faction.borderList;
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData?.grid;
+    if (!grid) return null;
+
+    if (border.length > 0) {
+      const tries = Math.min(28, border.length);
+      for (let i = 0; i < tries; i += 1) {
+        const idx = border[Math.floor(this.rng() * border.length)];
+        const gx = idx % w;
+        const gy = (idx - gx) / w;
+        if (
+          isCoastalLandCell(grid, w, h, gx, gy, 2) &&
+          this.isSpotClearOfFactionBuildings(faction, gx, gy).ok
+        ) {
+          return { x: gx, y: gy };
+        }
+      }
+    }
+
+    const centroid = this.getFactionCentroid(faction);
+    if (!centroid) return null;
+    const spread = Math.max(14, Math.sqrt(faction.tileCount) * 0.75);
+    for (let i = 0; i < 20; i += 1) {
+      const gx = Math.round(centroid.x + (this.rng() - 0.5) * spread * 2);
+      const gy = Math.round(centroid.y + (this.rng() - 0.5) * spread * 2);
+      if (gx < 2 || gx >= w - 2 || gy < 2 || gy >= h - 2) continue;
+      if (this.ownerGrid[gy * w + gx] !== faction.id) continue;
+      if (
+        isCoastalLandCell(grid, w, h, gx, gy, 2) &&
+        this.isSpotClearOfFactionBuildings(faction, gx, gy).ok
+      ) {
+        return { x: gx, y: gy };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Zwraca pełne dane aktywnej obrony Fortu lub Garnizonu Miasta dla pola (x, y).
+   * Forty NIGDY się nie sumują — działa wyłącznie jeden najbliższy Fort (lub centralna twierdza Garnizonu).
+   */
+  getFortDefenseInfoAt(defender, x, y) {
+    if (!defender) {
+      return { mult: 1.0, slowMult: 1.0, source: null, fromX: x, fromY: y, isGarrison: false };
+    }
+
+    if (defender.type === 'garrison') {
+      const r = (defender.homeRadius || 15) + 3;
+      const dx = x - defender.homeX;
+      const dy = y - defender.homeY;
+      if (dx * dx + dy * dy <= r * r) {
+        return {
+          mult: GARRISON_FACTION_CONFIG.defenseMultiplier,
+          slowMult: GARRISON_FACTION_CONFIG.slowMultiplier,
+          source: defender,
+          fromX: defender.homeX,
+          fromY: defender.homeY,
+          isGarrison: true,
+        };
+      }
+    }
+
+    if (!defender.forts || defender.forts.length === 0) {
+      return { mult: 1.0, slowMult: 1.0, source: null, fromX: x, fromY: y, isGarrison: false };
+    }
+
+    const mods = getTechModifiers(defender.techs);
+    const radius = FORT_BASE_RADIUS * mods.fortRangeMult;
+    const radiusSq = radius * radius;
+    let closestFort = null;
+    let closestDistSq = Infinity;
+
+    for (let i = 0; i < defender.forts.length; i += 1) {
+      const f = defender.forts[i];
+      const dx = x - f.x;
+      const dy = y - f.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= radiusSq && d2 < closestDistSq) {
+        closestDistSq = d2;
+        closestFort = f;
+      }
+    }
+
+    if (closestFort) {
+      return {
+        mult: mods.fortDamageMult,
+        slowMult: mods.fortSlowMult,
+        source: closestFort,
+        fromX: closestFort.x,
+        fromY: closestFort.y,
+        isGarrison: false,
+      };
+    }
+
+    return { mult: 1.0, slowMult: 1.0, source: null, fromX: x, fromY: y, isGarrison: false };
+  }
+
+  getFortDefenseMultiplierAt(defender, x, y) {
+    return this.getFortDefenseInfoAt(defender, x, y).mult;
+  }
+
+  emitCombatTracer(fromX, fromY, toX, toY, isGarrison = false) {
+    this.combatTracers.push({
+      id: this.nextTracerId++,
+      fromX,
+      fromY,
+      toX,
+      toY,
+      age: 0,
+      duration: 0.24,
+      color: isGarrison ? '#fde047' : '#fb923c',
+      isGarrison,
+    });
+    if (this.combatTracers.length > 32) {
+      this.combatTracers.shift();
+    }
+  }
+
+  /**
+   * Obsługa przejęcia/zniszczenia wrogiego budynku lub Stolicy na polu (x, y) z czytelnymi logami
+   * i natychmiastowym przeliczeniem statystyk obu frakcji.
+   */
+  handleBuildingCaptureAt(x, y, attacker, defender) {
+    let statsChanged = false;
+
+    // 1. Zniszcz wrogie Forty w punkcie przejęcia
+    for (let i = defender.forts.length - 1; i >= 0; i -= 1) {
+      const b = defender.forts[i];
+      if (Math.abs(b.x - x) <= 2 && Math.abs(b.y - y) <= 2) {
+        defender.forts.splice(i, 1);
+        statsChanged = true;
+        if (attacker.id === PLAYER_ID) {
+          this.pushEvent(`Zniszczono wrogi Fort (${defender.name})!`, 'info');
+        } else if (defender.id === PLAYER_ID) {
+          this.pushEvent(`Stracono ${b.name} na rzecz ${attacker.name}!`, 'warning');
+        }
+      }
+    }
+
+    // 2. Przejmij wrogie Miasta
+    for (let i = defender.cities.length - 1; i >= 0; i -= 1) {
+      const b = defender.cities[i];
+      if (Math.abs(b.x - x) <= 2 && Math.abs(b.y - y) <= 2) {
+        defender.cities.splice(i, 1);
+        attacker.cities.push(b);
+        statsChanged = true;
+        if (attacker.id === PLAYER_ID) {
+          this.pushEvent(`Przejęto Miasto od ${defender.name}!`, 'city');
+        } else if (defender.id === PLAYER_ID) {
+          this.pushEvent(`Utracono Miasto (${b.name}) na rzecz ${attacker.name}!`, 'warning');
+        }
+      }
+    }
+
+    // 3. Przejmij wrogie Fabryki i przepnij ich lokalną sieć kolejową pod nowego właściciela
+    for (let i = defender.factories.length - 1; i >= 0; i -= 1) {
+      const b = defender.factories[i];
+      if (Math.abs(b.x - x) <= 2 && Math.abs(b.y - y) <= 2) {
+        defender.factories.splice(i, 1);
+        attacker.factories.push(b);
+        this.railways.removeFactory(b.id);
+        this.railways.connectFactory(this, attacker, b);
+        statsChanged = true;
+        if (attacker.id === PLAYER_ID) {
+          this.pushEvent(`Przejęto Fabrykę od ${defender.name}!`, 'city');
+        } else if (defender.id === PLAYER_ID) {
+          this.pushEvent(`Utracono Fabrykę (${b.name}) na rzecz ${attacker.name}!`, 'warning');
+        }
+      }
+    }
+
+    // 3B. Przejmij wrogie Porty i przepnij ich szlaki handlu morskiego
+    if (defender.ports && defender.ports.length > 0) {
+      for (let i = defender.ports.length - 1; i >= 0; i -= 1) {
+        const b = defender.ports[i];
+        if (Math.abs(b.x - x) <= 2 && Math.abs(b.y - y) <= 2) {
+          defender.ports.splice(i, 1);
+          attacker.ports.push(b);
+          this.naval.removePort(b.id);
+          this.naval.onPortBuilt(this, attacker, b);
+          statsChanged = true;
+          if (attacker.id === PLAYER_ID) {
+            this.pushEvent(`⚓ Przejęto Port od ${defender.name}!`, 'city');
+          } else if (defender.id === PLAYER_ID) {
+            this.pushEvent(`Utracono Port (${b.name}) na rzecz ${attacker.name}!`, 'warning');
+          }
+        }
+      }
+    }
+
+    // 4. Przejęcie Stolicy Nacji -> nagroda złota + przejęcie zabytku 2.5D + wpis w logu
+    if (
+      defender.capital &&
+      Math.abs(defender.capital.x - x) <= 3 &&
+      Math.abs(defender.capital.y - y) <= 3
+    ) {
+      const stolenCap = defender.capital;
+      defender.capital = null;
+      const bounty = NATION_FACTION_CONFIG.capitalBounty;
+      attacker.gold += bounty;
+      this.recordGoldEarned(attacker, bounty);
+      statsChanged = true;
+
+      this.capturedLandmarks.push({
+        ownerId: attacker.id,
+        x: stolenCap.x,
+        y: stolenCap.y,
+        name: stolenCap.name,
+        landmarkName: stolenCap.landmarkName,
+        modelType: stolenCap.modelType,
+      });
+
+      if (attacker.id === PLAYER_ID) {
+        this.pushFloatingText(x, y, `+${formatGold(bounty)} złota (Stolica!)`, '#ffd56b');
+        this.pushEvent(
+          `Zdobyto stolicę ${defender.name} (${stolenCap.landmarkName})! Nagroda: +${formatGold(bounty)} złota.`,
+          'capital'
+        );
+      } else if (defender.id === PLAYER_ID) {
+        this.pushEvent(`ALARM! ${attacker.name} zdobyła Twoją Stolicę!`, 'warning');
+      } else if (attacker.type === 'nation' && defender.type === 'nation') {
+        this.pushEvent(`⚔ ${attacker.name} zdobyła stolicę ${defender.name}!`, 'info');
+      }
+    }
+
+    // 4B. Przejęcie historycznego Dużego Miasta od innego właściciela lub Garnizonu
+    if (defender.grandCities && defender.grandCities.length > 0) {
+      for (let i = defender.grandCities.length - 1; i >= 0; i -= 1) {
+        const gc = defender.grandCities[i];
+        if (Math.abs(gc.x - x) <= 3 && Math.abs(gc.y - y) <= 3) {
+          defender.grandCities.splice(i, 1);
+          if (!attacker.grandCities) attacker.grandCities = [];
+          attacker.grandCities.push(gc);
+          statsChanged = true;
+          if (attacker.id === PLAYER_ID) {
+            this.pushFloatingText(x, y, `🏛 ${gc.name} (${gc.cityBonusLabel})`, '#7dd3fc');
+            this.pushEvent(
+              `Zdobyto Duże Miasto: ${gc.name} (${gc.cityBonusLabel}) od ${defender.name}!`,
+              'capital'
+            );
+          } else if (defender.id === PLAYER_ID) {
+            this.pushEvent(`Utracono Duże Miasto ${gc.name} na rzecz ${attacker.name}!`, 'warning');
+          }
+        }
+      }
+    }
+
+    if (
+      defender.type === 'garrison' &&
+      defender.historicalCap &&
+      Math.abs(defender.historicalCap.x - x) <= 3 &&
+      Math.abs(defender.historicalCap.y - y) <= 3
+    ) {
+      this.transferHistoricalGrandCityFromGarrison(attacker, defender, x, y);
+      statsChanged = true;
+    }
+
+    if (statsChanged) {
+      this.recomputeFactionStats(attacker);
+      this.recomputeFactionStats(defender);
+    }
+  }
+
+  transferHistoricalGrandCityFromGarrison(conqueror, garrison, x, y) {
+    if (!garrison || !garrison.historicalCap) return false;
+    const cap = garrison.historicalCap;
+    garrison.historicalCap = null;
+    if (!conqueror.grandCities) conqueror.grandCities = [];
+    if (!conqueror.grandCities.some((g) => g.id === cap.id)) {
+      conqueror.grandCities.push({
+        ...cap,
+        isHistorical: true,
+        resourceMultiplier: cap.resourceMultiplier || 1.5,
+      });
+    }
+    const bounty = GARRISON_FACTION_CONFIG.captureBounty;
+    conqueror.gold += bounty;
+    this.recordGoldEarned(conqueror, bounty);
+    this.railways.onNewStationBuilt(this, Math.round(cap.x), Math.round(cap.y), 'grand_city');
+
+    if (conqueror.id === PLAYER_ID) {
+      this.stats.garrisonsConquered = (this.stats.garrisonsConquered || 0) + 1;
+      const bonusNote = cap.cityBonusLabel ? ` (${cap.cityBonusLabel})` : '';
+      this.pushFloatingText(x, y, `🏛 ${cap.name} +${formatGold(bounty)}`, '#7dd3fc');
+      this.pushEvent(
+        `Zdobyto historyczne Duże Miasto: ${cap.name}${bonusNote}! Nagroda: +${formatGold(bounty)} złota.`,
+        'capital'
+      );
+    } else if (conqueror.type === 'nation') {
+      this.pushEvent(`🏛 ${conqueror.name} zdobyła metropolię ${cap.name}!`, 'info');
+    }
+    this.recomputeFactionStats(conqueror);
+    return true;
+  }
+
+  /**
+   * Krok czasu rzeczywistego (stałe ticki 20 Hz z akumulatorem).
+   */
+  update(dt) {
+    if (!this.active || this.paused || this.matchResult !== 'none') return false;
+    const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+    const scaledDt = clampedDt * this.speedMultiplier;
+
+    this.elapsedSeconds += clampedDt;
+    if (this.spawnShieldRemaining > 0) {
+      this.spawnShieldRemaining = Math.max(0, this.spawnShieldRemaining - clampedDt);
+    }
+
+    // Aktualizacja unoszących się komunikatów na mapie (np. +650 złota, 🛡 -240)
+    for (let i = this.floatingTexts.length - 1; i >= 0; i -= 1) {
+      const ft = this.floatingTexts[i];
+      ft.age += clampedDt;
+      if (ft.age >= ft.duration) {
+        this.floatingTexts.splice(i, 1);
+      }
+    }
+
+    // Aktualizacja krótkich smug ostrzału Fortów i Garnizonów
+    for (let i = this.combatTracers.length - 1; i >= 0; i -= 1) {
+      const tr = this.combatTracers[i];
+      tr.age += clampedDt;
+      if (tr.age >= tr.duration) {
+        this.combatTracers.splice(i, 1);
+      }
+    }
+
+    this.tickAccumulator += scaledDt;
+    let ticked = false;
+    let steps = 0;
+    while (this.tickAccumulator >= SIM_TICK_DT && steps < 4) {
+      this.tickAccumulator -= SIM_TICK_DT;
+      this.stepSimulation(SIM_TICK_DT);
+      ticked = true;
+      steps += 1;
+    }
+    return ticked;
+  }
+
+  /**
+   * Pojedynczy deterministyczny tick symulacji (50 ms).
+   */
+  stepSimulation(tickDt = SIM_TICK_DT) {
+    if (!this.active || this.matchResult !== 'none') return;
+
+    // 1. Wygasające sojusze i oferty dyplomatyczne
+    const expiredAllies = this.diplomacy.update(this.elapsedSeconds, PLAYER_ID);
+    if (expiredAllies.length > 0) {
+      this.fullOverlayDirty = true;
+    }
+    for (let i = 0; i < expiredAllies.length; i += 1) {
+      const other = this.factions.get(expiredAllies[i]);
+      if (other) {
+        this.pushEvent(`Wygasł 5-minutowy sojusz z: ${other.name}.`, 'info');
+      }
+    }
+
+    // 2. Przetwarzanie aktywnych fal ataków i ekspansji (Min-Heap + domykanie dziur 1px)
+    this.stepAttacks(tickDt);
+
+    // 3. Ekonomia, krzywa logistyczna i płynny przepływ Żołnierze <-> Pracownicy
+    for (const faction of this.factions.values()) {
+      if (faction.tileCount <= 0) continue;
+      this.stepFactionEconomy(faction, tickDt);
+    }
+
+    // 4. Sieć kolejowa (pociągi) i silnik morski (Desanty + Porty / Handel Morski)
+    this.railways.step(this, tickDt, PLAYER_ID);
+    this.naval.step(this, tickDt, PLAYER_ID);
+
+    // 5. Time-sliced decyzje AI (kolejka rotacyjna do 280 frakcji)
+    this.aiController.step(this);
+
+    // 5. Kontrola warunków zwycięstwa (75% lądu) i porażki (0 pól)
+    const player = this.getPlayerFaction();
+    if (player) {
+      const pct = this.getFactionControlPercent(player);
+      if (pct > this.stats.peakControlPct) {
+        this.stats.peakControlPct = pct;
+      }
+      if (player.tileCount > (this.stats.peakTiles || 0)) {
+        this.stats.peakTiles = player.tileCount;
+      }
+      if (pct >= VICTORY_LAND_PERCENT) {
+        this.matchResult = 'victory';
+        this.pushEvent('ZWYCIĘSTWO! Opanowałeś ponad 75% lądu na mapie!', 'capital');
+      } else if (player.tileCount <= 0) {
+        this.matchResult = 'defeat';
+        this.pushEvent('PORAŻKA — Twoje terytorium zostało całkowicie podbite.', 'warning');
+      }
+    }
+  }
+
+  stepFactionEconomy(faction, tickDt) {
+    this.recomputeFactionStats(faction);
+
+    const totalPop = faction.soldiers + faction.workers;
+    if (totalPop < faction.maxPop && faction.growthPerSec > 0) {
+      const gained = Math.min(faction.maxPop - totalPop, faction.growthPerSec * tickDt);
+      const soldierDeficit = Math.max(0, faction.maxSoldiers - faction.soldiers);
+      const workerDeficit = Math.max(0, faction.maxWorkers - faction.workers);
+      const totalDeficit = soldierDeficit + workerDeficit;
+
+      if (totalDeficit > 0) {
+        const sShare = gained * (soldierDeficit / totalDeficit);
+        const wShare = gained - sShare;
+        faction.soldiers += sShare;
+        faction.workers += wShare;
+      } else {
+        faction.soldiers += gained * faction.soldierRatio;
+        faction.workers += gained * (1 - faction.soldierRatio);
+      }
+    }
+
+    // Płynne przekierowywanie populacji przy zmianie suwaka Żołnierze <-> Pracownicy
+    const shiftRate = Math.min(1, 0.14 * tickDt);
+    if (faction.soldiers > faction.maxSoldiers) {
+      const excess = (faction.soldiers - faction.maxSoldiers) * shiftRate;
+      faction.soldiers -= excess;
+      faction.workers = Math.min(faction.maxWorkers, faction.workers + excess);
+    } else if (faction.workers > faction.maxWorkers) {
+      const excess = (faction.workers - faction.maxWorkers) * shiftRate;
+      faction.workers -= excess;
+      faction.soldiers = Math.min(faction.maxSoldiers, faction.soldiers + excess);
+    }
+
+    const goldDelta = faction.goldPerSec * tickDt;
+    faction.gold += goldDelta;
+    this.recordGoldEarned(faction, goldDelta);
+    faction.troops = faction.soldiers;
+  }
+
+  stepAttacks(tickDt) {
+    if (this.attacks.length === 0) return;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+    const w = this.width;
+    const h = this.height;
+
+    for (let a = this.attacks.length - 1; a >= 0; a -= 1) {
+      const attack = this.attacks[a];
+      const attacker = this.factions.get(attack.attackerId);
+      if (!attacker || attacker.tileCount <= 0) {
+        this.clearAttackFront(attack);
+        this.attacks.splice(a, 1);
+        continue;
+      }
+
+      const atkMods = getTechModifiers(attacker.techs);
+      const atkCityBonuses = this.getFactionCityBonuses(attacker);
+      const atkPowerMult = atkMods.attackPowerMult * (1 + atkCityBonuses.attackPct);
+      const isGarrisonAttacker = attacker.type === 'garrison';
+
+      // Dynamiczne, płynne tempo marszu pikseli frontu (Cegła 5.5: +20% ekspansji na pustym lądzie)
+      const neutralSpeedBoost = attack.targetOwnerId === 0 ? 1.24 : 1.0;
+      const basePixelsPerSec = Math.min(
+        86,
+        (15.5 + Math.sqrt(Math.max(1, attack.troopsRemaining)) * 1.26) * neutralSpeedBoost
+      );
+      const pixelsPerSec = basePixelsPerSec * atkMods.frontSpeedMult;
+      attack.stepCarry += pixelsPerSec * tickDt;
+      let budget = Math.floor(attack.stepCarry);
+      attack.stepCarry -= budget;
+
+      let safety = 0;
+      while (budget > 0 && attack.frontier.length > 0 && attack.troopsRemaining >= 3 && safety < 96) {
+        safety += 1;
+
+        const node = attack.frontier.pop();
+        if (!node) break;
+
+        const idx = node.idx;
+        attack.inFrontier.delete(idx);
+        this.removeFrontPixel(attack, idx);
+
+        if (grid[idx] === TERRAIN.WATER || owner[idx] !== attack.targetOwnerId) {
+          continue;
+        }
+
+        const x = idx % w;
+        const y = (idx - x) / w;
+
+        // Twarda granica kontrataku Garnizonu Miasta — nigdy nie wyjdzie poza własny pierwotny okrąg!
+        if (isGarrisonAttacker && !this.isInsideGarrisonHomeCircle(attacker, x, y)) {
+          continue;
+        }
+
+        const isHighland = grid[idx] === TERRAIN.HIGHLAND;
+
+        let troopCost;
+        let speedCost = isHighland ? 1.8 : 1.0;
+
+        if (attack.targetOwnerId === 0) {
+          // Lekko szybsze i tańsze zajmowanie pustego lądu pod dynamiczne tempo Cegły 5
+          troopCost = isHighland ? 6.0 * atkMods.highlandLossMult : 2.9;
+          troopCost /= atkPowerMult;
+        } else {
+          const defender = this.factions.get(attack.targetOwnerId);
+          if (!defender || defender.tileCount <= 0) continue;
+          if (this.diplomacy.isAllied(attack.attackerId, attack.targetOwnerId, this.elapsedSeconds)) {
+            attack.troopsRemaining = 0;
+            break;
+          }
+
+          const defMods = getTechModifiers(defender.techs);
+          const defCityBonuses = this.getFactionCityBonuses(defender);
+          const defTotalMult = defMods.defenseMult * (1 + defCityBonuses.defensePct);
+          const fortInfo = this.getFortDefenseInfoAt(defender, x, y);
+          const fortMult = fortInfo.mult;
+
+          const defDensity = defender.soldiers / Math.max(40, defender.tileCount);
+          const highlandMult = isHighland ? 1.65 * atkMods.highlandLossMult : 1.0;
+          const strengthAdvantage = Math.min(
+            2.1,
+            Math.max(0.55, (attack.troopsRemaining + 180) / Math.max(180, defender.soldiers * 0.32 + 180))
+          );
+
+          const rawDefPower = (3.0 + defDensity * 1.15) * highlandMult * defTotalMult * fortMult;
+          const rawAtkPower = atkPowerMult * (0.78 + 0.34 * strengthAdvantage);
+          troopCost = Math.max(3.2, rawDefPower / rawAtkPower);
+          // Wyraźne spowolnienie wrogiego frontu o -50% do -55% w polu aktywnego Fortu lub Garnizonu
+          speedCost *= fortMult > 1 ? fortInfo.slowMult : 1.16;
+
+          // Widoczny ostrzał Fortu / Garnizonu, statystyki powstrzymanych wrogów i wyskakujące 🛡 -XXX
+          if (fortMult > 1 && fortInfo.source) {
+            const src = fortInfo.source;
+            const extraStopped = Math.min(attack.troopsRemaining, troopCost * (1 - 1 / fortMult));
+            src.enemiesStopped = (src.enemiesStopped || 0) + extraStopped;
+            src.pendingBlockedDmg = (src.pendingBlockedDmg || 0) + extraStopped;
+
+            if (this.elapsedSeconds - (src.lastFiredAt || -999) >= 0.16) {
+              src.lastFiredAt = this.elapsedSeconds;
+              this.emitCombatTracer(fortInfo.fromX, fortInfo.fromY, x, y, fortInfo.isGarrison);
+            }
+
+            if (
+              this.elapsedSeconds - (src.lastDamageTextAt || -999) >= 0.72 &&
+              src.pendingBlockedDmg >= 12
+            ) {
+              const dmg = Math.round(src.pendingBlockedDmg);
+              src.pendingBlockedDmg = 0;
+              src.lastDamageTextAt = this.elapsedSeconds;
+              if (attack.attackerId === PLAYER_ID || defender.id === PLAYER_ID || fortInfo.isGarrison) {
+                this.pushFloatingText(x, y, `🛡 -${formatTroops(dmg)}`, '#fb923c');
+              }
+            }
+          }
+
+          if (attack.troopsRemaining < troopCost) {
+            attack.troopsRemaining = 0;
+            break;
+          }
+
+          const defenderLoss = Math.min(
+            defender.soldiers,
+            Math.max(1.2, defDensity * 0.92 * atkPowerMult)
+          );
+          defender.soldiers = Math.max(0, defender.soldiers - defenderLoss);
+          defender.troops = defender.soldiers;
+
+          this.handleBuildingCaptureAt(x, y, attacker, defender);
+        }
+
+        if (attack.troopsRemaining < troopCost) {
+          attack.troopsRemaining = 0;
+          break;
+        }
+
+        const prevOwnerId = this.claimPixel(idx, attack.attackerId, true);
+        attack.troopsRemaining -= troopCost;
+        budget -= speedCost;
+
+        if (prevOwnerId > 0) {
+          const victim = this.factions.get(prevOwnerId);
+          if (victim && victim.tileCount === 0) {
+            this.onFactionEliminated(attacker, victim, x, y);
+          }
+        }
+
+        // Rozszerz gładki front (4-kierunkowy rdzeń + łagodne wygładzanie wklęsłości bez kolców)
+        this.pushAttackNeighbors(attack, x, y, node.depth);
+
+        // Automatyczne domykanie 1-pikselowych dziur otoczonych z 3–4 stron atakującym
+        this.closeEnclosedHolesAround(x, y, node.depth, attack, attacker, troopCost);
+      }
+
+      // Zakończ wygasłą falę i zwróć resztkę wojska
+      if (attack.troopsRemaining < 4 || attack.frontier.length === 0) {
+        const leftover = Math.floor(attack.troopsRemaining);
+        this.clearAttackFront(attack);
+        this.attacks.splice(a, 1);
+
+        attacker.activeAttackCount = Math.max(0, attacker.activeAttackCount - 1);
+        if (leftover > 0 && attacker.tileCount > 0) {
+          attacker.soldiers = Math.min(
+            Math.max(attacker.maxSoldiers, attacker.soldiers + leftover),
+            attacker.soldiers + leftover
+          );
+          attacker.troops = attacker.soldiers;
+        }
+      }
+    }
+  }
+
+  pushAttackNeighbors(attack, x, y, depth) {
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+    const attacker = this.factions.get(attack.attackerId);
+    const isGarrison = attacker && attacker.type === 'garrison';
+
+    for (let d = 0; d < 8; d += 1) {
+      const nx = x + OCT_DX[d];
+      const ny = y + OCT_DY[d];
+      if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+      if (isGarrison && !this.isInsideGarrisonHomeCircle(attacker, nx, ny)) continue;
+      const nIdx = ny * w + nx;
+      if (
+        owner[nIdx] === attack.targetOwnerId &&
+        grid[nIdx] !== TERRAIN.WATER &&
+        !attack.inFrontier.has(nIdx)
+      ) {
+        // Dla skosów wymagaj przynajmniej jednego wspólnego sąsiada kardynalnego na lądzie (brak szachownicy)
+        if (d >= 4) {
+          const sideA = owner[y * w + nx] === attack.attackerId;
+          const sideB = owner[ny * w + x] === attack.attackerId;
+          if (!sideA && !sideB) continue;
+        }
+        attack.inFrontier.add(nIdx);
+        const nextDepth = depth + OCT_STEP_DIST[d];
+        const score = this.computeFrontierScore(
+          nx,
+          ny,
+          nextDepth,
+          attack.attackerId,
+          attack.originX,
+          attack.originY
+        );
+        attack.frontier.push({ idx: nIdx, depth: nextDepth, score });
+        this.addFrontPixel(attack, nIdx);
+      }
+    }
+  }
+
+  /**
+   * Natychmiast domyka 1-pikselowe luki otoczone z 3–4 stron kardynalnych przez atakującego,
+   * eliminując wizualną szachownicę i puste kropki wewnątrz podbitego terenu.
+   */
+  closeEnclosedHolesAround(cx, cy, depth, attack, attacker, baseTroopCost) {
+    const w = this.width;
+    const h = this.height;
+    const grid = this.mapData.grid;
+    const owner = this.ownerGrid;
+    const isGarrison = attacker && attacker.type === 'garrison';
+
+    for (let d = 0; d < 4; d += 1) {
+      const nx = cx + CARDINAL_DX[d];
+      const ny = cy + CARDINAL_DY[d];
+      if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+      if (isGarrison && !this.isInsideGarrisonHomeCircle(attacker, nx, ny)) continue;
+      const nIdx = ny * w + nx;
+      if (grid[nIdx] === TERRAIN.WATER || owner[nIdx] !== attack.targetOwnerId) continue;
+
+      let ownSides = 0;
+      if (nx > 0 && owner[nIdx - 1] === attack.attackerId) ownSides += 1;
+      if (nx + 1 < w && owner[nIdx + 1] === attack.attackerId) ownSides += 1;
+      if (ny > 0 && owner[nIdx - w] === attack.attackerId) ownSides += 1;
+      if (ny + 1 < h && owner[nIdx + w] === attack.attackerId) ownSides += 1;
+
+      if (ownSides >= 3) {
+        const fillCost = ownSides === 4 ? 0 : baseTroopCost * 0.35;
+        if (attack.troopsRemaining < fillCost) continue;
+
+        if (attack.targetOwnerId > 0) {
+          const defender = this.factions.get(attack.targetOwnerId);
+          if (defender && defender.tileCount > 0) {
+            this.handleBuildingCaptureAt(nx, ny, attacker, defender);
+          }
+        }
+
+        attack.inFrontier.delete(nIdx);
+        this.removeFrontPixel(attack, nIdx);
+        const prevOwnerId = this.claimPixel(nIdx, attack.attackerId, true);
+        attack.troopsRemaining = Math.max(0, attack.troopsRemaining - fillCost);
+
+        if (prevOwnerId > 0) {
+          const victim = this.factions.get(prevOwnerId);
+          if (victim && victim.tileCount === 0) {
+            this.onFactionEliminated(attacker, victim, nx, ny);
+          }
+        }
+
+        this.pushAttackNeighbors(attack, nx, ny, depth + 0.5);
+      }
+    }
+  }
+
+  onFactionEliminated(conqueror, victim, x, y) {
+    // Wyczyść ewentualne ataki oraz pozostałe tory pokonanej frakcji
+    for (let i = this.attacks.length - 1; i >= 0; i -= 1) {
+      if (this.attacks[i].attackerId === victim.id) {
+        this.clearAttackFront(this.attacks[i]);
+        this.attacks.splice(i, 1);
+      }
+    }
+    if (victim.factories && victim.factories.length > 0) {
+      for (let i = 0; i < victim.factories.length; i += 1) {
+        this.railways.removeFactory(victim.factories[i].id);
+      }
+      victim.factories.length = 0;
+    }
+    if (victim.ports && victim.ports.length > 0) {
+      for (let i = 0; i < victim.ports.length; i += 1) {
+        // Jeśli pokonany bot miał startowy Port, a jeszcze nie trafił w ręce zdobywcy — przekaż go!
+        const port = victim.ports[i];
+        if (victim.type === 'bot' && conqueror && conqueror.tileCount > 0) {
+          this.naval.removePort(port.id);
+          conqueror.ports.push(port);
+          this.naval.onPortBuilt(this, conqueror, port);
+          if (conqueror.id === PLAYER_ID) {
+            this.pushEvent(`⚓ Przejęto startowy Port od ${victim.name}!`, 'city');
+          }
+        } else {
+          this.naval.removePort(port.id);
+        }
+      }
+      victim.ports.length = 0;
+    }
+    this.naval.removeFactionNaval(victim.id);
+    victim.activeAttackCount = 0;
+
+    if (victim.type === 'garrison') {
+      if (victim.historicalCap) {
+        this.transferHistoricalGrandCityFromGarrison(conqueror, victim, x, y);
+      }
+    } else if (victim.type === 'bot') {
+      const bounty = Math.round(
+        BOT_FACTION_CONFIG.goldBountyMin +
+          Math.min(
+            BOT_FACTION_CONFIG.goldBountyMax - BOT_FACTION_CONFIG.goldBountyMin,
+            victim.peakTiles * 2.4
+          )
+      );
+      conqueror.gold += bounty;
+      this.recordGoldEarned(conqueror, bounty);
+      if (conqueror.id === PLAYER_ID) {
+        this.stats.botsConquered += 1;
+        this.pushFloatingText(x, y, `+${bounty} złota`, '#ffe07d');
+        this.pushEvent(`Podbój ${victim.name}: +${bounty} złota!`, 'bounty');
+      }
+    } else if (victim.type === 'nation') {
+      const bounty = 1600;
+      conqueror.gold += bounty;
+      this.recordGoldEarned(conqueror, bounty);
+      if (conqueror.id === PLAYER_ID) {
+        this.stats.nationsConquered += 1;
+        this.pushFloatingText(x, y, `+${bounty} złota`, '#ffd56b');
+        this.pushEvent(`Pokonano Nację ${victim.name} (+${bounty} złota)!`, 'capital');
+      } else {
+        this.pushEvent(`☠ Upadek Nacji: ${victim.name} (podbita przez ${conqueror.name}).`, 'info');
+      }
+    }
+  }
+
+  /**
+   * Eksportuje pełny, lekki stan meczu (bez ownerGrid — kodowane RLE w saveManager.js).
+   */
+  exportSnapshot() {
+    const player = this.getPlayerFaction();
+    const factionsList = [];
+    for (const f of this.factions.values()) {
+      factionsList.push({
+        id: f.id,
+        type: f.type,
+        name: f.name,
+        colorHex: f.colorHex,
+        rgb: [...f.rgb],
+        borderRgb: [...f.borderRgb],
+        flagColors: f.flagColors ? [...f.flagColors] : null,
+        peakTiles: f.peakTiles,
+        soldiers: Math.round(f.soldiers * 10) / 10,
+        workers: Math.round(f.workers * 10) / 10,
+        soldierRatio: f.soldierRatio,
+        gold: Math.round(f.gold * 10) / 10,
+        cities: f.cities.map((c) => ({ ...c })),
+        grandCities: (f.grandCities || []).map((gc) => ({ ...gc })),
+        forts: f.forts.map((ft) => ({
+          id: ft.id,
+          type: ft.type,
+          name: ft.name,
+          x: ft.x,
+          y: ft.y,
+          enemiesStopped: Math.round(ft.enemiesStopped || 0),
+        })),
+        factories: f.factories.map((fa) => ({ ...fa })),
+        ports: (f.ports || []).map((p) => ({ ...p })),
+        capitalId: f.capitalId,
+        capital: f.capital ? { ...f.capital } : null,
+        homeLandmark: f.homeLandmark ? { ...f.homeLandmark } : null,
+        homeX: f.homeX,
+        homeY: f.homeY,
+        homeRadius: f.homeRadius,
+        historicalCap: f.historicalCap ? { ...f.historicalCap } : null,
+        enemiesStopped: Math.round(f.enemiesStopped || 0),
+        personality: f.personality,
+        techs: Array.from(f.techs || []),
+      });
+    }
+
+    return {
+      mapId: this.mapData?.config?.id || 'world-small',
+      width: this.width,
+      height: this.height,
+      elapsedSeconds: this.elapsedSeconds,
+      spawnShieldRemaining: this.spawnShieldRemaining,
+      gameSpeed: this.gameSpeed,
+      speedMultiplier: this.speedMultiplier,
+      difficultyId: this.difficultyId,
+      sendPercent: this.sendPercent,
+      matchResult: this.matchResult,
+      nextAttackId: this.nextAttackId,
+      nextEventId: this.nextEventId,
+      nextBuildingId: this.nextBuildingId,
+      playerControlPct: player ? this.getFactionControlPercent(player) : 0,
+      stats: { ...this.stats },
+      activeCapitals: (this.mapData?.capitals || []).map((c) => ({ ...c })),
+      capturedLandmarks: this.capturedLandmarks.map((lm) => ({ ...lm })),
+      usedLandmarkIds: Array.from(this.usedLandmarkIds),
+      factions: factionsList,
+      attacks: this.attacks.map((a) => ({
+        id: a.id,
+        attackerId: a.attackerId,
+        targetOwnerId: a.targetOwnerId,
+        targetLabel: a.targetLabel,
+        originX: a.originX,
+        originY: a.originY,
+        troopsRemaining: Math.round(a.troopsRemaining),
+        initialTroops: Math.round(a.initialTroops),
+      })),
+      diplomacy: this.diplomacy.exportState(),
+      railways: this.railways.exportState(),
+      naval: this.naval.exportState(),
+    };
+  }
+
+  /**
+   * Odtwarza pełny stan meczu z zapisanego snapshotu (wraz z dekompresją RLE siatki terytoriów).
+   */
+  loadFromSnapshot(payload, mapData) {
+    if (!payload || !mapData) {
+      throw new Error('Brak danych mapy lub zapisu do odtworzenia.');
+    }
+    if (payload.width !== mapData.width || payload.height !== mapData.height) {
+      throw new Error('Rozmiar mapy w zapisie nie zgadza się z aktualną mapą.');
+    }
+
+    const expectedLen = mapData.width * mapData.height;
+    const restoredOwnerGrid = decodeOwnerGridRLE(payload.ownerGridRLE, expectedLen);
+
+    if (Array.isArray(payload.activeCapitals)) {
+      this.mapData = {
+        ...mapData,
+        capitals: payload.activeCapitals.map((c) => ({ ...c })),
+        isRandomizedForMatch: true,
+      };
+    } else {
+      this.mapData = mapData;
+    }
+    this.width = this.mapData.width;
+    this.height = this.mapData.height;
+    this.ownerGrid = restoredOwnerGrid;
+    this.frontGrid = new Uint8Array(expectedLen);
+
+    let landCount = 0;
+    const grid = this.mapData.grid;
+    for (let i = 0; i < grid.length; i += 1) {
+      if (grid[i] !== TERRAIN.WATER) landCount += 1;
+    }
+    this.totalLandPixels = Math.max(1, landCount);
+    this.capitalReqTiles = computeCapitalRequiredTiles(this.totalLandPixels);
+
+    this.factions.clear();
+    this.attacks = [];
+    this.events = [];
+    this.floatingTexts = [];
+    this.combatTracers = [];
+    this.capturedLandmarks = Array.isArray(payload.capturedLandmarks)
+      ? payload.capturedLandmarks.map((lm) => ({ ...lm }))
+      : [];
+    this.usedLandmarkIds = new Set(Array.isArray(payload.usedLandmarkIds) ? payload.usedLandmarkIds : []);
+
+    this.elapsedSeconds = Math.max(0, Number(payload.elapsedSeconds) || 0);
+    this.spawnShieldRemaining = Math.max(0, Number(payload.spawnShieldRemaining) || 0);
+    const restoredSpeed = getGameSpeedConfig(normalizeGameSpeed(payload.gameSpeed));
+    this.gameSpeed = restoredSpeed.id;
+    this.speedMultiplier = restoredSpeed.mult;
+    this.difficultyId = payload.difficultyId || 'balanced';
+    this.difficultyConfig = getDifficultyConfig(this.difficultyId);
+    this.sendPercent = Number(payload.sendPercent) || DEFAULT_ATTACK_PERCENT;
+    this.matchResult =
+      payload.matchResult === 'victory' || payload.matchResult === 'defeat'
+        ? payload.matchResult
+        : 'none';
+    this.paused = false;
+    this.active = true;
+    this.tickAccumulator = 0;
+
+    this.nextAttackId = Math.max(1, Number(payload.nextAttackId) || 1);
+    this.nextEventId = Math.max(1, Number(payload.nextEventId) || 1);
+    this.nextBuildingId = Math.max(1, Number(payload.nextBuildingId) || 1);
+    this.nextFloatingId = 1;
+    this.nextTracerId = 1;
+
+    this.stats = {
+      botsConquered: Number(payload.stats?.botsConquered) || 0,
+      nationsConquered: Number(payload.stats?.nationsConquered) || 0,
+      garrisonsConquered: Number(payload.stats?.garrisonsConquered) || 0,
+      buildingsBuilt: Number(payload.stats?.buildingsBuilt) || 0,
+      peakControlPct: Number(payload.stats?.peakControlPct) || 0,
+      peakTiles: Number(payload.stats?.peakTiles) || 0,
+      totalGoldEarned: Number(payload.stats?.totalGoldEarned) || 0,
+      attacksLaunched: Number(payload.stats?.attacksLaunched) || 0,
+      techsResearched: Number(payload.stats?.techsResearched) || 0,
+    };
+
+    // 1. Odtwórz rekordy frakcji
+    for (let i = 0; i < payload.factions.length; i += 1) {
+      const raw = payload.factions[i];
+      const rec = this.createFactionRecord({
+        id: raw.id,
+        type: raw.type,
+        name: raw.name,
+        colorHex: raw.colorHex,
+        rgb: raw.rgb,
+        borderRgb: raw.borderRgb,
+        flagColors: raw.flagColors,
+        gold: Number(raw.gold) || 0,
+        soldierRatio: Number(raw.soldierRatio) || DEFAULT_SOLDIER_RATIO,
+        capitalId: raw.capitalId || null,
+        capital: raw.capital ? { ...raw.capital } : null,
+        homeLandmark: raw.homeLandmark ? { ...raw.homeLandmark } : null,
+        homeX: raw.homeX ?? null,
+        homeY: raw.homeY ?? null,
+        homeRadius: raw.homeRadius ?? null,
+        historicalCap: raw.historicalCap ? { ...raw.historicalCap } : null,
+        enemiesStopped: Number(raw.enemiesStopped) || 0,
+        personality: raw.personality || 'expansionist',
+      });
+      rec.peakTiles = Number(raw.peakTiles) || 0;
+      rec.soldiers = Number(raw.soldiers) || 0;
+      rec.workers = Number(raw.workers) || 0;
+      rec.troops = rec.soldiers;
+      rec.cities = Array.isArray(raw.cities) ? raw.cities.map((c) => ({ ...c })) : [];
+      rec.grandCities = Array.isArray(raw.grandCities)
+        ? raw.grandCities.map((gc) => ({ ...gc }))
+        : [];
+      rec.forts = Array.isArray(raw.forts)
+        ? raw.forts.map((ft) => ({
+            ...ft,
+            enemiesStopped: Number(ft.enemiesStopped) || 0,
+            lastFiredAt: -999,
+            lastDamageTextAt: -999,
+            pendingBlockedDmg: 0,
+          }))
+        : [];
+      rec.factories = Array.isArray(raw.factories) ? raw.factories.map((fa) => ({ ...fa })) : [];
+      rec.farms = rec.factories;
+      rec.ports = Array.isArray(raw.ports) ? raw.ports.map((p) => ({ ...p })) : [];
+      rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
+      rec.nextThinkAt = this.elapsedSeconds + 1.0 + this.rng() * 1.5;
+      this.factions.set(rec.id, rec);
+    }
+
+    // 2. Odbuduj tileCount, sumX, sumY oraz borderList/borderIndex prosto z ownerGrid (100% spójności!)
+    const w = this.width;
+    const h = this.height;
+    for (let y = 0; y < h; y += 1) {
+      const row = y * w;
+      for (let x = 0; x < w; x += 1) {
+        const idx = row + x;
+        const ownerId = restoredOwnerGrid[idx];
+        if (ownerId <= 0) continue;
+        const fac = this.factions.get(ownerId);
+        if (!fac) {
+          restoredOwnerGrid[idx] = 0;
+          continue;
+        }
+        fac.tileCount += 1;
+        fac.sumX += x;
+        fac.sumY += y;
+
+        let isBorder = false;
+        if (x > 0 && grid[idx - 1] !== TERRAIN.WATER && restoredOwnerGrid[idx - 1] !== ownerId) {
+          isBorder = true;
+        } else if (
+          x + 1 < w &&
+          grid[idx + 1] !== TERRAIN.WATER &&
+          restoredOwnerGrid[idx + 1] !== ownerId
+        ) {
+          isBorder = true;
+        } else if (
+          y > 0 &&
+          grid[idx - w] !== TERRAIN.WATER &&
+          restoredOwnerGrid[idx - w] !== ownerId
+        ) {
+          isBorder = true;
+        } else if (
+          y + 1 < h &&
+          grid[idx + w] !== TERRAIN.WATER &&
+          restoredOwnerGrid[idx + w] !== ownerId
+        ) {
+          isBorder = true;
+        }
+        if (isBorder) {
+          fac.borderIndex.set(idx, fac.borderList.length);
+          fac.borderList.push(idx);
+        }
+      }
+    }
+
+    for (const fac of this.factions.values()) {
+      if (fac.tileCount > fac.peakTiles) fac.peakTiles = fac.tileCount;
+      this.recomputeFactionStats(fac);
+    }
+
+    // 3. Odtwórz dyplomację, kolej i marynarkę
+    this.diplomacy.importState(payload.diplomacy);
+    this.railways.importState(payload.railways);
+    this.naval.importState(payload.naval);
+
+    // 4. Odbuduj aktywne fale ataków na bazie bieżącej granicy
+    if (Array.isArray(payload.attacks)) {
+      for (let i = 0; i < payload.attacks.length; i += 1) {
+        const rawA = payload.attacks[i];
+        const attacker = this.factions.get(rawA.attackerId);
+        if (!attacker || attacker.tileCount <= 0 || rawA.troopsRemaining < 10) continue;
+        const seeds = this.collectTargetBorderSeeds(
+          attacker,
+          rawA.targetOwnerId,
+          rawA.originX,
+          rawA.originY
+        );
+        if (seeds.length === 0) {
+          attacker.soldiers += rawA.troopsRemaining;
+          attacker.troops = attacker.soldiers;
+          continue;
+        }
+        attacker.activeAttackCount += 1;
+        const attack = {
+          id: rawA.id,
+          attackerId: rawA.attackerId,
+          targetOwnerId: rawA.targetOwnerId,
+          targetLabel: rawA.targetLabel || 'Front',
+          originX: rawA.originX,
+          originY: rawA.originY,
+          troopsRemaining: rawA.troopsRemaining,
+          initialTroops: rawA.initialTroops || rawA.troopsRemaining,
+          frontier: new FrontierMinHeap(),
+          inFrontier: new Set(),
+          frontPixels: new Set(),
+          frontSumX: 0,
+          frontSumY: 0,
+          stepCarry: 0,
+        };
+        for (let s = 0; s < seeds.length; s += 1) {
+          const seed = seeds[s];
+          if (!attack.inFrontier.has(seed.idx)) {
+            attack.inFrontier.add(seed.idx);
+            attack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+            this.addFrontPixel(attack, seed.idx);
+          }
+        }
+        this.attacks.push(attack);
+      }
+    }
+
+    this.aiController.reset(this.factions);
+    this.dirtyPixels = [];
+    this.fullOverlayDirty = true;
+
+    this.pushEvent(`Wczytano zapis meczu (${formatMatchTime(this.elapsedSeconds)}).`, 'info');
+    return true;
+  }
+
+  consumeDirtyOverlayState() {
+    const full = this.fullOverlayDirty;
+    const pixels = this.dirtyPixels;
+    this.fullOverlayDirty = false;
+    this.dirtyPixels = [];
+    return { full, pixels };
+  }
+}

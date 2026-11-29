@@ -1,0 +1,6 @@
+{
+  "name": "FloatWars",
+  "description": "Przeglądarkowa gra strategiczna czasu rzeczywistego z ostrą pikselową mapą świata, płynną kamerą i obiektami 2.5D.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

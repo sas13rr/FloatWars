@@ -1,0 +1,265 @@
+/**
+ * System Dyplomacji FloatWars (rebalans ludzkiej dyplomacji):
+ * - Relacje dwustronne między Nacjami i Graczem (Neutralna / Sojusznik na 5 min / W stanie wojny).
+ * - Twardy globalny cooldown (75s) na przychodzące propozycje sojuszu + max 1 aktywny baner naraz.
+ * - Długi cooldown 3.5 min (210s) dla Nacji po odrzuceniu oferty przez gracza.
+ * - Limit sojuszników AI (max 1–2 na Nację) z obsługą zliczania aktywnych sojuszy.
+ */
+
+export const ALLIANCE_DURATION_SEC = 300; // 5 minut
+export const PROPOSAL_EXPIRE_SEC = 26;
+export const GLOBAL_OFFER_COOLDOWN_SEC = 75; // max 1 przychodząca oferta co 75s
+export const REJECT_COOLDOWN_SEC = 210; // 3.5 min po odrzuceniu
+export const MAX_PENDING_OFFERS = 1; // zawsze max 1 baner na ekranie
+
+export function makePairKey(idA, idB) {
+  return idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
+}
+
+export function formatAllianceTimer(seconds) {
+  const s = Math.max(0, Math.ceil(Number(seconds) || 0));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+export class DiplomacyManager {
+  constructor() {
+    /** @type {Map<string, { status: 'neutral' | 'ally' | 'war', attitude: number, allianceEndsAt: number, lastGiftAt: number, lastProposalAt: number, rejectedUntil: number }>} */
+    this.relations = new Map();
+    /** @type {Array<{ id: number, fromId: number, toId: number, expiresAt: number }>} */
+    this.pendingOffers = [];
+    this.nextOfferId = 1;
+    this.lastGlobalOfferAt = -999;
+  }
+
+  reset() {
+    this.relations.clear();
+    this.pendingOffers = [];
+    this.nextOfferId = 1;
+    this.lastGlobalOfferAt = -999;
+  }
+
+  getRelation(idA, idB) {
+    const key = makePairKey(idA, idB);
+    let rel = this.relations.get(key);
+    if (!rel) {
+      rel = {
+        status: 'neutral',
+        attitude: 6,
+        allianceEndsAt: 0,
+        lastGiftAt: -999,
+        lastProposalAt: -999,
+        rejectedUntil: 0,
+      };
+      this.relations.set(key, rel);
+    }
+    return rel;
+  }
+
+  isAllied(idA, idB, nowSec) {
+    if (idA === idB) return true;
+    const rel = this.relations.get(makePairKey(idA, idB));
+    if (!rel || rel.status !== 'ally') return false;
+    return rel.allianceEndsAt > nowSec;
+  }
+
+  countAllies(factionId, nowSec) {
+    let count = 0;
+    const prefixA = `${factionId}:`;
+    const suffixB = `:${factionId}`;
+    for (const [key, rel] of this.relations.entries()) {
+      if (rel.status !== 'ally' || rel.allianceEndsAt <= nowSec) continue;
+      if (key.startsWith(prefixA) || key.endsWith(suffixB)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  getAllianceRemaining(idA, idB, nowSec) {
+    const rel = this.relations.get(makePairKey(idA, idB));
+    if (!rel || rel.status !== 'ally') return 0;
+    return Math.max(0, rel.allianceEndsAt - nowSec);
+  }
+
+  markWar(idA, idB, nowSec) {
+    const rel = this.getRelation(idA, idB);
+    rel.status = 'war';
+    rel.allianceEndsAt = 0;
+    rel.attitude = Math.max(-100, rel.attitude - 35);
+    rel.lastProposalAt = nowSec;
+  }
+
+  adjustAttitude(idA, idB, delta) {
+    const rel = this.getRelation(idA, idB);
+    rel.attitude = Math.max(-100, Math.min(100, rel.attitude + delta));
+    return rel.attitude;
+  }
+
+  formAlliance(idA, idB, nowSec) {
+    const rel = this.getRelation(idA, idB);
+    rel.status = 'ally';
+    rel.allianceEndsAt = nowSec + ALLIANCE_DURATION_SEC;
+    rel.attitude = Math.min(100, Math.max(45, rel.attitude + 22));
+    this.pendingOffers = this.pendingOffers.filter(
+      (o) => !((o.fromId === idA && o.toId === idB) || (o.fromId === idB && o.toId === idA))
+    );
+    return rel;
+  }
+
+  breakAlliance(idA, idB, nowSec) {
+    const rel = this.getRelation(idA, idB);
+    if (rel.status !== 'ally') return false;
+    rel.status = 'neutral';
+    rel.allianceEndsAt = 0;
+    rel.attitude = Math.max(-100, rel.attitude - 45);
+    rel.lastProposalAt = nowSec;
+    rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 120);
+    return true;
+  }
+
+  /**
+   * Ocenia, czy Nacja AI zaakceptuje propozycję sojuszu od gracza.
+   */
+  evaluateAllianceAcceptance(proposer, target, nowSec, difficultyAggression = 1.0) {
+    const rel = this.getRelation(proposer.id, target.id);
+    if (rel.status === 'ally' && rel.allianceEndsAt > nowSec) {
+      return { accepted: false, reason: 'already-allied' };
+    }
+    if (rel.status === 'war' && rel.attitude < 15) {
+      return { accepted: false, reason: 'at-war' };
+    }
+    if (nowSec - rel.lastProposalAt < 18) {
+      return { accepted: false, reason: 'cooldown' };
+    }
+
+    const targetMaxAllies = target.personality === 'diplomatic' ? 2 : 1;
+    if (this.countAllies(target.id, nowSec) >= targetMaxAllies && rel.attitude < 40) {
+      return { accepted: false, reason: 'max-allies' };
+    }
+
+    const strengthRatio = (proposer.troops + 300) / Math.max(300, target.troops + 300);
+    const personalityMod =
+      target.personality === 'diplomatic' ? 12 : target.personality === 'aggressive' ? -10 : 0;
+
+    const score =
+      rel.attitude +
+      personalityMod +
+      Math.min(32, strengthRatio * 18) -
+      (difficultyAggression - 1.0) * 18;
+
+    return {
+      accepted: score >= 24,
+      score,
+    };
+  }
+
+  /**
+   * Kolejkuje przychodzącą propozycję sojuszu od sąsiedniej Nacji AI do gracza
+   * z twardym globalnym cooldownem (75s), max 1 aktywną ofertą i 3.5-minutowym cooldownem po odrzuceniu.
+   */
+  queueOfferToPlayer(fromNationId, playerId, nowSec) {
+    if (this.isAllied(fromNationId, playerId, nowSec)) return null;
+    if (this.pendingOffers.length >= MAX_PENDING_OFFERS) return null;
+    if (nowSec - this.lastGlobalOfferAt < GLOBAL_OFFER_COOLDOWN_SEC) return null;
+    if (this.pendingOffers.some((o) => o.fromId === fromNationId && o.toId === playerId)) {
+      return null;
+    }
+
+    const rel = this.getRelation(fromNationId, playerId);
+    if (nowSec < rel.rejectedUntil) return null;
+    if (nowSec - rel.lastProposalAt < 90) return null;
+
+    rel.lastProposalAt = nowSec;
+    this.lastGlobalOfferAt = nowSec;
+
+    const offer = {
+      id: this.nextOfferId++,
+      fromId: fromNationId,
+      toId: playerId,
+      expiresAt: nowSec + PROPOSAL_EXPIRE_SEC,
+    };
+    this.pendingOffers.push(offer);
+    return offer;
+  }
+
+  resolveOffer(offerId, accept, nowSec) {
+    const idx = this.pendingOffers.findIndex((o) => o.id === offerId);
+    if (idx === -1) return null;
+    const [offer] = this.pendingOffers.splice(idx, 1);
+    if (accept) {
+      this.formAlliance(offer.fromId, offer.toId, nowSec);
+    } else {
+      const rel = this.getRelation(offer.fromId, offer.toId);
+      rel.attitude = Math.max(-100, rel.attitude - 14);
+      rel.rejectedUntil = nowSec + REJECT_COOLDOWN_SEC;
+      rel.lastProposalAt = nowSec;
+    }
+    return { offer, accepted: accept };
+  }
+
+  /**
+   * Aktualizuje wygasające sojusze i wygasłe propozycje.
+   * Zwraca listę wygasłych sojuszy z udziałem gracza (do dziennika zdarzeń).
+   */
+  update(nowSec, playerId) {
+    const expiredForPlayer = [];
+    for (const [key, rel] of this.relations.entries()) {
+      if (rel.status === 'ally' && rel.allianceEndsAt <= nowSec) {
+        rel.status = 'neutral';
+        rel.allianceEndsAt = 0;
+        const [a, b] = key.split(':').map(Number);
+        if (a === playerId || b === playerId) {
+          expiredForPlayer.push(a === playerId ? b : a);
+        }
+      }
+    }
+
+    if (this.pendingOffers.length > 0) {
+      this.pendingOffers = this.pendingOffers.filter((o) => {
+        if (o.expiresAt > nowSec) return true;
+        // Wygaśnięcie oferty również daje lekki cooldown tej Nacji
+        const rel = this.getRelation(o.fromId, o.toId);
+        rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 120);
+        return false;
+      });
+    }
+
+    return expiredForPlayer;
+  }
+
+  getAttitudeLabel(attitude) {
+    if (attitude >= 50) return 'Przyjazna';
+    if (attitude >= 15) return 'Przychylna';
+    if (attitude > -20) return 'Ostrożna';
+    return 'Wroga';
+  }
+
+  exportState() {
+    return {
+      nextOfferId: this.nextOfferId,
+      lastGlobalOfferAt: this.lastGlobalOfferAt,
+      relations: Array.from(this.relations.entries()).map(([key, rel]) => [key, { ...rel }]),
+      pendingOffers: this.pendingOffers.map((o) => ({ ...o })),
+    };
+  }
+
+  importState(data) {
+    this.reset();
+    if (!data || typeof data !== 'object') return;
+    this.nextOfferId = Math.max(1, Number(data.nextOfferId) || 1);
+    this.lastGlobalOfferAt = Number.isFinite(data.lastGlobalOfferAt) ? data.lastGlobalOfferAt : -999;
+    if (Array.isArray(data.relations)) {
+      for (let i = 0; i < data.relations.length; i += 1) {
+        const entry = data.relations[i];
+        if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string') {
+          this.relations.set(entry[0], { ...entry[1] });
+        }
+      }
+    }
+    if (Array.isArray(data.pendingOffers)) {
+      this.pendingOffers = data.pendingOffers.map((o) => ({ ...o }));
+    }
+  }
+}
