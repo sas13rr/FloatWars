@@ -5,50 +5,58 @@ import {
   getDefaultBotCountForMap,
   getDefaultNationCountForMap,
   getMaxNationsForMap,
+  getMinBotCountForMap,
   getPlayerSlotsConfigForMap,
   pickAutoPlayerColor,
 } from './aiConfig.js';
 
 /**
  * Moduł zarządzania Lobby, profilem gracza (wyłącznie nick + auto-kolor terytorium),
- * suwakami do 200 Botów / 80 Nacji / 2–100 Graczy (skalowanymi pod mapę), trudnością AI oraz walidacją spawnu.
+ * suwakami do 400 Botów / 80 Nacji / 2–100 Graczy (skalowanymi pod mapę), prędkościami 0.5×–8×,
+ * trudnością AI oraz walidacją spawnu.
  */
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 8;
 
 export const GAME_SPEEDS = Object.freeze({
-  slow: Object.freeze({ id: 'slow', mult: 0.75, label: '0.75×', name: 'Spokojna' }),
+  slow: Object.freeze({ id: 'slow', mult: 0.5, label: '0.5×', name: 'Spokojna' }),
   normal: Object.freeze({ id: 'normal', mult: 1.0, label: '1×', name: 'Normalna' }),
-  fast: Object.freeze({ id: 'fast', mult: 1.5, label: '1.5×', name: 'Szybka' }),
-  turbo: Object.freeze({ id: 'turbo', mult: 2.0, label: '2×', name: 'Turbo' }),
+  fast: Object.freeze({ id: 'fast', mult: 2.0, label: '2×', name: 'Szybka' }),
+  super: Object.freeze({ id: 'super', mult: 4.0, label: '4×', name: 'Bardzo szybka' }),
+  ultra: Object.freeze({ id: 'ultra', mult: 8.0, label: '8×', name: 'Turbo 8×' }),
 });
 
 export const GAME_SPEED_LIST = Object.freeze([
   GAME_SPEEDS.slow,
   GAME_SPEEDS.normal,
   GAME_SPEEDS.fast,
-  GAME_SPEEDS.turbo,
+  GAME_SPEEDS.super,
+  GAME_SPEEDS.ultra,
 ]);
 
-export const SPEED_VOTE_DURATION_SEC = 20;
-export const SPEED_VOTE_COOLDOWN_SEC = 30;
+export const SPEED_VOTE_DURATION_SEC = 15;
+export const SPEED_VOTE_COOLDOWN_SEC = 120;
 
 export function normalizeGameSpeed(raw) {
   if (typeof raw === 'string') {
     const clean = raw.trim().toLowerCase();
     if (Object.prototype.hasOwnProperty.call(GAME_SPEEDS, clean)) return clean;
-    if (clean === '0.75' || clean === '0.75x') return 'slow';
+    if (clean === '0.5' || clean === '0.5x' || clean === '0.75' || clean === '0.75x') return 'slow';
     if (clean === '1' || clean === '1x') return 'normal';
-    if (clean === '1.5' || clean === '1.5x') return 'fast';
-    if (clean === '2' || clean === '2x') return 'turbo';
+    if (clean === '1.5' || clean === '1.5x' || clean === '2' || clean === '2x' || clean === 'turbo') {
+      return 'fast';
+    }
+    if (clean === '4' || clean === '4x') return 'super';
+    if (clean === '8' || clean === '8x') return 'ultra';
   }
   const num = Number(raw);
   if (Number.isFinite(num)) {
-    if (num <= 0.85) return 'slow';
-    if (num <= 1.2) return 'normal';
-    if (num <= 1.75) return 'fast';
-    return 'turbo';
+    if (num <= 0.75) return 'slow';
+    if (num <= 1.4) return 'normal';
+    if (num <= 3.0) return 'fast';
+    if (num <= 6.0) return 'super';
+    return 'ultra';
   }
   return 'normal';
 }
@@ -200,6 +208,7 @@ export class LobbyManager {
     const resolvedCode = code && isValidRoomCode(code) ? code : generateRoomCode();
     const isHost = mode !== 'join';
     const slotsCfg = getPlayerSlotsConfigForMap(cfg.id);
+    const minBotsForMap = getMinBotCountForMap(cfg.id);
     const maxSlots = mode === 'solo' ? 1 : slotsCfg.defaultSlots;
 
     this.lobby = {
@@ -215,9 +224,11 @@ export class LobbyManager {
       minPlayersForMap: slotsCfg.min,
       maxPlayersForMap: slotsCfg.max,
       mapId: cfg.id,
+      minBotsForMap,
+      maxBotsForMap: MAX_BOT_COUNT,
       maxNationsForMap: getMaxNationsForMap(),
       settings: {
-        botCount: getDefaultBotCountForMap(cfg.id),
+        botCount: Math.max(minBotsForMap, getDefaultBotCountForMap(cfg.id)),
         nationCount: getDefaultNationCountForMap(cfg.id),
         maxPlayers: slotsCfg.defaultSlots,
         difficulty: 'balanced',
@@ -288,6 +299,10 @@ export class LobbyManager {
         ];
 
     const settings = lobbyMeta.settings || {};
+    const minBotsForMap = getMinBotCountForMap(cfg.id);
+    const rawSavedBots = Number.isFinite(settings.botCount)
+      ? settings.botCount
+      : getDefaultBotCountForMap(cfg.id);
     this.lobby = {
       mode: 'create',
       showPlayerSlots: true,
@@ -301,11 +316,11 @@ export class LobbyManager {
       minPlayersForMap: slotsCfg.min,
       maxPlayersForMap: slotsCfg.max,
       mapId: cfg.id,
+      minBotsForMap,
+      maxBotsForMap: MAX_BOT_COUNT,
       maxNationsForMap: getMaxNationsForMap(),
       settings: {
-        botCount: Number.isFinite(settings.botCount)
-          ? settings.botCount
-          : getDefaultBotCountForMap(cfg.id),
+        botCount: Math.max(minBotsForMap, Math.min(MAX_BOT_COUNT, Math.round(rawSavedBots))),
         nationCount: Number.isFinite(settings.nationCount)
           ? settings.nationCount
           : getDefaultNationCountForMap(cfg.id),
@@ -339,17 +354,20 @@ export class LobbyManager {
     if (this.lobby.isSavedLobby) return this.lobby.mapId;
     const cfg = getMapConfigById(mapId);
     const maxNations = getMaxNationsForMap();
+    const minBotsForMap = getMinBotCountForMap(cfg.id);
     const slotsCfg = getPlayerSlotsConfigForMap(cfg.id);
 
     this.lobby.mapId = cfg.id;
+    this.lobby.minBotsForMap = minBotsForMap;
+    this.lobby.maxBotsForMap = MAX_BOT_COUNT;
     this.lobby.maxNationsForMap = maxNations;
     this.lobby.minPlayersForMap = slotsCfg.min;
     this.lobby.maxPlayersForMap = slotsCfg.max;
     this.lobby.settings.maxPlayers = slotsCfg.defaultSlots;
     this.lobby.maxSlots = this.lobby.mode === 'solo' ? 1 : slotsCfg.defaultSlots;
 
-    // Skaluj domyślne boty i Nacje pod rozmiar wybranej mapy (suwak Nacji zawsze 0–80)
-    this.lobby.settings.botCount = getDefaultBotCountForMap(cfg.id);
+    // Skaluj domyślne boty (z minimum mapy) i Nacje pod rozmiar wybranej mapy
+    this.lobby.settings.botCount = Math.max(minBotsForMap, getDefaultBotCountForMap(cfg.id));
     this.lobby.settings.nationCount = Math.min(
       maxNations,
       getDefaultNationCountForMap(cfg.id)
@@ -371,7 +389,11 @@ export class LobbyManager {
 
   setBotCount(count) {
     if (!this.lobby) return 0;
-    const clamped = Math.max(0, Math.min(MAX_BOT_COUNT, Math.round(Number(count) || 0)));
+    const minForMap = this.lobby.minBotsForMap ?? getMinBotCountForMap(this.lobby.mapId);
+    const clamped = Math.max(
+      minForMap,
+      Math.min(MAX_BOT_COUNT, Math.round(Number(count) || minForMap))
+    );
     this.lobby.settings.botCount = clamped;
     return clamped;
   }

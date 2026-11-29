@@ -60,8 +60,9 @@ export function getCloudStatusInfo(url = SUPABASE_URL, anonKey = SUPABASE_ANON_K
   const configured = isCloudConfigured(url, anonKey);
   return {
     configured,
+    isCloud: configured,
     mode: configured ? 'cloud' : 'local',
-    label: configured ? 'Chmura: Połączono' : 'Baza lokalna (gotowa pod chmurę)',
+    label: configured ? 'Chmura Supabase: Połączono' : 'Tryb lokalny',
   };
 }
 

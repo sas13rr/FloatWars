@@ -3,14 +3,14 @@ import { PLAYER_ID } from './simulation.js';
 
 /**
  * Kontroler AI FloatWars z optymalizacją time-slicing (kolejka rotacyjna):
- * - Obsługuje jednocześnie do 200 Zwykłych Botów + 80 Nacji bez skanowania całej mapy.
+ * - Obsługuje jednocześnie do 400 Zwykłych Botów + 80 Nacji bez skanowania całej mapy.
  * - Nacje startują na równych zasadach jak Gracz (bez darmowej Stolicy), budują Miasta/Fabryki/Forty
  *   w granicach limitów terytorialnych i zakładają własną Stolicę po spełnieniu tych samych wymagań.
  * - Dyplomacja: oferty sojuszu do gracza wysyłają WYŁĄCZNIE graniczące Nacje (z długimi cooldownami),
  *   a Nacje o osobowościach `aggressive`/`expansionist` prowadzą realne wojny między sobą.
  */
 
-const AI_BATCH_SIZE = 22;
+const AI_BATCH_SIZE = 36;
 const CARDINAL_DX = [1, -1, 0, 0];
 const CARDINAL_DY = [0, 0, 1, -1];
 
@@ -161,26 +161,26 @@ export class AIController {
   }
 
   /**
-   * Logika Zwykłego Bota: powolna ekspansja na wolny ląd, brak budynków, drobne potyczki.
+   * Logika Zwykłego Bota: aktywniejsza lokalna ekspansja, realny opór i kontrataki na sąsiadów.
    */
   thinkBot(sim, bot) {
     if (sim.elapsedSeconds < bot.nextThinkAt) return;
     const aggression = sim.difficultyConfig.aggression;
-    bot.nextThinkAt = sim.elapsedSeconds + (3.2 + sim.rng() * 3.0) / Math.max(0.7, aggression);
+    bot.nextThinkAt = sim.elapsedSeconds + (2.0 + sim.rng() * 2.0) / Math.max(0.7, aggression);
 
     if (bot.activeAttackCount >= 1) return;
 
     const fillRatio = bot.maxSoldiers > 0 ? bot.soldiers / bot.maxSoldiers : 0;
-    if (fillRatio < 0.42 || bot.soldiers < 60) return;
+    if (fillRatio < 0.34 || bot.soldiers < 45) return;
 
-    const { neutralTarget, neighbors } = this.sampleBorderTargets(sim, bot, 16);
+    const { neutralTarget, neighbors } = this.sampleBorderTargets(sim, bot, 20);
 
     if (neutralTarget) {
-      sim.launchAttackForFaction(bot.id, neutralTarget.x, neutralTarget.y, 0.34);
+      sim.launchAttackForFaction(bot.id, neutralTarget.x, neutralTarget.y, 0.36);
       return;
     }
 
-    if (fillRatio < 0.68) return;
+    if (fillRatio < 0.52) return;
 
     let bestVictim = null;
     let bestScore = -Infinity;
@@ -189,29 +189,29 @@ export class AIController {
       if (!target || target.tileCount <= 0) continue;
       if (target.type === 'garrison') continue;
       if (targetId === PLAYER_ID && sim.spawnShieldRemaining > 0) continue;
-      if (target.type === 'nation' && target.soldiers > bot.soldiers * 0.72) continue;
+      if (target.type === 'nation' && target.soldiers > bot.soldiers * 0.92) continue;
       if (sim.diplomacy.isAllied(bot.id, targetId, sim.elapsedSeconds)) continue;
 
-      const ratio = bot.soldiers / Math.max(50, target.soldiers);
-      if (ratio >= 1.55 && ratio > bestScore) {
+      const ratio = bot.soldiers / Math.max(45, target.soldiers);
+      if (ratio >= 1.32 && ratio > bestScore) {
         bestScore = ratio;
         bestVictim = contact;
       }
     }
 
     if (bestVictim) {
-      sim.launchAttackForFaction(bot.id, bestVictim.x, bestVictim.y, 0.42);
+      sim.launchAttackForFaction(bot.id, bestVictim.x, bestVictim.y, 0.44);
     }
   }
 
   /**
-   * Logika Nacji: równe zasady, naturalne tempo rozwoju (zbliżone do dobrego gracza),
+   * Logika Nacji: równe zasady, stonowane tempo rozwoju (bez uciekania graczowi 9×),
    * zakładanie Stolicy po osiągnięciu wymagań, budowa w ramach limitów oraz wojny osobowościowe.
    */
   thinkNation(sim, nation) {
     if (sim.elapsedSeconds < nation.nextThinkAt) return;
     const aggression = sim.difficultyConfig.aggression;
-    nation.nextThinkAt = sim.elapsedSeconds + (1.6 + sim.rng() * 1.4) / Math.max(0.75, aggression);
+    nation.nextThinkAt = sim.elapsedSeconds + (2.0 + sim.rng() * 1.7) / Math.max(0.75, aggression);
 
     // 1. Infrastruktura + zakładanie Stolicy (te same wymagania co Gracz!)
     this.considerNationBuildings(sim, nation);
@@ -224,11 +224,11 @@ export class AIController {
     if (nation.activeAttackCount >= 2) return;
 
     const fillRatio = nation.maxSoldiers > 0 ? nation.soldiers / nation.maxSoldiers : 0;
-    if (fillRatio < 0.32 || nation.soldiers < 95) return;
+    if (fillRatio < 0.38 || nation.soldiers < 110) return;
 
     // 3. Ekspansja na wolny ląd
-    if (neutralTarget && fillRatio >= 0.34) {
-      const pct = fillRatio > 0.68 ? 0.36 : 0.28;
+    if (neutralTarget && fillRatio >= 0.38) {
+      const pct = fillRatio > 0.7 ? 0.33 : 0.26;
       sim.launchAttackForFaction(nation.id, neutralTarget.x, neutralTarget.y, pct);
       return;
     }
@@ -239,20 +239,20 @@ export class AIController {
     for (const [targetId, contact] of neighbors.entries()) {
       const target = sim.factions.get(targetId);
       if (!target || target.type !== 'bot' || target.tileCount <= 0) continue;
-      const ratio = nation.soldiers / Math.max(45, target.soldiers);
-      if (ratio >= 1.15 && ratio > bestBotScore) {
+      const ratio = nation.soldiers / Math.max(50, target.soldiers);
+      if (ratio >= 1.22 && ratio > bestBotScore) {
         bestBotScore = ratio;
         bestBotContact = contact;
       }
     }
 
-    if (bestBotContact && fillRatio >= 0.38) {
-      sim.launchAttackForFaction(nation.id, bestBotContact.x, bestBotContact.y, 0.4);
+    if (bestBotContact && fillRatio >= 0.42) {
+      sim.launchAttackForFaction(nation.id, bestBotContact.x, bestBotContact.y, 0.38);
       return;
     }
 
     // 5. Realne wojny między Nacjami kierowane osobowością (aggressive / expansionist / diplomatic)
-    if (fillRatio < 0.44) return;
+    if (fillRatio < 0.48) return;
 
     const personality = nation.personality || 'expansionist';
     const personalityBias =

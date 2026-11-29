@@ -82,10 +82,10 @@
             <span
               id="cloud-status-pill"
               class="topbar-cloud-indicator"
-              title="Baza lokalna (gotowa pod chmurę)"
+              title="Tryb lokalny"
             >
               <span id="cloud-status-dot" class="cloud-dot is-local" aria-hidden="true"></span>
-              <span id="cloud-status-label" class="sr-only">Baza lokalna (gotowa pod chmurę)</span>
+              <span id="cloud-status-label" class="sr-only">Tryb lokalny</span>
             </span>
             <button id="btn-open-auth" type="button" class="account-action-btn">
               Zaloguj się
@@ -239,7 +239,7 @@
             <!-- Left Column: Map Selector -->
             <div class="lobby-maps-col">
               <div class="section-heading-row">
-                <h3 class="section-heading">Wybierz mapę (8 stref świata)</h3>
+                <h3 class="section-heading">Wybierz mapę (11 stref świata)</h3>
                 <span id="lobby-map-summary" class="section-meta">720 × 370 · 15 stolic</span>
               </div>
               <div
@@ -282,24 +282,24 @@
                 <div class="setting-row">
                   <div class="setting-label-row">
                     <label for="bot-count-slider" class="field-label">Zwykłe Boty</label>
-                    <span id="bot-count-value" class="setting-mono-value">50</span>
+                    <span id="bot-count-value" class="setting-mono-value">60</span>
                   </div>
                   <input
                     id="bot-count-slider"
                     type="range"
                     class="range-slider"
-                    min="0"
-                    max="200"
+                    min="20"
+                    max="400"
                     step="1"
-                    value="50"
+                    value="60"
                   />
                   <div class="slider-ticks" aria-hidden="true">
-                    <span>0</span>
-                    <span id="bot-tick-mid">100</span>
-                    <span id="bot-tick-max">200</span>
+                    <span id="bot-tick-min">20</span>
+                    <span id="bot-tick-mid">210</span>
+                    <span id="bot-tick-max">400</span>
                   </div>
                   <p class="setting-hint">
-                    Stonowane frakcje AI (do 200): 4–7 nadmorskich startuje z Portem, premia +380–760 zł za podbój.
+                    Stonowane, aktywne frakcje AI (do 400, min. zależne od mapy): 4–7 nadmorskich startuje z Portem.
                   </p>
                 </div>
 
@@ -380,7 +380,7 @@
                 <div class="setting-row">
                   <span class="field-label" id="speed-setting-label">Prędkość gry</span>
                   <div
-                    class="segmented-control segmented-quad"
+                    class="segmented-control segmented-five"
                     role="group"
                     aria-labelledby="speed-setting-label"
                   >
@@ -391,8 +391,8 @@
                       data-speed="slow"
                       aria-pressed="false"
                     >
-                      <span>0.75×</span>
-                      <span class="diff-mod">Spokojna</span>
+                      <span>0.5×</span>
+                      <span class="diff-mod">Wolna</span>
                     </button>
                     <button
                       id="speed-normal-btn"
@@ -402,7 +402,7 @@
                       aria-pressed="true"
                     >
                       <span>1×</span>
-                      <span class="diff-mod">Normalna</span>
+                      <span class="diff-mod">Normal</span>
                     </button>
                     <button
                       id="speed-fast-btn"
@@ -411,17 +411,27 @@
                       data-speed="fast"
                       aria-pressed="false"
                     >
-                      <span>1.5×</span>
+                      <span>2×</span>
                       <span class="diff-mod">Szybka</span>
                     </button>
                     <button
-                      id="speed-turbo-btn"
+                      id="speed-super-btn"
                       type="button"
                       class="segment-btn diff-btn speed-btn"
-                      data-speed="turbo"
+                      data-speed="super"
                       aria-pressed="false"
                     >
-                      <span>2×</span>
+                      <span>4×</span>
+                      <span class="diff-mod">Szybka+</span>
+                    </button>
+                    <button
+                      id="speed-ultra-btn"
+                      type="button"
+                      class="segment-btn diff-btn speed-btn"
+                      data-speed="ultra"
+                      aria-pressed="false"
+                    >
+                      <span>8×</span>
                       <span class="diff-mod">Turbo</span>
                     </button>
                   </div>
@@ -644,15 +654,35 @@
                 />
               </svg>
             </button>
-            <button
-              id="hud-speed-badge"
-              type="button"
-              class="match-speed-badge"
-              title="Prędkość gry"
-              aria-label="Aktualna prędkość gry"
-            >
-              1×
-            </button>
+            <div class="match-speed-group" role="group" aria-label="Sterowanie prędkością gry">
+              <button
+                id="hud-speed-dec"
+                type="button"
+                class="match-speed-step-btn"
+                title="Zwolnij prędkość ([)"
+                aria-label="Zwolnij prędkość gry"
+              >
+                −
+              </button>
+              <button
+                id="hud-speed-badge"
+                type="button"
+                class="match-speed-badge"
+                title="Prędkość gry"
+                aria-label="Aktualna prędkość gry"
+              >
+                1×
+              </button>
+              <button
+                id="hud-speed-inc"
+                type="button"
+                class="match-speed-step-btn"
+                title="Przyspiesz grę (])"
+                aria-label="Przyspiesz prędkość gry"
+              >
+                +
+              </button>
+            </div>
             <span id="hud-match-timer" class="match-timer" aria-label="Czas meczu">0s</span>
           </div>
         </div>
@@ -1108,22 +1138,23 @@
               <span id="esc-speed-current" class="setting-mono-value">1× (Normalna)</span>
             </div>
             <p id="esc-speed-solo-note" class="esc-speed-note">
-              Tryb Solo — prędkość ustawiana przed startem meczu.
+              Tryb Solo — prędkość (0.5×–8×) zmieniasz na żywo tutaj lub w prawym górnym pasku HUD.
             </p>
             <div
               id="esc-speed-vote-group"
-              class="segmented-control segmented-quad"
+              class="segmented-control segmented-five"
               role="group"
-              aria-label="Zaproponuj zmianę prędkości gry (głosowanie większościowe)"
+              aria-label="Zmień prędkość gry"
               hidden
             >
-              <button type="button" class="segment-btn esc-speed-btn" data-speed="slow">0.75×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="slow">0.5×</button>
               <button type="button" class="segment-btn esc-speed-btn" data-speed="normal">1×</button>
-              <button type="button" class="segment-btn esc-speed-btn" data-speed="fast">1.5×</button>
-              <button type="button" class="segment-btn esc-speed-btn" data-speed="turbo">2×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="fast">2×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="super">4×</button>
+              <button type="button" class="segment-btn esc-speed-btn" data-speed="ultra">8×</button>
             </div>
             <p id="esc-speed-vote-hint" class="esc-speed-note" hidden>
-              Zmiana prędkości w Lobby wymaga większości głosów (&gt;50%, 20s na głosowanie).
+              Zmiana prędkości w Lobby wymaga większości głosów (&gt;50%, automatyczna pauza 15s, cooldown 120s).
             </p>
             <p id="esc-speed-feedback" class="esc-save-feedback" role="status" hidden></p>
           </div>

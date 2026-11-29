@@ -4,18 +4,19 @@ import {
   formatCityBonusLabel,
   generateRandomGarrisonCapitals,
 } from './mapsConfig.js';
+import { unprojectGridToLatLon } from './geoMath.js';
 import { findNearestRegionalBuilding, hasSeaBarrierBetween } from './landmarksConfig.js';
 import {
   BOT_FACTION_CONFIG,
   GARRISON_FACTION_CONFIG,
+  MAX_BOT_COUNT,
   MAX_NATION_COUNT,
   NATION_FACTION_CONFIG,
   generateBotTribalName,
-  generateExtraNationName,
   getDifficultyConfig,
   pickAutoPlayerColor,
   pickBotMutedColor,
-  pickNationColor,
+  pickRealCountryForLocation,
 } from './aiConfig.js';
 import {
   getGameSpeedConfig,
@@ -352,6 +353,8 @@ export class GameSimulation {
     this.fullOverlayDirty = true;
     this.rng = createRng(2026);
     this.activeNationCapitalIds = new Set();
+    this.enclaveCheckQueue = new Set();
+    this.enclaveSweepTick = 0;
     this.capitalReqTiles = 1000;
   }
 
@@ -436,6 +439,8 @@ export class GameSimulation {
     this.combatTracers = [];
     this.capturedLandmarks = [];
     this.usedLandmarkIds.clear();
+    this.enclaveCheckQueue.clear();
+    this.enclaveSweepTick = 0;
     this.diplomacy.reset();
     this.railways.reset();
     this.naval.reset();
@@ -553,6 +558,7 @@ export class GameSimulation {
       garrisonFaction.soldiers = Math.round(garrisonFaction.maxSoldiers * 0.8);
       garrisonFaction.workers = Math.round(garrisonFaction.maxWorkers * 0.5);
       garrisonFaction.troops = garrisonFaction.soldiers;
+      this.updateFactionLabelAnchor(garrisonFaction, true);
       spawnedGarrisons += 1;
     }
     this.activeNationCapitalIds = new Set();
@@ -583,6 +589,7 @@ export class GameSimulation {
     this.stats.peakTiles = playerFaction.tileCount;
     this.stats.peakControlPct = this.getFactionControlPercent(playerFaction);
     this.recomputeFactionStats(playerFaction);
+    this.updateFactionLabelAnchor(playerFaction, true);
 
     // 4. RÓWNY START WSZYSTKICH NACJI AI (wyłącznie zwykły wolny ląd — zero darmowych stolic!)
     const nationResult = this.spawnExtraNations(
@@ -620,14 +627,14 @@ export class GameSimulation {
   }
 
   /**
-   * Wyznacza promień okrągłego terytorium startowego dopasowany do map Cegły 5 (-12%)
-   * (6–8 px dla Gracza/Nacji, 5–6 px dla gęsto rozmieszczonych Zwykłych Botów).
+   * Wyznacza promień okrągłego terytorium startowego dopasowany do map:
+   * (6–8 px dla Gracza/Nacji, ~25% większy promień 6–8 px dla Zwykłych Botów, aby stawiały realny opór).
    */
   getSpawnRadius(type = 'player') {
     const minDim = Math.min(this.width || 720, this.height || 370);
     const base = Math.max(6, Math.min(8, Math.round(minDim * 0.012)));
     if (type === 'bot') {
-      return Math.max(5, Math.min(6, base - 1));
+      return Math.max(6, Math.min(8, base));
     }
     return base;
   }
@@ -646,6 +653,14 @@ export class GameSimulation {
       peakTiles: 0,
       sumX: 0,
       sumY: 0,
+      bboxMinX: Infinity,
+      bboxMaxX: -Infinity,
+      bboxMinY: Infinity,
+      bboxMaxY: -Infinity,
+      labelX: null,
+      labelY: null,
+      labelTilesAtUpdate: 0,
+      labelUpdatedAt: -999,
       borderList: [],
       borderIndex: new Map(),
       soldiers: 0,
@@ -684,8 +699,8 @@ export class GameSimulation {
   }
 
   /**
-   * Rozmieszcza dodatkowe Nacje (powyżej liczby historycznych stolic, aż do 80) na wolnym lądzie
-   * z bezpiecznym odstępem, pełnym okrągłym terytorium, unikalną nazwą, flagą i regionalną stolicą 2.5D.
+   * Rozmieszcza Nacje (do 80) na wolnym lądzie z prawdziwymi nazwami i flagami państw
+   * dopasowanymi geograficznie do miejsca spawnu `(lat, lon)`.
    */
   spawnExtraNations(requestedCount, startFactionId, playerColorId, usedNames, colorOffset, radius) {
     const count = Math.max(0, Math.round(Number(requestedCount) || 0));
@@ -695,6 +710,8 @@ export class GameSimulation {
     const h = this.height;
     const grid = this.mapData.grid;
     const owner = this.ownerGrid;
+    const mapConfig = this.mapData.config;
+    const usedCountryIds = new Set();
 
     // Adaptacyjny bezpieczny dystans — maleje łagodnie przy bardzo dużej liczbie Nacji (np. 60–80)
     const idealDist = Math.sqrt((this.totalLandPixels / Math.max(12, count + colorOffset + 4)) * 0.44);
@@ -712,7 +729,6 @@ export class GameSimulation {
     const maxAttempts = Math.max(900, count * 65);
 
     for (let attempt = 0; attempt < maxAttempts && spawned < count; attempt += 1) {
-      // Jeśli kończy się miejsce na mniejszej mapie, delikatnie poluźnij minimalny odstęp
       if (attempt === Math.floor(maxAttempts * 0.55) && spawned < count) {
         minDist = Math.max(radius * 2 + 2, Math.round(minDist * 0.78));
       }
@@ -722,7 +738,6 @@ export class GameSimulation {
       const gy = radius + 2 + Math.floor(this.rng() * Math.max(1, h - (radius * 2 + 4)));
       const idx = gy * w + gx;
       if (grid[idx] === TERRAIN.WATER || owner[idx] !== 0) continue;
-      // Nacje NIGDY nie spawnują się wewnątrz strefy Garnizonów historycznych miast!
       if (!validateSpawnPoint(gx, gy, this.mapData).valid) continue;
 
       let tooClose = false;
@@ -738,16 +753,28 @@ export class GameSimulation {
 
       const nationId = nextId++;
       const colorIdx = colorOffset + spawned;
-      const nColor = pickNationColor(colorIdx, playerColorId);
-      const nName = generateExtraNationName(spawned, usedNames);
+      const { lat, lon } = unprojectGridToLatLon(gx, gy, mapConfig);
+      const countryChoice = pickRealCountryForLocation(
+        lat,
+        lon,
+        mapConfig?.bounds,
+        usedCountryIds,
+        usedNames,
+        colorIdx,
+        playerColorId
+      );
+      const nColor = countryChoice.color;
+      const nName = countryChoice.name;
+
       const landmark = findNearestRegionalBuilding(
         gx,
         gy,
         this.usedLandmarkIds,
-        this.mapData.config,
+        mapConfig,
         grid
       );
-      if (landmark && !landmark.isRegionalFallback) {
+      const landmarkAdded = Boolean(landmark && !landmark.isRegionalFallback);
+      if (landmarkAdded) {
         this.usedLandmarkIds.add(landmark.id);
       }
 
@@ -760,7 +787,7 @@ export class GameSimulation {
         colorHex: nColor.hex,
         rgb: nColor.rgb,
         borderRgb: nColor.border,
-        flagColors: nColor.flag || [nColor.hex, '#f8fafc', nColor.hex],
+        flagColors: countryChoice.flagColors || nColor.flag || [nColor.hex, '#f8fafc', nColor.hex],
         gold: Math.round(500 * this.difficultyConfig.statMultiplier),
         soldierRatio: DEFAULT_SOLDIER_RATIO,
         personality,
@@ -777,20 +804,28 @@ export class GameSimulation {
             }
           : null,
       });
-      nationFaction.nextThinkAt = 1.8 + this.rng() * 2.4;
+      nationFaction.nextThinkAt = 2.0 + this.rng() * 2.6;
       this.factions.set(nationId, nationFaction);
 
       const claimed = this.seedCircularTerritory(nationId, gx, gy, radius);
       if (claimed < Math.max(24, Math.round(radius * radius * 0.9))) {
         this.clearFactionPixels(nationId);
         this.factions.delete(nationId);
+        usedNames.delete(nName);
+        if (!countryChoice.isFallback && countryChoice.countryId) {
+          usedCountryIds.delete(countryChoice.countryId);
+        }
+        if (landmarkAdded && landmark) {
+          this.usedLandmarkIds.delete(landmark.id);
+        }
         continue;
       }
 
       this.recomputeFactionStats(nationFaction);
-      nationFaction.soldiers = Math.round(nationFaction.maxSoldiers * 0.36);
-      nationFaction.workers = Math.round(nationFaction.maxWorkers * 0.36);
+      nationFaction.soldiers = Math.round(nationFaction.maxSoldiers * 0.34);
+      nationFaction.workers = Math.round(nationFaction.maxWorkers * 0.34);
       nationFaction.troops = nationFaction.soldiers;
+      this.updateFactionLabelAnchor(nationFaction, true);
       placedCenters.push({ x: gx, y: gy });
       spawned += 1;
     }
@@ -799,11 +834,11 @@ export class GameSimulation {
   }
 
   /**
-   * Gęsto rozmieszcza do 200 Zwykłych Botów po całym wolnym lądzie (styl FrontWars):
-   * ciasny odstęp minimalny + progresywne luzowanie gwarantuje żywą mapę bez pustyń.
+   * Gęsto rozmieszcza do 400 Zwykłych Botów po całym wolnym lądzie (styl FrontWars):
+   * większy promień startowy (~25%) + ciasny odstęp minimalny gwarantuje żywą mapę bez pustyń.
    */
   spawnRegularBots(requestedCount, startFactionId) {
-    const count = Math.max(0, Math.min(200, Math.round(Number(requestedCount) || 0)));
+    const count = Math.max(0, Math.min(MAX_BOT_COUNT, Math.round(Number(requestedCount) || 0)));
     if (count === 0) return 0;
 
     const w = this.width;
@@ -812,8 +847,8 @@ export class GameSimulation {
     const owner = this.ownerGrid;
     const botRadius = this.getSpawnRadius('bot');
 
-    const idealDist = Math.sqrt((this.totalLandPixels / Math.max(15, count)) * 0.23);
-    let minDist = Math.max(botRadius + 4, Math.min(18, Math.round(idealDist)));
+    const idealDist = Math.sqrt((this.totalLandPixels / Math.max(15, count)) * 0.21);
+    let minDist = Math.max(botRadius + 3, Math.min(18, Math.round(idealDist)));
 
     const placedCenters = [];
     for (const f of this.factions.values()) {
@@ -824,15 +859,15 @@ export class GameSimulation {
 
     let nextId = startFactionId;
     let spawned = 0;
-    const maxAttempts = Math.max(2800, count * 68);
-    const relax1 = Math.floor(maxAttempts * 0.45);
-    const relax2 = Math.floor(maxAttempts * 0.75);
+    const maxAttempts = Math.max(4000, count * 68);
+    const relax1 = Math.floor(maxAttempts * 0.42);
+    const relax2 = Math.floor(maxAttempts * 0.72);
 
     for (let attempt = 0; attempt < maxAttempts && spawned < count; attempt += 1) {
       if (attempt === relax1 && spawned < count) {
-        minDist = Math.max(botRadius + 2, Math.round(minDist * 0.78));
+        minDist = Math.max(botRadius + 1, Math.round(minDist * 0.76));
       } else if (attempt === relax2 && spawned < count) {
-        minDist = Math.max(botRadius + 1, Math.round(minDist * 0.74));
+        minDist = Math.max(Math.max(4, botRadius - 1), Math.round(minDist * 0.72));
       }
       const minDistSq = minDist * minDist;
 
@@ -864,7 +899,7 @@ export class GameSimulation {
         gold: 0,
         soldierRatio: 0.85,
       });
-      botFaction.nextThinkAt = 1.6 + this.rng() * 3.4;
+      botFaction.nextThinkAt = 1.2 + this.rng() * 2.6;
       this.factions.set(botId, botFaction);
 
       const claimed = this.seedCircularTerritory(botId, gx, gy, botRadius);
@@ -875,9 +910,10 @@ export class GameSimulation {
       }
 
       this.recomputeFactionStats(botFaction);
-      botFaction.soldiers = Math.round(botFaction.maxSoldiers * 0.28);
-      botFaction.workers = Math.round(botFaction.maxWorkers * 0.28);
+      botFaction.soldiers = Math.round(botFaction.maxSoldiers * 0.36);
+      botFaction.workers = Math.round(botFaction.maxWorkers * 0.36);
       botFaction.troops = botFaction.soldiers;
+      this.updateFactionLabelAnchor(botFaction, true);
       placedCenters.push({ x: gx, y: gy });
       spawned += 1;
     }
@@ -1125,6 +1161,9 @@ export class GameSimulation {
         prevFaction.sumX -= x;
         prevFaction.sumY -= y;
         this.removeBorderEntry(prevFaction, idx);
+        if (trackDirty && prevFaction.tileCount > 0) {
+          this.enclaveCheckQueue.add(prevOwnerId);
+        }
       }
     }
 
@@ -1139,6 +1178,10 @@ export class GameSimulation {
         }
         nextFaction.sumX += x;
         nextFaction.sumY += y;
+        if (x < nextFaction.bboxMinX) nextFaction.bboxMinX = x;
+        if (x > nextFaction.bboxMaxX) nextFaction.bboxMaxX = x;
+        if (y < nextFaction.bboxMinY) nextFaction.bboxMinY = y;
+        if (y > nextFaction.bboxMaxY) nextFaction.bboxMaxY = y;
       }
     }
 
@@ -1176,12 +1219,415 @@ export class GameSimulation {
     return this.factions.get(ownerId) || null;
   }
 
-  getFactionCentroid(faction) {
+  /**
+   * Wyznacza kotwicę etykiety państwa ściśle WEWNĄTRZ największego spójnego obszaru lądu
+   * danej frakcji (transformacja odległości — pole of inaccessibility). Napis NIGDY nie pływa po oceanie.
+   */
+  computeFactionLabelAnchor(faction) {
+    if (!faction || faction.tileCount <= 0 || !this.ownerGrid) return null;
+    const w = this.width;
+    const h = this.height;
+    const owner = this.ownerGrid;
+
+    if (
+      faction.type === 'garrison' &&
+      faction.homeX != null &&
+      faction.homeY != null
+    ) {
+      const hx = Math.max(0, Math.min(w - 1, Math.round(faction.homeX)));
+      const hy = Math.max(0, Math.min(h - 1, Math.round(faction.homeY)));
+      if (owner[hy * w + hx] === faction.id) {
+        return { x: hx, y: hy };
+      }
+    }
+
+    const hasValidBbox =
+      Number.isFinite(faction.bboxMinX) &&
+      Number.isFinite(faction.bboxMaxX) &&
+      faction.bboxMinX <= faction.bboxMaxX &&
+      faction.bboxMinY <= faction.bboxMaxY;
+
+    const minX = hasValidBbox ? Math.max(0, Math.floor(faction.bboxMinX)) : 0;
+    const maxX = hasValidBbox ? Math.min(w - 1, Math.ceil(faction.bboxMaxX)) : w - 1;
+    const minY = hasValidBbox ? Math.max(0, Math.floor(faction.bboxMinY)) : 0;
+    const maxY = hasValidBbox ? Math.min(h - 1, Math.ceil(faction.bboxMaxY)) : h - 1;
+
+    const bw = Math.max(1, maxX - minX + 1);
+    const bh = Math.max(1, maxY - minY + 1);
+
+    const runPass = (step) => {
+      const gw = Math.ceil(bw / step);
+      const gh = Math.ceil(bh / step);
+      const total = gw * gh;
+      const owned = new Uint8Array(total);
+
+      let ownedCount = 0;
+      for (let gy = 0; gy < gh; gy += 1) {
+        const ry = Math.min(maxY, minY + gy * step);
+        const rowOff = ry * w;
+        const gRow = gy * gw;
+        for (let gx = 0; gx < gw; gx += 1) {
+          const rx = Math.min(maxX, minX + gx * step);
+          if (owner[rowOff + rx] === faction.id) {
+            owned[gRow + gx] = 1;
+            ownedCount += 1;
+          }
+        }
+      }
+      if (ownedCount === 0) return null;
+
+      // 1. Znajdź największą 4-spójną składową terytorium
+      const compId = new Int32Array(total);
+      const queue = new Int32Array(ownedCount);
+      let nextComp = 1;
+      let bestComp = 0;
+      let bestSize = 0;
+      let bestMeanGx = 0;
+      let bestMeanGy = 0;
+
+      for (let i = 0; i < total; i += 1) {
+        if (!owned[i] || compId[i] !== 0) continue;
+        const cid = nextComp++;
+        let head = 0;
+        let tail = 0;
+        compId[i] = cid;
+        queue[tail++] = i;
+        let sumGx = 0;
+        let sumGy = 0;
+
+        while (head < tail) {
+          const cur = queue[head++];
+          const cx = cur % gw;
+          const cy = (cur - cx) / gw;
+          sumGx += cx;
+          sumGy += cy;
+
+          if (cx > 0) {
+            const ni = cur - 1;
+            if (owned[ni] && compId[ni] === 0) {
+              compId[ni] = cid;
+              queue[tail++] = ni;
+            }
+          }
+          if (cx + 1 < gw) {
+            const ni = cur + 1;
+            if (owned[ni] && compId[ni] === 0) {
+              compId[ni] = cid;
+              queue[tail++] = ni;
+            }
+          }
+          if (cy > 0) {
+            const ni = cur - gw;
+            if (owned[ni] && compId[ni] === 0) {
+              compId[ni] = cid;
+              queue[tail++] = ni;
+            }
+          }
+          if (cy + 1 < gh) {
+            const ni = cur + gw;
+            if (owned[ni] && compId[ni] === 0) {
+              compId[ni] = cid;
+              queue[tail++] = ni;
+            }
+          }
+        }
+
+        if (tail > bestSize) {
+          bestSize = tail;
+          bestComp = cid;
+          bestMeanGx = sumGx / tail;
+          bestMeanGy = sumGy / tail;
+        }
+      }
+
+      if (bestComp === 0) return null;
+
+      // 2. Dwupzebiegowa transformacja odległości od krawędzi wewnątrz największej składowej
+      const dist = new Uint16Array(total);
+      for (let gy = 0; gy < gh; gy += 1) {
+        const gRow = gy * gw;
+        for (let gx = 0; gx < gw; gx += 1) {
+          const i = gRow + gx;
+          if (compId[i] !== bestComp) continue;
+          const top = gy > 0 && compId[i - gw] === bestComp ? dist[i - gw] : 0;
+          const left = gx > 0 && compId[i - 1] === bestComp ? dist[i - 1] : 0;
+          dist[i] = 1 + (top < left ? top : left);
+        }
+      }
+
+      let bestDist = 0;
+      let bestScore = Infinity;
+      let bestGx = 0;
+      let bestGy = 0;
+
+      for (let gy = gh - 1; gy >= 0; gy -= 1) {
+        const gRow = gy * gw;
+        for (let gx = gw - 1; gx >= 0; gx -= 1) {
+          const i = gRow + gx;
+          if (compId[i] !== bestComp) continue;
+          const bottom = gy + 1 < gh && compId[i + gw] === bestComp ? dist[i + gw] : 0;
+          const right = gx + 1 < gw && compId[i + 1] === bestComp ? dist[i + 1] : 0;
+          const backDist = 1 + (bottom < right ? bottom : right);
+          if (backDist < dist[i]) dist[i] = backDist;
+
+          const d = dist[i];
+          const dx = gx - bestMeanGx;
+          const dy = gy - bestMeanGy;
+          const centerDistSq = dx * dx + dy * dy;
+          if (d > bestDist || (d === bestDist && centerDistSq < bestScore)) {
+            bestDist = d;
+            bestScore = centerDistSq;
+            bestGx = gx;
+            bestGy = gy;
+          }
+        }
+      }
+
+      const rx = Math.min(maxX, minX + bestGx * step);
+      const ry = Math.min(maxY, minY + bestGy * step);
+      return { x: rx, y: ry };
+    };
+
+    let step = 1;
+    while (Math.ceil(bw / step) * Math.ceil(bh / step) > 6400) {
+      step += 1;
+    }
+
+    let anchor = runPass(step);
+    if (!anchor && step > 1) {
+      anchor = runPass(1);
+    }
+    if (!anchor && faction.borderList.length > 0) {
+      const bIdx = faction.borderList[0];
+      const bx = bIdx % w;
+      const by = (bIdx - bx) / w;
+      if (owner[bIdx] === faction.id) {
+        anchor = { x: bx, y: by };
+      }
+    }
+    return anchor;
+  }
+
+  /**
+   * Aktualizuje kotwicę etykiety z histerezą (co kilka sekund lub przy istotnej zmianie rozmiaru),
+   * a natychmiast gdy aktualny piksel kotwicy został utracony.
+   */
+  updateFactionLabelAnchor(faction, force = false) {
+    if (!faction || faction.tileCount <= 0 || !this.ownerGrid) return null;
+    const w = this.width;
+    const h = this.height;
+    const owner = this.ownerGrid;
+
+    let hasValidAnchor = false;
+    if (faction.labelX != null && faction.labelY != null) {
+      const lx = Math.max(0, Math.min(w - 1, Math.round(faction.labelX)));
+      const ly = Math.max(0, Math.min(h - 1, Math.round(faction.labelY)));
+      hasValidAnchor = owner[ly * w + lx] === faction.id;
+    }
+
+    if (!force && hasValidAnchor) {
+      const age = this.elapsedSeconds - (faction.labelUpdatedAt ?? -999);
+      if (age < 2.4) {
+        return { x: faction.labelX, y: faction.labelY };
+      }
+      const prevTiles = Math.max(1, faction.labelTilesAtUpdate || 1);
+      const tileDeltaRatio = Math.abs(faction.tileCount - prevTiles) / prevTiles;
+      if (tileDeltaRatio < 0.14 && age < 6.0) {
+        return { x: faction.labelX, y: faction.labelY };
+      }
+    }
+
+    const next = this.computeFactionLabelAnchor(faction);
+    if (!next) {
+      return hasValidAnchor ? { x: faction.labelX, y: faction.labelY } : null;
+    }
+
+    if (!hasValidAnchor || force) {
+      faction.labelX = next.x;
+      faction.labelY = next.y;
+    } else {
+      const dx = next.x - faction.labelX;
+      const dy = next.y - faction.labelY;
+      const distSq = dx * dx + dy * dy;
+      if (distSq >= 9) {
+        // Płynne przesunięcie wyłącznie jeśli punkt pośredni również należy do tej samej frakcji
+        const blendX = Math.round(faction.labelX + dx * 0.55);
+        const blendY = Math.round(faction.labelY + dy * 0.55);
+        if (
+          blendX >= 0 &&
+          blendX < w &&
+          blendY >= 0 &&
+          blendY < h &&
+          owner[blendY * w + blendX] === faction.id
+        ) {
+          faction.labelX = blendX;
+          faction.labelY = blendY;
+        } else {
+          faction.labelX = next.x;
+          faction.labelY = next.y;
+        }
+      }
+    }
+
+    faction.labelTilesAtUpdate = faction.tileCount;
+    faction.labelUpdatedAt = this.elapsedSeconds;
+    return { x: faction.labelX, y: faction.labelY };
+  }
+
+  getFactionLabelPosition(faction) {
     if (!faction || faction.tileCount <= 0) return null;
+    const pos = this.updateFactionLabelAnchor(faction, false);
+    if (pos) return pos;
     return {
       x: faction.sumX / faction.tileCount,
       y: faction.sumY / faction.tileCount,
     };
+  }
+
+  getFactionCentroid(faction) {
+    if (!faction || faction.tileCount <= 0) return null;
+    return this.getFactionLabelPosition(faction);
+  }
+
+  /**
+   * Sprawdza, czy dany zbiór pikseli (enklawa) zawiera jakikolwiek budynek danej frakcji.
+   */
+  factionHasBuildingInPixels(faction, pixelSet) {
+    const w = this.width;
+    const checkPos = (bx, by) => {
+      const gx = Math.round(bx);
+      const gy = Math.round(by);
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (pixelSet.has((gy + dy) * w + (gx + dx))) return true;
+        }
+      }
+      return false;
+    };
+
+    if (faction.capital && checkPos(faction.capital.x, faction.capital.y)) return true;
+    if (faction.historicalCap && checkPos(faction.historicalCap.x, faction.historicalCap.y)) {
+      return true;
+    }
+    const lists = [
+      faction.cities,
+      faction.grandCities,
+      faction.forts,
+      faction.factories,
+      faction.ports,
+    ];
+    for (let l = 0; l < lists.length; l += 1) {
+      const arr = lists[l];
+      if (!arr || arr.length === 0) continue;
+      for (let i = 0; i < arr.length; i += 1) {
+        if (checkPos(arr[i].x, arr[i].y)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Domykanie małych kieszeni (< 15 px bez budynków):
+   * jeśli po walce zostanie odcięta, otoczona przez jednego zdobywcę enklawa wroga,
+   * przechodzi automatycznie w ręce otaczającej frakcji.
+   */
+  sweepTinyEnclaves(maxFactionsPerSweep = 8) {
+    if (!this.ownerGrid || !this.mapData || this.enclaveCheckQueue.size === 0) return 0;
+    const w = this.width;
+    const h = this.height;
+    const owner = this.ownerGrid;
+    const grid = this.mapData.grid;
+    const MAX_ENCLAVE_SIZE = 15;
+
+    let processed = 0;
+    let totalClosed = 0;
+    const batch = [];
+    for (const fid of this.enclaveCheckQueue) {
+      batch.push(fid);
+      this.enclaveCheckQueue.delete(fid);
+      processed += 1;
+      if (processed >= maxFactionsPerSweep) break;
+    }
+
+    for (let b = 0; b < batch.length; b += 1) {
+      const victimId = batch[b];
+      const victim = this.factions.get(victimId);
+      if (!victim || victim.tileCount <= 0) continue;
+
+      const borderSnapshot = victim.borderList.slice();
+      const visited = new Set();
+      let popBudget = 600;
+
+      for (let i = 0; i < borderSnapshot.length && popBudget > 0; i += 1) {
+        const startIdx = borderSnapshot[i];
+        if (owner[startIdx] !== victimId || visited.has(startIdx)) continue;
+
+        const queue = [startIdx];
+        visited.add(startIdx);
+        let head = 0;
+        let tooLarge = false;
+        let validSurround = true;
+        let surrounderId = -1;
+
+        while (head < queue.length) {
+          const cur = queue[head++];
+          popBudget -= 1;
+          const cx = cur % w;
+          const cy = (cur - cx) / w;
+
+          for (let d = 0; d < 4; d += 1) {
+            const nx = cx + CARDINAL_DX[d];
+            const ny = cy + CARDINAL_DY[d];
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+            const nIdx = ny * w + nx;
+            if (grid[nIdx] === TERRAIN.WATER) continue;
+            const nOwner = owner[nIdx];
+            if (nOwner === victimId) {
+              if (!visited.has(nIdx)) {
+                visited.add(nIdx);
+                queue.push(nIdx);
+                if (queue.length >= MAX_ENCLAVE_SIZE) {
+                  tooLarge = true;
+                }
+              }
+            } else if (nOwner <= 0) {
+              validSurround = false;
+            } else if (surrounderId === -1) {
+              surrounderId = nOwner;
+            } else if (surrounderId !== nOwner) {
+              validSurround = false;
+            }
+          }
+
+          if (tooLarge || popBudget <= 0) break;
+        }
+
+        if (!tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length < MAX_ENCLAVE_SIZE) {
+          const conqueror = this.factions.get(surrounderId);
+          if (!conqueror || conqueror.tileCount <= 0) continue;
+          const compSet = new Set(queue);
+          if (this.factionHasBuildingInPixels(victim, compSet)) continue;
+
+          let lastX = 0;
+          let lastY = 0;
+          for (let k = 0; k < queue.length; k += 1) {
+            const pIdx = queue[k];
+            if (owner[pIdx] !== victimId) continue;
+            lastX = pIdx % w;
+            lastY = (pIdx - lastX) / w;
+            this.claimPixel(pIdx, surrounderId, true);
+            totalClosed += 1;
+          }
+
+          if (victim.tileCount === 0) {
+            this.onFactionEliminated(conqueror, victim, lastX, lastY);
+            break;
+          }
+        }
+      }
+    }
+
+    return totalClosed;
   }
 
   getFactionControlPercent(faction) {
@@ -2990,19 +3436,14 @@ export class GameSimulation {
   }
 
   /**
-   * Krok czasu rzeczywistego (stałe ticki 20 Hz z akumulatorem).
+   * Krok czasu rzeczywistego (stałe ticki 20 Hz z akumulatorem i obsługą prędkości aż do 8×).
    */
   update(dt) {
     if (!this.active || this.paused || this.matchResult !== 'none') return false;
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     const scaledDt = clampedDt * this.speedMultiplier;
 
-    this.elapsedSeconds += clampedDt;
-    if (this.spawnShieldRemaining > 0) {
-      this.spawnShieldRemaining = Math.max(0, this.spawnShieldRemaining - clampedDt);
-    }
-
-    // Aktualizacja unoszących się komunikatów na mapie (np. +650 złota, 🛡 -240)
+    // Aktualizacja unoszących się komunikatów na mapie (czas rzeczywisty — czytelne nawet przy 8×)
     for (let i = this.floatingTexts.length - 1; i >= 0; i -= 1) {
       const ft = this.floatingTexts[i];
       ft.age += clampedDt;
@@ -3023,20 +3464,37 @@ export class GameSimulation {
     this.tickAccumulator += scaledDt;
     let ticked = false;
     let steps = 0;
-    while (this.tickAccumulator >= SIM_TICK_DT && steps < 4) {
+    const maxSteps = Math.max(4, Math.ceil(this.speedMultiplier * 2.5));
+    const frameStartMs = typeof performance !== 'undefined' ? performance.now() : 0;
+
+    while (this.tickAccumulator >= SIM_TICK_DT && steps < maxSteps) {
       this.tickAccumulator -= SIM_TICK_DT;
       this.stepSimulation(SIM_TICK_DT);
       ticked = true;
       steps += 1;
+      if (
+        steps >= 4 &&
+        frameStartMs > 0 &&
+        typeof performance !== 'undefined' &&
+        performance.now() - frameStartMs > 14
+      ) {
+        this.tickAccumulator = Math.min(this.tickAccumulator, SIM_TICK_DT * 2);
+        break;
+      }
     }
     return ticked;
   }
 
   /**
-   * Pojedynczy deterministyczny tick symulacji (50 ms).
+   * Pojedynczy deterministyczny tick symulacji (50 ms czasu gry).
    */
   stepSimulation(tickDt = SIM_TICK_DT) {
     if (!this.active || this.matchResult !== 'none') return;
+
+    this.elapsedSeconds += tickDt;
+    if (this.spawnShieldRemaining > 0) {
+      this.spawnShieldRemaining = Math.max(0, this.spawnShieldRemaining - tickDt);
+    }
 
     // 1. Wygasające sojusze i oferty dyplomatyczne
     const expiredAllies = this.diplomacy.update(this.elapsedSeconds, PLAYER_ID);
@@ -3053,6 +3511,13 @@ export class GameSimulation {
     // 2. Przetwarzanie aktywnych fal ataków i ekspansji (Min-Heap + domykanie dziur 1px)
     this.stepAttacks(tickDt);
 
+    // 2B. Automatyczne domykanie małych odciętych enklaw wroga (< 15 px bez budynków)
+    this.enclaveSweepTick += 1;
+    if (this.enclaveSweepTick >= 8) {
+      this.enclaveSweepTick = 0;
+      this.sweepTinyEnclaves(8);
+    }
+
     // 3. Ekonomia, krzywa logistyczna i płynny przepływ Żołnierze <-> Pracownicy
     for (const faction of this.factions.values()) {
       if (faction.tileCount <= 0) continue;
@@ -3063,7 +3528,7 @@ export class GameSimulation {
     this.railways.step(this, tickDt, PLAYER_ID);
     this.naval.step(this, tickDt, PLAYER_ID);
 
-    // 5. Time-sliced decyzje AI (kolejka rotacyjna do 280 frakcji)
+    // 5. Time-sliced decyzje AI (kolejka rotacyjna do 480+ frakcji)
     this.aiController.step(this);
 
     // 5. Kontrola warunków zwycięstwa (75% lądu) i porażki (0 pól)
@@ -3684,6 +4149,10 @@ export class GameSimulation {
         fac.tileCount += 1;
         fac.sumX += x;
         fac.sumY += y;
+        if (x < fac.bboxMinX) fac.bboxMinX = x;
+        if (x > fac.bboxMaxX) fac.bboxMaxX = x;
+        if (y < fac.bboxMinY) fac.bboxMinY = y;
+        if (y > fac.bboxMaxY) fac.bboxMaxY = y;
 
         let isBorder = false;
         if (x > 0 && grid[idx - 1] !== TERRAIN.WATER && restoredOwnerGrid[idx - 1] !== ownerId) {
@@ -3714,9 +4183,15 @@ export class GameSimulation {
       }
     }
 
+    this.enclaveCheckQueue.clear();
+    this.enclaveSweepTick = 0;
+
     for (const fac of this.factions.values()) {
       if (fac.tileCount > fac.peakTiles) fac.peakTiles = fac.tileCount;
       this.recomputeFactionStats(fac);
+      if (fac.tileCount > 0) {
+        this.updateFactionLabelAnchor(fac, true);
+      }
     }
 
     // 3. Odtwórz dyplomację, kolej i marynarkę

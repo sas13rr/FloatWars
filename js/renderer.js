@@ -10,7 +10,7 @@ import {
   drawPort25D,
 } from './buildingsRenderer.js';
 import { TERRAIN } from './mapsConfig.js';
-import { PLAYER_ID, formatTroops } from './simulation.js';
+import { BUILDING_MIN_SPACING, PLAYER_ID, formatTroops } from './simulation.js';
 import { PORT_COAST_RADIUS, isCoastalLandCell } from './naval.js';
 
 /**
@@ -495,22 +495,27 @@ export class MapRenderer {
       this.drawPulsingSpawnRadar(ctx, camera, options.playerSpawn, animTimeSec);
     }
 
-    // 9. Podgląd kursora w trybie budowy (Miasto / Fort z zasięgiem / Gospodarstwo / Stolica)
-    if (
-      simulation &&
-      simulation.active &&
-      options.placementMode &&
-      options.placementMode !== 'none' &&
-      options.pointerScreen
-    ) {
-      this.drawPlacementCursorRing(
-        ctx,
-        options.pointerScreen.x,
-        options.pointerScreen.y,
-        options.placementMode,
-        simulation,
-        camera
-      );
+    // 9. Podgląd kursora w trybie budowy (Miasto / Fort / Fabryka z zasięgiem torów / Port / Stolica)
+    //    lub podgląd zasięgu kolejowego po najechaniu na istniejącą Fabrykę
+    if (simulation && simulation.active && options.pointerScreen) {
+      if (options.placementMode && options.placementMode !== 'none') {
+        this.drawPlacementCursorRing(
+          ctx,
+          options.pointerScreen.x,
+          options.pointerScreen.y,
+          options.placementMode,
+          simulation,
+          camera
+        );
+      } else {
+        this.drawHoveredFactoryPreview(
+          ctx,
+          options.pointerScreen.x,
+          options.pointerScreen.y,
+          simulation,
+          camera
+        );
+      }
     }
 
     ctx.restore();
@@ -1073,10 +1078,165 @@ export class MapRenderer {
     ctx.restore();
   }
 
+  drawCursorStatusBadge(ctx, screenX, screenY, text, tone = 'error') {
+    if (!text) return;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.font = '700 11px Outfit, system-ui, sans-serif';
+    const tw = Math.ceil(ctx.measureText(text).width);
+    const bw = tw + 14;
+    const bh = 20;
+    const bx = Math.round(screenX - bw * 0.5);
+    const by = Math.round(screenY - 38);
+
+    if (tone === 'ok') {
+      ctx.fillStyle = 'rgba(12, 36, 26, 0.92)';
+      ctx.strokeStyle = '#4ade80';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      ctx.fillStyle = '#d1fae5';
+    } else if (tone === 'amber') {
+      ctx.fillStyle = 'rgba(42, 28, 10, 0.92)';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      ctx.fillStyle = '#fde68a';
+    } else {
+      ctx.fillStyle = 'rgba(58, 17, 21, 0.94)';
+      ctx.strokeStyle = '#ef4444';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      ctx.fillStyle = '#ffd6d1';
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, Math.round(screenX), Math.round(by + bh * 0.5) + 0.5);
+    ctx.restore();
+  }
+
+  /**
+   * Rysuje koło maksymalnego zasięgu torów i przerywane linie połączeń z Fabryki do Miast/Stolic w zasięgu.
+   */
+  drawFactoryRailPreviewAt(ctx, originWorldX, originWorldY, originScreenX, originScreenY, simulation, camera) {
+    if (!simulation || !simulation.railways || !camera) return 0;
+    const maxRange = simulation.railways.getMaxRailRange(simulation.width, simulation.height);
+    const maxRangeSq = maxRange * maxRange;
+    const screenRange = Math.max(16, maxRange * camera.zoom);
+
+    ctx.save();
+    // Zewnętrzny okrąg maksymalnego zasięgu sieci kolejowej Fabryki
+    ctx.beginPath();
+    ctx.arc(originScreenX, originScreenY, screenRange, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([7, 5]);
+    ctx.fill();
+    ctx.stroke();
+
+    const stations = simulation.railways.collectAllStations(simulation);
+    const inRange = [];
+    for (let i = 0; i < stations.length; i += 1) {
+      const st = stations[i];
+      const dx = st.x - originWorldX;
+      const dy = st.y - originWorldY;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < 100 || distSq > maxRangeSq) continue;
+      inRange.push({ st, dist: Math.sqrt(distSq) });
+    }
+    inRange.sort((a, b) => a.dist - b.dist);
+
+    const drawCount = Math.min(inRange.length, 6);
+    for (let i = 0; i < drawCount; i += 1) {
+      const { st } = inRange[i];
+      const stScreen = camera.worldToScreen(st.x, st.y);
+      const isPrimary = i < 3;
+
+      ctx.beginPath();
+      ctx.moveTo(originScreenX, originScreenY);
+      ctx.lineTo(stScreen.x, stScreen.y);
+      ctx.strokeStyle = isPrimary ? 'rgba(251, 191, 36, 0.92)' : 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = isPrimary ? 2.1 : 1.3;
+      ctx.setLineDash([6, 4]);
+      ctx.stroke();
+
+      // Pierścień celu na mieście / stolicy w zasięgu
+      ctx.beginPath();
+      ctx.arc(stScreen.x, stScreen.y, isPrimary ? 9 : 6.5, 0, Math.PI * 2);
+      ctx.strokeStyle = isPrimary ? '#fde68a' : 'rgba(245, 158, 11, 0.6)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([]);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    return inRange.length;
+  }
+
+  /**
+   * Gdy gracz najedzie kursorem na istniejącą Fabrykę (poza trybem budowy), wyświetla jej zasięg torów i stacje.
+   */
+  drawHoveredFactoryPreview(ctx, screenX, screenY, simulation, camera) {
+    if (!simulation || !simulation.active || !camera) return;
+    let hoveredFactory = null;
+    let bestDistSq = 18 * 18;
+
+    for (const faction of simulation.factions.values()) {
+      if (faction.tileCount <= 0 || !faction.factories || faction.factories.length === 0) continue;
+      for (let i = 0; i < faction.factories.length; i += 1) {
+        const fac = faction.factories[i];
+        const pos = camera.worldToScreen(fac.x, fac.y);
+        const dx = pos.x - screenX;
+        const dy = pos.y - screenY;
+        const distSq = dx * dx + dy * dy;
+        if (distSq <= bestDistSq) {
+          bestDistSq = distSq;
+          hoveredFactory = { fac, screenX: pos.x, screenY: pos.y };
+        }
+      }
+    }
+
+    if (!hoveredFactory) return;
+    const count = this.drawFactoryRailPreviewAt(
+      ctx,
+      hoveredFactory.fac.x,
+      hoveredFactory.fac.y,
+      hoveredFactory.screenX,
+      hoveredFactory.screenY,
+      simulation,
+      camera
+    );
+    const label =
+      count > 0
+        ? `Fabryka · ${count} ${count === 1 ? 'stacja' : count < 5 ? 'stacje' : 'stacji'} w zasięgu`
+        : 'Fabryka · brak stacji w zasięgu torów';
+    this.drawCursorStatusBadge(
+      ctx,
+      hoveredFactory.screenX,
+      hoveredFactory.screenY,
+      label,
+      count > 0 ? 'amber' : 'error'
+    );
+  }
+
   drawPlacementCursorRing(ctx, screenX, screenY, mode, simulation, camera) {
     ctx.save();
+    const worldPos = camera ? camera.screenToWorld(screenX, screenY) : { x: 0, y: 0 };
+    const gx = Math.floor(worldPos.x);
+    const gy = Math.floor(worldPos.y);
+    const player = simulation ? simulation.getPlayerFaction() : null;
+    const w = simulation ? simulation.width : 0;
+    const h = simulation ? simulation.height : 0;
+    const inBounds = gx >= 0 && gx < w && gy >= 0 && gy < h;
+    const onOwnLand = Boolean(inBounds && simulation.ownerGrid && simulation.ownerGrid[gy * w + gx] === PLAYER_ID);
+    const spacingCheck =
+      player && onOwnLand ? simulation.isSpotClearOfFactionBuildings(player, gx, gy) : { ok: false };
+
     if (mode === 'fort' && simulation && camera) {
-      const player = simulation.getPlayerFaction();
       const fortR = simulation.getFortRadiusForFaction(player) * camera.zoom;
       ctx.beginPath();
       ctx.arc(screenX, screenY, Math.max(14, fortR), 0, Math.PI * 2);
@@ -1088,7 +1248,8 @@ export class MapRenderer {
       ctx.stroke();
     }
 
-    let portStatusMsg = null;
+    let statusMsg = null;
+    let statusTone = 'error';
     let color =
       mode === 'capital'
         ? '#f5c249'
@@ -1100,48 +1261,136 @@ export class MapRenderer {
               ? '#f59e0b'
               : '#74e3a5';
 
-    if (mode === 'port' && simulation && simulation.mapData && camera) {
-      const worldPos = camera.screenToWorld(screenX, screenY);
-      const gx = Math.floor(worldPos.x);
-      const gy = Math.floor(worldPos.y);
-      const w = simulation.width;
-      const h = simulation.height;
-      const player = simulation.getPlayerFaction();
-      let isValidCoast = false;
+    // 1. Stawianie [3] Fabryki: maksymalny zasięg torów + przerywane linie do Miast/Stolic + strefa odstępu
+    if ((mode === 'factory' || mode === 'farm') && simulation && camera) {
+      const stationCount = this.drawFactoryRailPreviewAt(
+        ctx,
+        worldPos.x,
+        worldPos.y,
+        screenX,
+        screenY,
+        simulation,
+        camera
+      );
 
-      if (gx >= 0 && gx < w && gy >= 0 && gy < h && player) {
-        const idx = gy * w + gx;
-        if (simulation.ownerGrid[idx] !== PLAYER_ID) {
-          portStatusMsg = 'Własne wybrzeże';
+      const spacingR = Math.max(12, BUILDING_MIN_SPACING * camera.zoom);
+      const isValid = onOwnLand && spacingCheck.ok;
+      ctx.beginPath();
+      ctx.arc(screenX, screenY, spacingR, 0, Math.PI * 2);
+      ctx.fillStyle = isValid ? 'rgba(74, 222, 128, 0.08)' : 'rgba(239, 68, 68, 0.18)';
+      ctx.strokeStyle = isValid ? '#4ade80' : '#ef4444';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.fill();
+      ctx.stroke();
+
+      color = isValid ? '#f59e0b' : '#ef4444';
+      if (!onOwnLand) {
+        statusMsg = 'Wymaga własnego terenu';
+        statusTone = 'error';
+      } else if (!spacingCheck.ok) {
+        statusMsg = 'Za blisko innego budynku';
+        statusTone = 'error';
+      } else if (stationCount > 0) {
+        statusMsg = `Połączenia kolejowe: ${Math.min(3, stationCount)} / ${stationCount} w zasięgu`;
+        statusTone = 'amber';
+      } else {
+        statusMsg = 'Brak Miast w zasięgu torów';
+        statusTone = 'amber';
+      }
+    }
+
+    // 2. Stawianie [1] Miasta: okrąg minimalnego odstępu (czerwony przy kolizji) + podgląd linii do Fabryk
+    if (mode === 'city' && simulation && camera) {
+      const spacingR = Math.max(12, BUILDING_MIN_SPACING * camera.zoom);
+      const isValid = onOwnLand && spacingCheck.ok;
+
+      // Przerywane linie podglądu do pobliskich Fabryk w zasięgu kolejowym
+      let nearbyFactories = 0;
+      if (simulation.railways) {
+        const maxRange = simulation.railways.getMaxRailRange(simulation.width, simulation.height);
+        const maxRangeSq = maxRange * maxRange;
+        for (const faction of simulation.factions.values()) {
+          if (faction.tileCount <= 0 || !faction.factories || faction.factories.length === 0) continue;
+          for (let i = 0; i < faction.factories.length; i += 1) {
+            const fac = faction.factories[i];
+            const dx = fac.x - worldPos.x;
+            const dy = fac.y - worldPos.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < 100 || distSq > maxRangeSq) continue;
+            nearbyFactories += 1;
+            const fPos = camera.worldToScreen(fac.x, fac.y);
+            ctx.beginPath();
+            ctx.moveTo(screenX, screenY);
+            ctx.lineTo(fPos.x, fPos.y);
+            ctx.strokeStyle = isValid ? 'rgba(251, 191, 36, 0.82)' : 'rgba(248, 113, 113, 0.55)';
+            ctx.lineWidth = 1.7;
+            ctx.setLineDash([5, 4]);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(fPos.x, fPos.y, 7, 0, Math.PI * 2);
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([]);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Okrąg minimalnego odstępu budynku
+      ctx.beginPath();
+      ctx.arc(screenX, screenY, spacingR, 0, Math.PI * 2);
+      ctx.fillStyle = isValid ? 'rgba(74, 222, 128, 0.11)' : 'rgba(239, 68, 68, 0.2)';
+      ctx.strokeStyle = isValid ? '#4ade80' : '#ef4444';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.fill();
+      ctx.stroke();
+
+      color = isValid ? '#4ade80' : '#ef4444';
+      if (!onOwnLand) {
+        statusMsg = 'Wymaga własnego terenu';
+        statusTone = 'error';
+      } else if (!spacingCheck.ok) {
+        statusMsg = 'Za blisko innego budynku';
+        statusTone = 'error';
+      } else if (nearbyFactories > 0) {
+        statusMsg = `Połączy się z ${nearbyFactories} ${nearbyFactories === 1 ? 'Fabryką' : 'Fabrykami'}`;
+        statusTone = 'ok';
+      }
+    }
+
+    // 3. Stawianie [5] Portu: walidacja wybrzeża + odstępu
+    if (mode === 'port' && simulation && simulation.mapData && camera) {
+      let isValidCoast = false;
+      if (inBounds && player) {
+        if (!onOwnLand) {
+          statusMsg = 'Własne wybrzeże';
         } else if (!isCoastalLandCell(simulation.mapData.grid, w, h, gx, gy, PORT_COAST_RADIUS)) {
-          portStatusMsg = 'Port wymaga wybrzeża';
-        } else if (!simulation.isSpotClearOfFactionBuildings(player, gx, gy).ok) {
-          portStatusMsg = 'Za blisko innego budynku';
+          statusMsg = 'Port wymaga wybrzeża';
+        } else if (!spacingCheck.ok) {
+          statusMsg = 'Za blisko innego budynku';
         } else {
           isValidCoast = true;
         }
       } else {
-        portStatusMsg = 'Port wymaga wybrzeża';
+        statusMsg = 'Port wymaga wybrzeża';
       }
-
       color = isValidCoast ? '#4ade80' : '#ef4444';
+      statusTone = isValidCoast ? 'ok' : 'error';
+    }
 
-      if (portStatusMsg) {
-        ctx.font = '700 11px Outfit, system-ui, sans-serif';
-        const tw = Math.ceil(ctx.measureText(portStatusMsg).width);
-        const bw = tw + 14;
-        const bh = 20;
-        const bx = Math.round(screenX - bw * 0.5);
-        const by = Math.round(screenY - 36);
-        ctx.fillStyle = 'rgba(58, 17, 21, 0.94)';
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
-        ctx.fillStyle = '#ffd6d1';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(portStatusMsg, Math.round(screenX), Math.round(by + bh * 0.5) + 0.5);
+    // 4. Stawianie [2] Fortu: kontrola odstępu (czerwony środek przy kolizji)
+    if (mode === 'fort' && simulation && camera) {
+      if (!onOwnLand) {
+        color = '#ef4444';
+        statusMsg = 'Wymaga własnego terenu';
+        statusTone = 'error';
+      } else if (!spacingCheck.ok) {
+        color = '#ef4444';
+        statusMsg = 'Za blisko innego budynku';
+        statusTone = 'error';
       }
     }
 
@@ -1153,6 +1402,11 @@ export class MapRenderer {
     ctx.lineWidth = 2;
     ctx.setLineDash([5, 4]);
     ctx.stroke();
+
+    if (statusMsg) {
+      this.drawCursorStatusBadge(ctx, screenX, screenY, statusMsg, statusTone);
+    }
+
     ctx.restore();
   }
 
@@ -1326,7 +1580,7 @@ export class MapRenderer {
       if (isBot && faction.tileCount < 35 && relativeZoom < 3.4) continue;
       if (isGarrison && relativeZoom < 1.35) continue;
 
-      const centroid = simulation.getFactionCentroid(faction);
+      const centroid = simulation.getFactionLabelPosition(faction);
       if (!centroid) continue;
       if (
         viewBounds &&

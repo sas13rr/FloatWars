@@ -14,6 +14,20 @@ export function projectLatLonToGrid(lat, lon, mapConfig) {
 }
 
 /**
+ * Odwrotna projekcja: przelicza piksel (x, y) na siatce mapy z powrotem na współrzędne geograficzne (lat, lon).
+ */
+export function unprojectGridToLatLon(x, y, mapConfig) {
+  if (!mapConfig || !mapConfig.bounds) return { lat: 0, lon: 0 };
+  const { minLon, maxLon, minLat, maxLat } = mapConfig.bounds;
+  const u = Math.max(0, Math.min(1, x / Math.max(1, mapConfig.width)));
+  const v = Math.max(0, Math.min(1, y / Math.max(1, mapConfig.height)));
+  return {
+    lon: minLon + u * (maxLon - minLon),
+    lat: maxLat - v * (maxLat - minLat),
+  };
+}
+
+/**
  * Zwraca true, jeśli punkt (lat, lon) leży wewnątrz granic geograficznych mapy
  * z niewielkim marginesem bezpieczeństwa od samej krawędzi.
  */

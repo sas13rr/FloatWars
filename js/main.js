@@ -11,6 +11,7 @@ import { MapEngine } from './mapEngine.js';
 import { Camera } from './camera.js';
 import { MapRenderer } from './renderer.js';
 import {
+  GAME_SPEED_LIST,
   LobbyManager,
   SPEED_VOTE_COOLDOWN_SEC,
   SPEED_VOTE_DURATION_SEC,
@@ -22,7 +23,7 @@ import {
 } from './lobbyManager.js';
 import { GameSimulation, PLAYER_ID, formatGold, formatMatchTime } from './simulation.js';
 import { GameHud } from './hud.js';
-import { AI_DIFFICULTIES } from './aiConfig.js';
+import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager } from './accountManager.js';
 import { getCloudStatusInfo } from './cloudConfig.js';
@@ -107,6 +108,9 @@ class FloatWarsApp {
       document.getElementById('bot-count-slider')
     );
     this.botCountValue = document.getElementById('bot-count-value');
+    this.botTickMin = document.getElementById('bot-tick-min');
+    this.botTickMid = document.getElementById('bot-tick-mid');
+    this.botTickMax = document.getElementById('bot-tick-max');
     this.nationCountSlider = /** @type {HTMLInputElement | null} */ (
       document.getElementById('nation-count-slider')
     );
@@ -234,6 +238,7 @@ class FloatWarsApp {
       onPauseToggle: () => this.toggleSimulationPause(),
       onOpenMenu: () => this.openEscapeModal(),
       onSpeedBadgeClick: () => this.openEscapeModal(),
+      onStepSoloSpeed: (delta, wrap = false) => this.stepSoloSpeed(delta, wrap),
       onTogglePlacement: (mode) => this.togglePlacementMode(mode),
       onCancelPlacement: () => this.setPlacementMode('none'),
       onArmyPercentChange: (pct) => this.setArmySendPercent(pct),
@@ -551,6 +556,7 @@ class FloatWarsApp {
 
   toggleSimulationPause() {
     if (this.state !== 'running' || !this.simulation.active) return;
+    if (this.activeSpeedVote) return;
     this.simulation.togglePause();
     this.hud.sync(this.simulation, this.placementMode, true);
     this.updateReadoutPrompt();
@@ -776,12 +782,27 @@ class FloatWarsApp {
       this.maxPlayersTickMax.textContent = String(maxP);
     }
 
+    const minBots = lobby.minBotsForMap ?? getMinBotCountForMap(lobby.mapId);
+    const maxBots = lobby.maxBotsForMap ?? MAX_BOT_COUNT;
+    const curBots = Math.max(minBots, Math.min(maxBots, lobby.settings.botCount));
+    lobby.settings.botCount = curBots;
     if (this.botCountSlider) {
-      this.botCountSlider.value = String(lobby.settings.botCount);
+      this.botCountSlider.min = String(minBots);
+      this.botCountSlider.max = String(maxBots);
+      this.botCountSlider.value = String(curBots);
       this.botCountSlider.disabled = isSaved;
     }
     if (this.botCountValue) {
-      this.botCountValue.textContent = String(lobby.settings.botCount);
+      this.botCountValue.textContent = String(curBots);
+    }
+    if (this.botTickMin) {
+      this.botTickMin.textContent = String(minBots);
+    }
+    if (this.botTickMid) {
+      this.botTickMid.textContent = String(Math.round((minBots + maxBots) * 0.5));
+    }
+    if (this.botTickMax) {
+      this.botTickMax.textContent = String(maxBots);
     }
 
     const maxNations = lobby.maxNationsForMap ?? 80;
@@ -1099,7 +1120,7 @@ class FloatWarsApp {
           this.escSpeedSoloNote.hidden = isLobby;
         }
         if (this.escSpeedVoteGroup) {
-          this.escSpeedVoteGroup.hidden = !isLobby;
+          this.escSpeedVoteGroup.hidden = false;
         }
         if (this.escSpeedVoteHint) {
           this.escSpeedVoteHint.hidden = !isLobby;
@@ -1386,13 +1407,49 @@ class FloatWarsApp {
     }
   }
 
-  // --- Głosowanie większościowe (>50%) za zmianą prędkości gry w Lobby/Multiplayer ---
+  // --- Prędkość gry: Solo na żywo (0.5×–8×) oraz Głosowanie większościowe (>50%, auto-pauza 15s, cooldown 120s) w Lobby ---
+
+  isLobbyMatch() {
+    const lobby = this.lobbyManager.getActiveLobby();
+    return Boolean(lobby && lobby.mode !== 'solo');
+  }
+
+  setSoloSpeed(targetSpeedId) {
+    if (this.state !== 'running' || !this.simulation.active) return null;
+    if (this.isLobbyMatch()) return null;
+    const applied = this.simulation.setGameSpeed(targetSpeedId);
+    this.lobbyManager.setGameSpeed(applied.id);
+    this.simulation.pushEvent(`⚡ Prędkość gry: ${applied.label} (${applied.name})`, 'info');
+    this.hud.sync(this.simulation, this.placementMode, true);
+    if (this.isEscapeModalOpen) {
+      this.openEscapeModal();
+    }
+    return applied;
+  }
+
+  stepSoloSpeed(delta, wrap = false) {
+    if (this.state !== 'running' || !this.simulation.active) return null;
+    if (this.isLobbyMatch()) return null;
+    const curIdx = Math.max(
+      0,
+      GAME_SPEED_LIST.findIndex((s) => s.id === this.simulation.gameSpeed)
+    );
+    let nextIdx = curIdx + delta;
+    if (wrap) {
+      nextIdx = ((nextIdx % GAME_SPEED_LIST.length) + GAME_SPEED_LIST.length) % GAME_SPEED_LIST.length;
+    } else {
+      nextIdx = Math.max(0, Math.min(GAME_SPEED_LIST.length - 1, nextIdx));
+    }
+    if (nextIdx === curIdx) return null;
+    return this.setSoloSpeed(GAME_SPEED_LIST[nextIdx].id);
+  }
 
   proposeSpeedVote(targetSpeedId) {
     if (this.state !== 'running' || !this.simulation.active) return;
-    const lobby = this.lobbyManager.getActiveLobby();
-    const isLobby = Boolean(lobby && lobby.mode !== 'solo');
-    if (!isLobby) return;
+    if (!this.isLobbyMatch()) {
+      this.setSoloSpeed(targetSpeedId);
+      return;
+    }
 
     const targetCfg = getGameSpeedConfig(targetSpeedId);
     if (targetCfg.id === this.simulation.gameSpeed) return;
@@ -1417,6 +1474,10 @@ class FloatWarsApp {
     const totalPlayers = Math.max(1, lobby?.players?.length || 1);
     const requiredYes = computeMajorityThreshold(totalPlayers);
     const targetCfg = getGameSpeedConfig(targetSpeedId);
+    const pausedBeforeVote = Boolean(this.simulation.paused);
+
+    // Automatyczna pauza rozgrywki na czas głosowania prędkości w Multiplayer/Lobby
+    this.simulation.paused = true;
 
     this.activeSpeedVote = {
       targetSpeedId: targetCfg.id,
@@ -1427,6 +1488,7 @@ class FloatWarsApp {
       requiredYes,
       localVoted: false,
       remainingSec: SPEED_VOTE_DURATION_SEC,
+      pausedBeforeVote,
       partnerTimerId: null,
     };
 
@@ -1436,6 +1498,7 @@ class FloatWarsApp {
     if (this.speedVoteBar) {
       this.speedVoteBar.hidden = false;
     }
+    this.hud.sync(this.simulation, this.placementMode, true);
   }
 
   renderSpeedVoteBar() {
@@ -1443,7 +1506,7 @@ class FloatWarsApp {
     if (!v || !this.speedVoteText) return;
     const secs = Math.max(0, Math.ceil(v.remainingSec));
     this.speedVoteText.textContent =
-      `Głosowanie: Prędkość ${v.targetCfg.label} — Za: ${v.yesVotes} / ${v.totalPlayers} (wymagane >50%, min. ${v.requiredYes} z ${v.totalPlayers} · ${secs}s)`;
+      `⏸ PAUZA — Głosowanie: Prędkość ${v.targetCfg.label} — Za: ${v.yesVotes} / ${v.totalPlayers} (wymagane >50%, min. ${v.requiredYes} z ${v.totalPlayers} · ${secs}s)`;
   }
 
   handleSpeedVoteDecision(approve) {
@@ -1488,7 +1551,7 @@ class FloatWarsApp {
       this.speedVoteCooldownUntil = this.animTimeSec + SPEED_VOTE_COOLDOWN_SEC;
       this.cancelSpeedVote();
       this.simulation.pushEvent(
-        `⚡ Przegłosowano prędkość ${applied.label} (${applied.name})!`,
+        `⚡ Przegłosowano prędkość ${applied.label} (${applied.name})! Gra wznowiona.`,
         'info'
       );
       this.hud.sync(this.simulation, this.placementMode, true);
@@ -1524,7 +1587,7 @@ class FloatWarsApp {
       this.cancelSpeedVote();
       if (this.simulation.active) {
         this.simulation.pushEvent(
-          `Czas głosowania za prędkością ${label} minął (wymagane >50%).`,
+          `Czas głosowania za prędkością ${label} minął (wymagane >50%). Gra wznowiona.`,
           'warning'
         );
         this.hud.sync(this.simulation, this.placementMode, true);
@@ -1535,12 +1598,22 @@ class FloatWarsApp {
   }
 
   cancelSpeedVote() {
-    if (this.activeSpeedVote && this.activeSpeedVote.partnerTimerId != null) {
-      window.clearTimeout(this.activeSpeedVote.partnerTimerId);
+    const prevVote = this.activeSpeedVote;
+    if (prevVote && prevVote.partnerTimerId != null) {
+      window.clearTimeout(prevVote.partnerTimerId);
     }
     this.activeSpeedVote = null;
     if (this.speedVoteBar) {
       this.speedVoteBar.hidden = true;
+    }
+    if (
+      prevVote &&
+      !prevVote.pausedBeforeVote &&
+      this.simulation.active &&
+      this.simulation.matchResult === 'none'
+    ) {
+      this.simulation.paused = false;
+      this.hud.sync(this.simulation, this.placementMode, true);
     }
   }
 
@@ -2566,7 +2639,7 @@ class FloatWarsApp {
         }
       }
 
-      if (this.placementMode !== 'none') {
+      if (this.placementMode !== 'none' || this.state === 'running') {
         this.needsRender = true;
       }
       this.updatePointerHover();
@@ -2697,6 +2770,16 @@ class FloatWarsApp {
         if (e.code === 'KeyP') {
           e.preventDefault();
           this.toggleSimulationPause();
+          return;
+        }
+        if (e.code === 'BracketLeft') {
+          e.preventDefault();
+          this.stepSoloSpeed(-1);
+          return;
+        }
+        if (e.code === 'BracketRight') {
+          e.preventDefault();
+          this.stepSoloSpeed(1);
           return;
         }
       }

@@ -15,6 +15,7 @@ import {
   getCapitalsInMap,
   projectLatLonToGrid,
   snapCapitalToNearestLand,
+  unprojectGridToLatLon,
 } from './geoMath.js';
 import {
   REGIONAL_LANDMARKS,
@@ -25,21 +26,26 @@ import { getOfflineLandPolygons } from './offlineAtlas.js';
 import { Camera } from './camera.js';
 import {
   AI_DIFFICULTIES,
+  BOT_FACTION_CONFIG,
   BOT_MUTED_PALETTE,
   MAX_BOT_COUNT,
   MAX_NATION_COUNT,
   NATION_FACTION_CONFIG,
+  REAL_COUNTRIES,
   generateBotTribalName,
   generateExtraNationName,
   getDefaultBotCountForMap,
   getDefaultNationCountForMap,
   getMaxNationsForMap,
+  getMinBotCountForMap,
   getPlayerSlotsConfigForMap,
   pickAutoPlayerColor,
   pickBotMutedColor,
   pickNationColor,
+  pickRealCountryForLocation,
   selectNationCapitals,
 } from './aiConfig.js';
+import { getCloudStatusInfo } from './cloudConfig.js';
 import {
   GAME_SPEEDS,
   GAME_SPEED_LIST,
@@ -184,17 +190,20 @@ function createSyntheticMap(width = 120, height = 120, nationCount = 2) {
   };
 }
 
-test('MAPS_CONFIG defines all 8 Brick 5 maps (~12% smaller) with exact dimensions', () => {
-  assert.equal(MAPS_CONFIG.length, 8);
+test('MAPS_CONFIG defines all 11 maps (including 3 Europe maps + Oceania) with exact dimensions and legacy europe alias', () => {
+  assert.equal(MAPS_CONFIG.length, 11);
   const expected = {
     'world-small': [720, 370, 1],
     'world-large': [1320, 670, 2],
-    europe: [860, 630, 3],
+    'europe-large': [1180, 840, 3],
+    'europe-west': [840, 680, 3],
+    'europe-east': [840, 680, 3],
     asia: [960, 680, 3],
     'north-america': [840, 670, 3],
     'south-america': [680, 840, 3],
     africa: [790, 810, 3],
     'middle-east': [840, 600, 3],
+    oceania: [920, 660, 3],
   };
 
   for (const mapCfg of MAPS_CONFIG) {
@@ -205,6 +214,7 @@ test('MAPS_CONFIG defines all 8 Brick 5 maps (~12% smaller) with exact dimension
     assert.ok(mapCfg.bounds.maxLon > mapCfg.bounds.minLon);
     assert.ok(mapCfg.bounds.maxLat > mapCfg.bounds.minLat);
   }
+  assert.equal(getMapConfigById('europe').id, 'europe-large');
 });
 
 test('Capital Tier system scales capital density cleanly across World Small, World Large, and Regional maps', () => {
@@ -400,8 +410,8 @@ test('formatCapitalsCountPl and room code helpers work accurately', () => {
   assert.equal(isValidRoomCode(code), true);
 });
 
-test('aiConfig scales up to 200 Bots, 80 Nations, 4 AI difficulties, muted bot colors, and 3-stripe flags', () => {
-  assert.equal(MAX_BOT_COUNT, 200);
+test('aiConfig scales up to 400 Bots (with per-map minimums), 80 Nations, 4 AI difficulties, real countries, and rebalanced Bot/Nation stats', () => {
+  assert.equal(MAX_BOT_COUNT, 400);
   assert.equal(MAX_NATION_COUNT, 80);
   assert.equal(Object.keys(AI_DIFFICULTIES).length, 4);
   assert.equal(AI_DIFFICULTIES.peaceful.statMultiplier, 0.8);
@@ -409,13 +419,23 @@ test('aiConfig scales up to 200 Bots, 80 Nations, 4 AI difficulties, muted bot c
   assert.equal(AI_DIFFICULTIES.hard.statMultiplier, 1.3);
   assert.equal(AI_DIFFICULTIES.impossible.statMultiplier, 1.65);
 
-  assert.equal(getDefaultBotCountForMap('world-large'), 140);
-  assert.equal(getDefaultBotCountForMap('europe'), 80);
-  assert.equal(getDefaultBotCountForMap('world-small'), 50);
+  assert.equal(getMinBotCountForMap('world-large'), 80);
+  assert.equal(getMinBotCountForMap('europe-large'), 80);
+  assert.equal(getMinBotCountForMap('europe-west'), 40);
+  assert.equal(getMinBotCountForMap('europe-east'), 40);
+  assert.equal(getMinBotCountForMap('oceania'), 40);
+  assert.equal(getMinBotCountForMap('world-small'), 20);
+
+  assert.equal(getDefaultBotCountForMap('world-large'), 220);
+  assert.equal(getDefaultBotCountForMap('europe-large'), 180);
+  assert.equal(getDefaultBotCountForMap('europe'), 180);
+  assert.equal(getDefaultBotCountForMap('europe-west'), 90);
+  assert.equal(getDefaultBotCountForMap('world-small'), 60);
 
   assert.equal(getMaxNationsForMap(), 80);
   assert.equal(getDefaultNationCountForMap('world-large'), 35);
-  assert.equal(getDefaultNationCountForMap('europe'), 24);
+  assert.equal(getDefaultNationCountForMap('europe-large'), 30);
+  assert.equal(getDefaultNationCountForMap('europe-west'), 18);
   assert.equal(getDefaultNationCountForMap('world-small'), 16);
 
   const pColor = pickAutoPlayerColor('Dowódca');
@@ -431,18 +451,22 @@ test('aiConfig scales up to 200 Bots, 80 Nations, 4 AI difficulties, muted bot c
   assert.ok(generateExtraNationName(0).length > 3);
   assert.notEqual(generateExtraNationName(0), generateExtraNationName(1));
 
-  assert.equal(NATION_FACTION_CONFIG.maxPopMultiplier, 1.0);
-  assert.equal(NATION_FACTION_CONFIG.growthMultiplier, 1.0);
+  // Wzmocnione Boty + lekko osłabione Nacje
+  assert.equal(BOT_FACTION_CONFIG.maxPopMultiplier, 0.62);
+  assert.equal(BOT_FACTION_CONFIG.growthMultiplier, 0.68);
+  assert.equal(NATION_FACTION_CONFIG.maxPopMultiplier, 0.94);
+  assert.equal(NATION_FACTION_CONFIG.growthMultiplier, 0.83);
 
   assert.deepEqual(getPlayerSlotsConfigForMap('world-large'), { min: 2, max: 100, defaultSlots: 50 });
-  assert.deepEqual(getPlayerSlotsConfigForMap('europe'), { min: 2, max: 60, defaultSlots: 30 });
+  assert.deepEqual(getPlayerSlotsConfigForMap('europe-large'), { min: 2, max: 80, defaultSlots: 40 });
+  assert.deepEqual(getPlayerSlotsConfigForMap('europe-west'), { min: 2, max: 60, defaultSlots: 30 });
   assert.deepEqual(getPlayerSlotsConfigForMap('world-small'), { min: 2, max: 30, defaultSlots: 16 });
 
-  const europeCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('europe'));
+  const europeCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('europe-large'));
   assert.equal(selectNationCapitals(europeCaps, 6).length, 6);
 });
 
-test('LobbyManager supports 0-200 bots, 0-80 nations, scaled maxPlayers (up to 100), and 4 AI difficulty tiers', () => {
+test('LobbyManager supports per-map min..400 bots, 0-80 nations, scaled maxPlayers (up to 100), and 4 AI difficulty tiers', () => {
   const store = new Map();
   const fakeStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -452,33 +476,34 @@ test('LobbyManager supports 0-200 bots, 0-80 nations, scaled maxPlayers (up to 1
   const mgr = new LobbyManager(fakeStorage);
   mgr.setNickname('Generał');
 
-  const soloLobby = mgr.openLobby({ mode: 'solo', mapId: 'europe' });
+  const soloLobby = mgr.openLobby({ mode: 'solo', mapId: 'europe-large' });
   assert.equal(soloLobby.showPlayerSlots, false, 'Solo mode must hide multiplayer player slots');
 
-  const lobby = mgr.openLobby({ mode: 'create', mapId: 'europe' });
+  const lobby = mgr.openLobby({ mode: 'create', mapId: 'europe-large' });
   assert.equal(lobby.showPlayerSlots, true, 'Create lobby must show multiplayer player slots');
   assert.equal(lobby.visibility, 'private');
-  assert.equal(lobby.settings.botCount, 80);
-  assert.equal(lobby.settings.nationCount, 24);
+  assert.equal(lobby.settings.botCount, 180);
+  assert.equal(lobby.minBotsForMap, 80);
+  assert.equal(lobby.settings.nationCount, 30);
   assert.equal(lobby.settings.difficulty, 'balanced');
   assert.equal(lobby.maxNationsForMap, MAX_NATION_COUNT);
   assert.equal(lobby.minPlayersForMap, 2);
-  assert.equal(lobby.maxPlayersForMap, 60);
-  assert.equal(lobby.maxSlots, 30);
-  assert.equal(lobby.settings.maxPlayers, 30);
+  assert.equal(lobby.maxPlayersForMap, 80);
+  assert.equal(lobby.maxSlots, 40);
+  assert.equal(lobby.settings.maxPlayers, 40);
 
   mgr.setMaxPlayers(48);
   assert.equal(lobby.maxSlots, 48);
   assert.equal(lobby.settings.maxPlayers, 48);
   mgr.setMaxPlayers(999);
-  assert.equal(lobby.maxSlots, 60);
+  assert.equal(lobby.maxSlots, 80);
   mgr.setMaxPlayers(1);
   assert.equal(lobby.maxSlots, 2);
 
-  mgr.setBotCount(250);
+  mgr.setBotCount(500);
   assert.equal(lobby.settings.botCount, MAX_BOT_COUNT);
   mgr.setBotCount(-5);
-  assert.equal(lobby.settings.botCount, 0);
+  assert.equal(lobby.settings.botCount, 80, 'europe-large must enforce minBotsForMap=80');
 
   mgr.setNationCount(99);
   assert.equal(lobby.settings.nationCount, 80);
@@ -486,7 +511,8 @@ test('LobbyManager supports 0-200 bots, 0-80 nations, scaled maxPlayers (up to 1
   assert.equal(lobby.settings.nationCount, 65);
 
   mgr.setMapId('world-large');
-  assert.equal(lobby.settings.botCount, 140);
+  assert.equal(lobby.settings.botCount, 220);
+  assert.equal(lobby.minBotsForMap, 80);
   assert.equal(lobby.settings.nationCount, 35);
   assert.equal(lobby.maxNationsForMap, 80);
   assert.equal(lobby.maxPlayersForMap, 100);
@@ -495,9 +521,12 @@ test('LobbyManager supports 0-200 bots, 0-80 nations, scaled maxPlayers (up to 1
   assert.equal(lobby.maxSlots, 100);
 
   mgr.setMapId('world-small');
+  assert.equal(lobby.minBotsForMap, 20);
   assert.equal(lobby.maxNationsForMap, 80);
   assert.equal(lobby.maxPlayersForMap, 30);
   assert.equal(lobby.maxSlots, 16);
+  mgr.setBotCount(0);
+  assert.equal(lobby.settings.botCount, 20, 'world-small must enforce minBotsForMap=20');
   mgr.setNationCount(80);
   assert.equal(lobby.settings.nationCount, 80);
 
@@ -1668,22 +1697,26 @@ test('Brick 5.5: Dynamic Garrison count (computeDynamicPointCount) and randomize
   assert.notEqual(garPosA, garPosB, 'Randomized startMatch seeds must relocate Garrison factions');
 });
 
-test('Brick 5.5: 4 Game Speeds (0.75x/1x/1.5x/2x), live speed switch, and Majority Vote (>50%) threshold', () => {
-  assert.equal(GAME_SPEED_LIST.length, 4);
-  assert.equal(GAME_SPEEDS.slow.mult, 0.75);
+test('Pre-Brick-6 Patch: 5 Game Speeds (0.5x/1x/2x/4x/8x), live speed switch, 8x sub-ticking, and Majority Vote (15s / 120s cooldown)', () => {
+  assert.equal(GAME_SPEED_LIST.length, 5);
+  assert.equal(GAME_SPEEDS.slow.mult, 0.5);
   assert.equal(GAME_SPEEDS.normal.mult, 1.0);
-  assert.equal(GAME_SPEEDS.fast.mult, 1.5);
-  assert.equal(GAME_SPEEDS.turbo.mult, 2.0);
-  assert.equal(SPEED_VOTE_DURATION_SEC, 20);
-  assert.equal(SPEED_VOTE_COOLDOWN_SEC, 30);
+  assert.equal(GAME_SPEEDS.fast.mult, 2.0);
+  assert.equal(GAME_SPEEDS.super.mult, 4.0);
+  assert.equal(GAME_SPEEDS.ultra.mult, 8.0);
+  assert.equal(SPEED_VOTE_DURATION_SEC, 15);
+  assert.equal(SPEED_VOTE_COOLDOWN_SEC, 120);
 
   // Normalizacja starych i nowych kluczy prędkości
+  assert.equal(normalizeGameSpeed('0.5x'), 'slow');
   assert.equal(normalizeGameSpeed('0.75x'), 'slow');
   assert.equal(normalizeGameSpeed('1x'), 'normal');
-  assert.equal(normalizeGameSpeed('1.5x'), 'fast');
-  assert.equal(normalizeGameSpeed('2x'), 'turbo');
+  assert.equal(normalizeGameSpeed('2x'), 'fast');
+  assert.equal(normalizeGameSpeed('turbo'), 'fast');
+  assert.equal(normalizeGameSpeed('4x'), 'super');
+  assert.equal(normalizeGameSpeed('8x'), 'ultra');
   assert.equal(normalizeGameSpeed('invalid'), 'normal');
-  assert.equal(getGameSpeedConfig('1.5x').mult, 1.5);
+  assert.equal(getGameSpeedConfig('8x').mult, 8.0);
 
   // Większość (>50%): Math.floor(N / 2) + 1
   assert.equal(computeMajorityThreshold(1), 1);
@@ -1693,58 +1726,64 @@ test('Brick 5.5: 4 Game Speeds (0.75x/1x/1.5x/2x), live speed switch, and Majori
   assert.equal(computeMajorityThreshold(5), 3);
   assert.equal(computeMajorityThreshold(6), 4);
 
-  // LobbyManager przechowuje wszystkie 4 prędkości
+  // LobbyManager przechowuje wszystkie 5 prędkości
   const store = new Map();
   const fakeStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, v),
   };
   const lobbyMgr = new LobbyManager(fakeStorage);
-  const lobby = lobbyMgr.openLobby({ mode: 'create', mapId: 'europe' });
+  const lobby = lobbyMgr.openLobby({ mode: 'create', mapId: 'europe-large' });
   assert.equal(lobby.settings.gameSpeed, 'normal');
-  lobbyMgr.setGameSpeed('turbo');
-  assert.equal(lobby.settings.gameSpeed, 'turbo');
-  lobbyMgr.setGameSpeed('0.75x');
+  lobbyMgr.setGameSpeed('ultra');
+  assert.equal(lobby.settings.gameSpeed, 'ultra');
+  lobbyMgr.setGameSpeed('4x');
+  assert.equal(lobby.settings.gameSpeed, 'super');
+  lobbyMgr.setGameSpeed('0.5x');
   assert.equal(lobby.settings.gameSpeed, 'slow');
 
-  // Symulacja skaluje upływ czasu proporcjonalnie do 0.75x vs 2x i wspiera setGameSpeed na żywo
+  // Symulacja skaluje upływ czasu proporcjonalnie do 0.5x vs 1x vs 8x (sub-ticking) i wspiera setGameSpeed na żywo
   const map = createSyntheticMap(120, 120, 2);
-  const simSlow = new GameSimulation();
-  simSlow.startMatch(map, {
-    playerNick: 'Slow',
+  const simNormal = new GameSimulation();
+  simNormal.startMatch(map, {
+    playerNick: 'Normal',
     spawnPoint: { x: 25, y: 60 },
     botCount: 0,
     nationCount: 0,
-    gameSpeed: 'slow',
+    gameSpeed: 'normal',
     seed: 11,
   });
-  const simTurbo = new GameSimulation();
-  simTurbo.startMatch(map, {
-    playerNick: 'Turbo',
+  const simUltra = new GameSimulation();
+  simUltra.startMatch(map, {
+    playerNick: 'Ultra8x',
     spawnPoint: { x: 25, y: 60 },
     botCount: 0,
     nationCount: 0,
-    gameSpeed: 'turbo',
+    gameSpeed: 'ultra',
     seed: 11,
   });
 
-  for (let i = 0; i < 40; i += 1) {
-    simSlow.update(0.025);
-    simTurbo.update(0.025);
+  for (let i = 0; i < 20; i += 1) {
+    simNormal.update(0.05);
+    simUltra.update(0.05);
   }
   assert.ok(
-    simTurbo.stats.totalGoldEarned > simSlow.stats.totalGoldEarned * 2.2,
-    `2x speed gold earned (${simTurbo.stats.totalGoldEarned.toFixed(1)}) should outpace 0.75x (${simSlow.stats.totalGoldEarned.toFixed(1)})`
+    simUltra.elapsedSeconds > simNormal.elapsedSeconds * 6.5,
+    `8x elapsed (${simUltra.elapsedSeconds.toFixed(2)}s) should scale ~8x faster than 1x (${simNormal.elapsedSeconds.toFixed(2)}s)`
   );
   assert.ok(
-    simTurbo.getPlayerFaction().soldiers > simSlow.getPlayerFaction().soldiers,
-    '2x speed troop regeneration should outpace 0.75x'
+    simUltra.stats.totalGoldEarned > simNormal.stats.totalGoldEarned * 6.0,
+    `8x speed gold earned (${simUltra.stats.totalGoldEarned.toFixed(1)}) should outpace 1x (${simNormal.stats.totalGoldEarned.toFixed(1)})`
+  );
+  assert.ok(
+    simUltra.getPlayerFaction().soldiers > simNormal.getPlayerFaction().soldiers,
+    '8x speed troop regeneration should outpace 1x'
   );
 
-  const switched = simSlow.setGameSpeed('fast');
-  assert.equal(switched.id, 'fast');
-  assert.equal(simSlow.gameSpeed, 'fast');
-  assert.equal(simSlow.speedMultiplier, 1.5);
+  const switched = simNormal.setGameSpeed('super');
+  assert.equal(switched.id, 'super');
+  assert.equal(simNormal.gameSpeed, 'super');
+  assert.equal(simNormal.speedMultiplier, 4.0);
 });
 
 test('Brick 5.5: Endgame 6-stat tracking (time, conquered, goldEarned, peakTiles, attacks, buildings) + Save/Load round-trip', () => {
@@ -1802,12 +1841,200 @@ test('Brick 5.5: Endgame 6-stat tracking (time, conquered, goldEarned, peakTiles
   const restored = new GameSimulation();
   restored.loadFromSnapshot(serialized.payload, map);
   assert.equal(restored.gameSpeed, 'fast');
-  assert.equal(restored.speedMultiplier, 1.5);
+  assert.equal(restored.speedMultiplier, 2.0);
   assert.equal(restored.mapData.capitals.length, sim.mapData.capitals.length);
   assert.equal(restored.stats.attacksLaunched, sim.stats.attacksLaunched);
   assert.equal(restored.stats.buildingsBuilt, sim.stats.buildingsBuilt);
   assert.equal(restored.stats.peakTiles, sim.stats.peakTiles);
   assert.ok(Math.abs(restored.stats.totalGoldEarned - sim.stats.totalGoldEarned) < 1);
 });
+
+test('Pre-Brick-6 Patch: Country labels anchor strictly on owned land of largest connected component (never on water) with hysteresis', () => {
+  // Mapa z dwoma wyspami oddzielonymi szerokim pasem wody (x: 45..74 to ocean)
+  const w = 120;
+  const h = 80;
+  const grid = new Uint8Array(w * h); // 0 = WATER
+  for (let y = 12; y <= 68; y += 1) {
+    for (let x = 10; x <= 44; x += 1) grid[y * w + x] = TERRAIN.LAND; // Lewa (większa) wyspa
+    for (let x = 75; x <= 102; x += 1) grid[y * w + x] = TERRAIN.LAND; // Prawa (mniejsza) wyspa
+  }
+  const map = {
+    config: { ...getMapConfigById('europe-west'), width: w, height: h },
+    width: w,
+    height: h,
+    grid,
+    capitals: [],
+  };
+
+  const sim = new GameSimulation();
+  sim.startMatch(map, {
+    playerNick: 'Morski',
+    spawnPoint: { x: 26, y: 40 },
+    botCount: 0,
+    nationCount: 0,
+    seed: 42,
+    randomizeGarrisons: false,
+  });
+
+  // Nadaj graczowi dużą wyspę po lewej (30x40 = 1200 px) oraz mniejszą po prawej (20x24 = 480 px)
+  for (let y = 20; y < 60; y += 1) {
+    for (let x = 12; x < 42; x += 1) {
+      sim.claimPixel(y * w + x, PLAYER_ID, false);
+    }
+  }
+  for (let y = 28; y < 52; y += 1) {
+    for (let x = 78; x < 98; x += 1) {
+      sim.claimPixel(y * w + x, PLAYER_ID, false);
+    }
+  }
+
+  const player = sim.getPlayerFaction();
+  sim.updateFactionLabelAnchor(player, true);
+  const pos = sim.getFactionLabelPosition(player);
+  const ax = Math.round(pos.x);
+  const ay = Math.round(pos.y);
+
+  // Zwykła średnia (avgX ~ 42..50) wpadłaby w ocean lub krawędź — zakotwiczona etykieta MUSI leżeć na własnym lądzie większej wyspy!
+  assert.equal(sim.ownerGrid[ay * w + ax], PLAYER_ID, `Anchor (${ax},${ay}) must be strictly owned by player`);
+  assert.notEqual(grid[ay * w + ax], TERRAIN.WATER, 'Anchor must never sit on water');
+  assert.ok(ax >= 15 && ax <= 39, `Anchor x=${ax} must lie well inside the larger left island [12..41]`);
+  assert.ok(ay >= 24 && ay <= 56, `Anchor y=${ay} must lie well inside the larger left island [20..59]`);
+
+  // Jeśli piksel kotwicy zostanie przejęty przez wroga, kotwica natychmiast przeskakuje na bezpieczny własny ląd
+  const enemyId = 2;
+  sim.ownerGrid[ay * w + ax] = enemyId;
+  sim.updateFactionLabelAnchor(player, false);
+  const movedPos = sim.getFactionLabelPosition(player);
+  const mx = Math.round(movedPos.x);
+  const my = Math.round(movedPos.y);
+  assert.equal(sim.ownerGrid[my * w + mx], PLAYER_ID, 'Lost anchor pixel must immediately trigger re-anchor onto owned land');
+});
+
+test('Pre-Brick-6 Patch: Tiny surrounded enemy enclaves (<15 px, no buildings) auto-capture while enclaves with a City survive', () => {
+  const map = createSyntheticMap(100, 100, 2);
+  const sim = new GameSimulation();
+  sim.startMatch(map, {
+    playerNick: 'Oblegacz',
+    spawnPoint: { x: 25, y: 50 },
+    botCount: 0,
+    nationCount: 1,
+    seed: 101,
+    randomizeGarrisons: false,
+  });
+
+  const enemy = [...sim.factions.values()].find((f) => f.id !== PLAYER_ID);
+  assert.ok(enemy, 'Need at least one enemy faction');
+
+  // Najpierw nadaj wrogowi duży blok 50..74 x 40..64, a następnie gracz w walce okrąża dwie kieszenie 3x3 (9 px)
+  for (let y = 40; y <= 64; y += 1) {
+    for (let x = 50; x <= 74; x += 1) {
+      sim.claimPixel(y * map.width + x, enemy.id, false);
+    }
+  }
+  enemy.cities.push({
+    id: 99999,
+    x: 67,
+    y: 49,
+  });
+
+  // Gracz przejmuje w walce (fromCombat=true) cały obszar poza dwoma 3x3 kieszeniami: (55..57, 48..50) i (66..68, 48..50)
+  for (let y = 40; y <= 64; y += 1) {
+    for (let x = 50; x <= 74; x += 1) {
+      const inEmptyPocket = x >= 55 && x <= 57 && y >= 48 && y <= 50;
+      const inCityPocket = x >= 66 && x <= 68 && y >= 48 && y <= 50;
+      if (!inEmptyPocket && !inCityPocket) {
+        sim.claimPixel(y * map.width + x, PLAYER_ID, true);
+      }
+    }
+  }
+
+  assert.equal(sim.enclaveCheckQueue.has(enemy.id), true, 'Combat pixel capture must enqueue victim for enclave sweep');
+  sim.sweepTinyEnclaves(50);
+
+  // Enklawa bez budynków musi zostać automatycznie wchłonięta przez gracza
+  for (let y = 48; y <= 50; y += 1) {
+    for (let x = 55; x <= 57; x += 1) {
+      assert.equal(
+        sim.ownerGrid[y * map.width + x],
+        PLAYER_ID,
+        `Empty 9px enemy pocket at (${x},${y}) must be auto-captured`
+      );
+    }
+  }
+
+  // Enklawa chroniona przez Miasto NIE może zostać wchłonięta
+  assert.equal(
+    sim.ownerGrid[49 * map.width + 67],
+    enemy.id,
+    'Enemy pocket containing a City must NOT be auto-captured'
+  );
+});
+
+test('Pre-Brick-6 Patch: Real Geography for Nations (lat/lon -> true countries + regional fallback) & Real-Location Garrisons + Cloud Status', () => {
+  // 1. unprojectGridToLatLon jest dokładną odwrotnością projectLatLonToGrid
+  const euWest = getMapConfigById('europe-west');
+  const parisGrid = projectLatLonToGrid(48.8566, 2.3522, euWest);
+  const parisBack = unprojectGridToLatLon(parisGrid.x, parisGrid.y, euWest);
+  assert.ok(Math.abs(parisBack.lat - 48.8566) < 0.05);
+  assert.ok(Math.abs(parisBack.lon - 2.3522) < 0.05);
+
+  // 2. pickRealCountryForLocation zwraca prawdziwe państwa z danego miejsca + flagi 3-paskowe
+  assert.ok(REAL_COUNTRIES.length >= 80, `Expected rich REAL_COUNTRIES database, got ${REAL_COUNTRIES.length}`);
+  const usedIds = new Set();
+  const usedNames = new Set();
+
+  const fr = pickRealCountryForLocation(46.8, 2.3, euWest.bounds, usedIds, usedNames);
+  assert.equal(fr.name, 'Francja');
+  assert.equal(fr.color.flag.length, 3);
+
+  const be = pickRealCountryForLocation(50.8, 4.4, euWest.bounds, usedIds, usedNames);
+  assert.equal(be.name, 'Belgia');
+
+  const pl = pickRealCountryForLocation(52.23, 21.01, null, usedIds, usedNames);
+  assert.equal(pl.name, 'Polska');
+
+  const au = pickRealCountryForLocation(-33.86, 151.2, null, usedIds, usedNames);
+  assert.equal(au.name, 'Australia');
+
+  // Gdy wszystkie państwa w regionie są zużyte, fallback tworzy regionalny kierunek (np. Północna Francja), a NIE kraj z innego kontynentu
+  const allCountryIds = new Set(REAL_COUNTRIES.map((c) => c.id));
+  const allCountryNames = new Set(REAL_COUNTRIES.map((c) => c.name));
+  const regionalFallback = pickRealCountryForLocation(49.5, 2.5, euWest.bounds, allCountryIds, allCountryNames);
+  assert.ok(
+    regionalFallback.name.includes('Francja') || regionalFallback.name.includes('Belgia') || regionalFallback.name.includes('Luksemburg'),
+    `Expected Western European directional fallback near Paris, got "${regionalFallback.name}"`
+  );
+  assert.ok(!regionalFallback.name.includes('Australia') && !regionalFallback.name.includes('Japonia'));
+
+  // 3. Losowane Garnizony stoją na prawdziwych współrzędnych geograficznych (bez rozrzucania Warszawy na środek Hiszpanii)
+  const euWestMap = {
+    config: euWest,
+    width: euWest.width,
+    height: euWest.height,
+    grid: new Uint8Array(euWest.width * euWest.height).fill(TERRAIN.LAND),
+    capitals: getCapitalsInMap(WORLD_CAPITALS, euWest).map((c) => {
+      const p = projectLatLonToGrid(c.lat, c.lon, euWest);
+      return { ...c, x: Math.round(p.x), y: Math.round(p.y) };
+    }),
+  };
+  const randomWestGarrisons = generateRandomGarrisonCapitals(
+    euWestMap,
+    { playerCount: 1, nationCount: 18, botCount: 90 },
+    () => 0.37
+  );
+  assert.ok(randomWestGarrisons.length >= 4);
+  for (const g of randomWestGarrisons) {
+    const expectedPos = projectLatLonToGrid(g.lat, g.lon, euWest);
+    const drift = Math.hypot(g.x - expectedPos.x, g.y - expectedPos.y);
+    assert.ok(drift <= 2, `Garrison "${g.name}" must stay at its real geographic position (drift=${drift.toFixed(1)}px)`);
+  }
+
+  // 4. Status chmury (Tryb lokalny gdy brak kluczy Supabase)
+  const cloud = getCloudStatusInfo();
+  assert.equal(cloud.configured, false);
+  assert.equal(cloud.isCloud, false);
+  assert.equal(cloud.label, 'Tryb lokalny');
+});
+
 
 

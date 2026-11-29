@@ -52,8 +52,14 @@ export class GameHud {
     this.matchTopRight = document.getElementById('hud-match-top-right');
     this.pauseBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-pause-btn'));
     this.settingsBtn = document.getElementById('hud-settings-btn');
+    this.speedDecBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-speed-dec')
+    );
     this.speedBadgeBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('hud-speed-badge')
+    );
+    this.speedIncBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('hud-speed-inc')
     );
     this.matchTimerEl = document.getElementById('hud-match-timer');
     this.isMultiplayerSpeedVotingAllowed = false;
@@ -331,10 +337,28 @@ export class GameHud {
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
 
+    this.speedDecBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!this.isMultiplayerSpeedVotingAllowed && this.callbacks.onStepSoloSpeed) {
+        this.callbacks.onStepSoloSpeed(-1);
+      }
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.speedIncBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!this.isMultiplayerSpeedVotingAllowed && this.callbacks.onStepSoloSpeed) {
+        this.callbacks.onStepSoloSpeed(1);
+      }
+      /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
     this.speedBadgeBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.isMultiplayerSpeedVotingAllowed && this.callbacks.onSpeedBadgeClick) {
         this.callbacks.onSpeedBadgeClick();
+      } else if (!this.isMultiplayerSpeedVotingAllowed && this.callbacks.onStepSoloSpeed) {
+        this.callbacks.onStepSoloSpeed(1, true);
       }
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
@@ -506,11 +530,17 @@ export class GameHud {
 
   setMultiplayerSpeedVoting(allowed) {
     this.isMultiplayerSpeedVotingAllowed = Boolean(allowed);
+    if (this.speedDecBtn) {
+      this.speedDecBtn.hidden = this.isMultiplayerSpeedVotingAllowed;
+    }
+    if (this.speedIncBtn) {
+      this.speedIncBtn.hidden = this.isMultiplayerSpeedVotingAllowed;
+    }
     if (this.speedBadgeBtn) {
-      this.speedBadgeBtn.classList.toggle('is-interactive', this.isMultiplayerSpeedVotingAllowed);
+      this.speedBadgeBtn.classList.add('is-interactive');
       this.speedBadgeBtn.title = this.isMultiplayerSpeedVotingAllowed
-        ? 'Prędkość gry — kliknij, aby zaproponować głosowanie (>50%)'
-        : 'Prędkość gry (tryb Solo — tylko podgląd)';
+        ? 'Prędkość gry — kliknij, aby zaproponować głosowanie (>50%, pauza 15s)'
+        : 'Prędkość gry (Solo) — kliknij lub użyj −/+ (0.5×–8×)';
     }
   }
 
@@ -1183,6 +1213,12 @@ export class GameHud {
       const spdCfg = getGameSpeedConfig(sim.gameSpeed);
       if (this.speedBadgeBtn.textContent !== spdCfg.label) {
         this.speedBadgeBtn.textContent = spdCfg.label;
+      }
+      if (this.speedDecBtn) {
+        this.speedDecBtn.disabled = spdCfg.id === 'slow';
+      }
+      if (this.speedIncBtn) {
+        this.speedIncBtn.disabled = spdCfg.id === 'ultra';
       }
     }
     if (this.pauseBtn && sim.paused !== this.lastPaused) {
