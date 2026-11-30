@@ -22,7 +22,7 @@ import {
   validateSpawnPoint,
 } from './lobbyManager.js';
 import { GameSimulation, PLAYER_ID, formatGold, formatMatchTime } from './simulation.js';
-import { GameHud } from './hud.js';
+import { GameHud, MOBILE_BP } from './hud.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager } from './accountManager.js';
@@ -165,7 +165,8 @@ class FloatWarsApp {
       document.getElementById('hud-minimap-canvas')
     );
     this.minimapCollapsed = false;
-    this.isDraggingMinimap = false;
+    this.minimapPointerId = null;
+    this.minimapViewport = window.matchMedia(`(max-width: ${MOBILE_BP}px)`);
 
     // Pasek głosowania za zapisem meczu (Lobby mode: vote)
     this.saveVoteBar = document.getElementById('save-vote-bar');
@@ -453,9 +454,12 @@ class FloatWarsApp {
       this.countdownBar.hidden = nextState !== 'countdown';
     }
     if (this.minimapWrap) {
+      const wasHidden = this.minimapWrap.hidden;
       this.minimapWrap.hidden = !isInGame;
-      if (isInGame) {
-        this.setMinimapCollapsed(typeof window !== 'undefined' && window.innerWidth <= 768);
+      if (isInGame && wasHidden) {
+        this.setMinimapCollapsed(this.minimapViewport.matches);
+      } else if (!isInGame) {
+        this.minimapPointerId = null;
       }
     }
     this.hud.setVisible(nextState === 'running');
@@ -473,25 +477,25 @@ class FloatWarsApp {
   }
 
   setMinimapCollapsed(collapsed) {
-    this.minimapCollapsed = Boolean(collapsed);
-    if (this.minimapWrap) {
-      this.minimapWrap.classList.toggle('is-collapsed', this.minimapCollapsed);
-    }
-    if (this.minimapBody) {
-      this.minimapBody.hidden = this.minimapCollapsed;
-    }
-    if (this.minimapToggleBtn) {
-      this.minimapToggleBtn.setAttribute('aria-expanded', this.minimapCollapsed ? 'false' : 'true');
-    }
-    if (!this.minimapCollapsed && this.minimapCanvas && this.currentMapData) {
-      this.renderer.renderMinimap(
-        this.minimapCanvas,
-        this.currentMapData,
-        this.state === 'running' ? this.simulation : null,
-        this.camera,
-        performance.now(),
-        true
-      );
+    try {
+      this.minimapCollapsed = Boolean(collapsed);
+      this.minimapWrap?.classList.toggle('is-collapsed', this.minimapCollapsed);
+      if (this.minimapBody) this.minimapBody.hidden = this.minimapCollapsed;
+      this.minimapToggleBtn?.setAttribute('aria-expanded', this.minimapCollapsed ? 'false' : 'true');
+      if (this.minimapCollapsed) {
+        this.minimapPointerId = null;
+      } else if (this.minimapCanvas && this.currentMapData) {
+        this.renderer.renderMinimap(
+          this.minimapCanvas,
+          this.currentMapData,
+          this.state === 'running' ? this.simulation : null,
+          this.camera,
+          performance.now(),
+          true
+        );
+      }
+    } catch (error) {
+      console.error('Nie udało się zmienić widoczności minimapy.', error);
     }
   }
 
@@ -2650,28 +2654,37 @@ class FloatWarsApp {
       this.setMinimapCollapsed(!this.minimapCollapsed);
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
+    this.minimapViewport.addEventListener('change', ({ matches }) => {
+      if (this.minimapWrap && !this.minimapWrap.hidden) this.setMinimapCollapsed(matches);
+    });
 
     this.minimapCanvas?.addEventListener('pointerdown', (e) => {
-      if (!this.isMapInteractive()) return;
-      e.stopPropagation();
-      this.isDraggingMinimap = true;
-      this.minimapCanvas?.setPointerCapture?.(e.pointerId);
-      this.panCameraFromMinimapEvent(e.clientX, e.clientY);
+      if (e.button !== 0 || this.minimapPointerId !== null || !this.isMapInteractive()) return;
+      try {
+        e.stopPropagation();
+        this.minimapCanvas.setPointerCapture(e.pointerId);
+        this.minimapPointerId = e.pointerId;
+        this.panCameraFromMinimapEvent(e.clientX, e.clientY);
+      } catch (error) {
+        this.minimapPointerId = null;
+        console.error('Nie udało się przesunąć kamery z minimapy.', error);
+      }
     });
 
     this.minimapCanvas?.addEventListener('pointermove', (e) => {
-      if (!this.isDraggingMinimap) return;
+      if (e.pointerId !== this.minimapPointerId) return;
       e.stopPropagation();
       this.panCameraFromMinimapEvent(e.clientX, e.clientY);
     });
 
     const stopMinimapDrag = (e) => {
-      if (!this.isDraggingMinimap) return;
+      if (e.pointerId !== this.minimapPointerId) return;
       e.stopPropagation();
-      this.isDraggingMinimap = false;
+      this.minimapPointerId = null;
     };
     this.minimapCanvas?.addEventListener('pointerup', stopMinimapDrag);
     this.minimapCanvas?.addEventListener('pointercancel', stopMinimapDrag);
+    this.minimapCanvas?.addEventListener('lostpointercapture', stopMinimapDrag);
 
     // Prawy przycisk myszy: anuluje tryb budowy lub otwiera panel Dyplomacji na terytorium Nacji
     this.canvas.addEventListener('contextmenu', (e) => {

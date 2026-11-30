@@ -17,7 +17,7 @@ import {
 import { formatAllianceTimer } from './diplomacy.js';
 
 const DOCK_WATCHDOG_MS = 1000;
-const MOBILE_BP = 768;
+export const MOBILE_BP = 768;
 const TOAST_TTL_MS = 3500;
 
 /**

@@ -3193,10 +3193,8 @@ body[data-state='running'] .hud-bottom-left {
 
 .minimap-canvas {
   display: block;
-  width: 176px;
-  height: 104px;
   border-radius: 5px;
-  border: 1px solid rgba(164, 194, 224, 0.24);
+  outline: 1px solid rgba(164, 194, 224, 0.24);
   background-color: #0e2033;
   cursor: pointer;
   touch-action: none;
@@ -3702,11 +3700,6 @@ body[data-state='running'] .hud-bottom-left {
 
   .minimap-toggle-btn {
     display: inline-flex;
-  }
-
-  .minimap-canvas {
-    width: 148px;
-    height: 88px;
   }
 }
 

@@ -19,6 +19,13 @@ import {
   formatTroops,
 } from './simulation.js';
 
+const MINIMAP_REFRESH_MS = 300;
+const MINIMAP_WIDTH = 160;
+const MINIMAP_HEIGHT = 100;
+const MINIMAP_WATER_RGB = [16, 36, 56];
+const MINIMAP_HIGHLAND_RGB = [88, 98, 90];
+const MINIMAP_LAND_RGB = [66, 84, 74];
+
 /**
  * Renderer FloatWars (Cegła 3.5):
  * - Statyczny offscreen canvas mapy + przyrostowa warstwa terytoriów (`ImageData`, `imageSmoothingEnabled = false`)
@@ -53,12 +60,11 @@ export class MapRenderer {
     this.railHeight = 0;
     this.cachedRailVersion = -1;
 
-    // Lekki bufor minimapy (odświeżany co ~300ms)
-    this.minimapBuffer = null;
-    this.minimapBufferCtx = null;
     this.minimapImageData = null;
-    this.minimapLastRefreshMs = -1000;
-    this.minimapLastMapId = '';
+    this.minimapLastRefreshMs = -Infinity;
+    this.minimapLastCanvas = null;
+    this.minimapLastMap = null;
+    this.minimapLastOwners = null;
   }
 
   resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
@@ -2073,122 +2079,78 @@ export class MapRenderer {
   }
 
   /**
-   * Renderuje lekką, klikalną Minimape (teren + kolory frakcji odświeżane co ~300 ms + biała ramka kamery).
+   * Rysuje terytoria i białą ramkę widoku kamery co 300 ms.
    */
   renderMinimap(minimapCanvas, mapData, simulation, camera, nowMs = performance.now(), force = false) {
     if (!minimapCanvas || !mapData || !camera) return;
-    const mctx = minimapCanvas.getContext('2d');
-    if (!mctx) return;
-
-    const mw = minimapCanvas.width;
-    const mh = minimapCanvas.height;
-    if (mw <= 0 || mh <= 0) return;
-
+    const ownerGrid = simulation?.active ? simulation.ownerGrid : null;
     if (
-      !this.minimapBuffer ||
-      this.minimapBuffer.width !== mw ||
-      this.minimapBuffer.height !== mh
-    ) {
-      const buf = document.createElement('canvas');
-      buf.width = mw;
-      buf.height = mh;
-      this.minimapBuffer = buf;
-      this.minimapBufferCtx = buf.getContext('2d');
-      this.minimapImageData = this.minimapBufferCtx
-        ? this.minimapBufferCtx.createImageData(mw, mh)
-        : null;
-      this.minimapLastRefreshMs = -1000;
-    }
+      !force &&
+      nowMs - this.minimapLastRefreshMs < MINIMAP_REFRESH_MS &&
+      minimapCanvas === this.minimapLastCanvas &&
+      mapData === this.minimapLastMap &&
+      ownerGrid === this.minimapLastOwners
+    ) return;
 
-    const mapId = mapData.config?.id || `${mapData.width}x${mapData.height}`;
-    const shouldRefreshBuffer =
-      force || mapId !== this.minimapLastMapId || nowMs - this.minimapLastRefreshMs >= 300;
+    try {
+      const { width: srcW, height: srcH, grid } = mapData;
+      if (!srcW || !srcH || !grid) return;
+      const mw = MINIMAP_WIDTH;
+      const mh = MINIMAP_HEIGHT;
+      if (minimapCanvas.width !== mw) minimapCanvas.width = mw;
+      if (minimapCanvas.height !== mh) minimapCanvas.height = mh;
+      const mctx = minimapCanvas.getContext('2d');
+      if (!mctx) return;
 
-    if (shouldRefreshBuffer && this.minimapImageData && this.minimapBufferCtx) {
-      this.minimapLastMapId = mapId;
-      this.minimapLastRefreshMs = nowMs;
-
-      const data = this.minimapImageData.data;
-      const grid = mapData.grid;
-      const srcW = mapData.width;
-      const srcH = mapData.height;
-      const ownerGrid = simulation && simulation.active ? simulation.ownerGrid : null;
-      const factions = simulation && simulation.active ? simulation.factions : null;
-
-      // Szybka tablica kolorów RGB po ownerId (unikamy lookupu Map w gorącej pętli)
-      const rgbLookup = new Map();
-      if (factions) {
-        for (const fac of factions.values()) {
-          if (fac.tileCount > 0 && fac.rgb) {
-            rgbLookup.set(fac.id, fac.rgb);
-          }
+      const imageData = this.minimapImageData ??= mctx.createImageData(mw, mh);
+      const data = imageData.data;
+      const factionColors = new Map();
+      if (ownerGrid) {
+        for (const faction of simulation.factions.values()) {
+          if (faction.tileCount > 0 && faction.rgb) factionColors.set(faction.id, faction.rgb);
         }
       }
 
       for (let py = 0; py < mh; py += 1) {
-        const sy = Math.min(srcH - 1, Math.floor(((py + 0.5) * srcH) / mh));
-        const rowOffset = sy * srcW;
+        const rowOffset = Math.floor(((py + 0.5) * srcH) / mh) * srcW;
         for (let px = 0; px < mw; px += 1) {
-          const sx = Math.min(srcW - 1, Math.floor(((px + 0.5) * srcW) / mw));
-          const idx = rowOffset + sx;
+          const idx = rowOffset + Math.floor(((px + 0.5) * srcW) / mw);
           const off = (py * mw + px) * 4;
           const terrain = grid[idx];
-
-          if (terrain === TERRAIN.WATER) {
-            data[off] = 16;
-            data[off + 1] = 36;
-            data[off + 2] = 56;
-            data[off + 3] = 255;
-            continue;
-          }
-
-          const ownerId = ownerGrid ? ownerGrid[idx] : 0;
-          const rgb = ownerId > 0 ? rgbLookup.get(ownerId) : null;
-          if (rgb) {
-            data[off] = rgb[0];
-            data[off + 1] = rgb[1];
-            data[off + 2] = rgb[2];
-            data[off + 3] = 255;
-          } else if (terrain === TERRAIN.HIGHLAND) {
-            data[off] = 88;
-            data[off + 1] = 98;
-            data[off + 2] = 90;
-            data[off + 3] = 255;
-          } else {
-            data[off] = 66;
-            data[off + 1] = 84;
-            data[off + 2] = 74;
-            data[off + 3] = 255;
-          }
+          const terrainRgb = terrain === TERRAIN.HIGHLAND ? MINIMAP_HIGHLAND_RGB : MINIMAP_LAND_RGB;
+          const rgb = terrain === TERRAIN.WATER
+            ? MINIMAP_WATER_RGB
+            : factionColors.get(ownerGrid?.[idx]) ?? terrainRgb;
+          data[off] = rgb[0];
+          data[off + 1] = rgb[1];
+          data[off + 2] = rgb[2];
+          data[off + 3] = 255;
         }
       }
+      mctx.putImageData(imageData, 0, 0);
 
-      this.minimapBufferCtx.putImageData(this.minimapImageData, 0, 0);
+      const topLeft = camera.screenToWorld(0, 0);
+      const bottomRight = camera.screenToWorld(camera.viewWidth, camera.viewHeight);
+      const project = (coord, worldSize, canvasSize) =>
+        Math.max(1, Math.min(canvasSize - 1, (coord * canvasSize) / worldSize));
+      const left = project(topLeft.x, srcW, mw);
+      const top = project(topLeft.y, srcH, mh);
+      const width = project(bottomRight.x, srcW, mw) - left;
+      const height = project(bottomRight.y, srcH, mh) - top;
+
+      mctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+      mctx.lineWidth = 2.6;
+      mctx.strokeRect(left, top, width, height);
+      mctx.strokeStyle = '#ffffff';
+      mctx.lineWidth = 1.3;
+      mctx.strokeRect(left, top, width, height);
+
+      this.minimapLastRefreshMs = nowMs;
+      this.minimapLastCanvas = minimapCanvas;
+      this.minimapLastMap = mapData;
+      this.minimapLastOwners = ownerGrid;
+    } catch (error) {
+      console.error('Nie udało się odświeżyć minimapy.', error);
     }
-
-    // Skopiuj zbuforowaną mapę na canvas minimapy
-    mctx.imageSmoothingEnabled = false;
-    mctx.clearRect(0, 0, mw, mh);
-    if (this.minimapBuffer) {
-      mctx.drawImage(this.minimapBuffer, 0, 0);
-    }
-
-    // Narysuj aktualną białą ramkę widoku kamery (viewport rect)
-    const topLeft = camera.screenToWorld(0, 0);
-    const botRight = camera.screenToWorld(camera.viewWidth, camera.viewHeight);
-    const scaleX = mw / Math.max(1, mapData.width);
-    const scaleY = mh / Math.max(1, mapData.height);
-
-    const rx = Math.max(0.5, Math.min(mw - 4, topLeft.x * scaleX));
-    const ry = Math.max(0.5, Math.min(mh - 4, topLeft.y * scaleY));
-    const rw = Math.max(5, Math.min(mw - rx - 0.5, (botRight.x - topLeft.x) * scaleX));
-    const rh = Math.max(4, Math.min(mh - ry - 0.5, (botRight.y - topLeft.y) * scaleY));
-
-    mctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
-    mctx.lineWidth = 2.6;
-    mctx.strokeRect(rx, ry, rw, rh);
-    mctx.strokeStyle = '#ffffff';
-    mctx.lineWidth = 1.3;
-    mctx.strokeRect(rx, ry, rw, rh);
   }
 }
