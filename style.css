@@ -4215,6 +4215,63 @@ body[data-state='running'] .hud-bottom-left {
   gap: 10px;
 }
 
+.menu-utility-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sound-mute-btn {
+  align-self: flex-end;
+  min-width: 40px;
+}
+
+.changelog-unread:not([hidden]) {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: #f0b443;
+  vertical-align: middle;
+}
+
+.changelog-modal {
+  width: min(460px, calc(100% - 32px));
+  max-height: min(80dvh, 640px);
+  margin: auto;
+  color: inherit;
+}
+
+.changelog-modal:not([open]) {
+  display: none;
+}
+
+.changelog-modal::backdrop {
+  background: rgba(7, 15, 24, 0.78);
+}
+
+.changelog-versions {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px 12px;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 0.88rem;
+}
+
+.changelog-versions dt {
+  color: #f0b443;
+  font-weight: 700;
+}
+
+.changelog-versions dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
 .auth-modal-panel {
   width: min(400px, 100%);
   gap: 12px;

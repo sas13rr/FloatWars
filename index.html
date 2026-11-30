@@ -105,6 +105,13 @@
               </p>
             </div>
 
+            <div class="menu-utility-actions">
+              <button id="btn-open-changelog" type="button" class="account-action-btn" aria-haspopup="dialog">
+                Zmiany <span id="changelog-unread" class="changelog-unread" aria-hidden="true" hidden></span>
+              </button>
+              <button type="button" class="account-action-btn sound-mute-btn" data-sound-mute aria-label="Wyciszenie dźwięku" aria-pressed="false" title="Wycisz dźwięk">🔊</button>
+            </div>
+
             <details class="player-flag-editor">
               <summary>
                 <span>Moja flaga</span>
@@ -1353,9 +1360,37 @@
             <button id="esc-menu-btn" type="button" class="ghost-btn">
               Menu Główne
             </button>
+            <button type="button" class="account-action-btn sound-mute-btn" data-sound-mute aria-label="Wyciszenie dźwięku" aria-pressed="false" title="Wycisz dźwięk">🔊</button>
           </div>
         </div>
       </div>
+
+      <dialog id="changelog-modal" class="escape-modal-panel changelog-modal" aria-labelledby="changelog-title">
+        <div class="modal-head-row">
+          <div>
+            <h2 id="changelog-title" class="escape-modal-title">Historia zmian</h2>
+            <p class="escape-modal-meta">Aktualna wersja <strong id="changelog-current-version"></strong></p>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="popover-close-btn" aria-label="Zamknij historię zmian" autofocus>×</button>
+          </form>
+        </div>
+        <dl class="changelog-versions">
+          <dt>C3</dt><dd>Kreator flagi gracza z podglądem SVG, flaga na mapie i w Top 5.</dd>
+          <dt>C2</dt><dd>Silos rakietowy, trzy rodzaje głowic, alerty i obrona SAM.</dd>
+          <dt>C1</dt><dd>Gospodarstwa, przewóz zboża i węgla oraz przeładunek z Portów do kolei.</dd>
+          <dt>B8</dt><dd>Balans cen i utrzymania, opisy trudności AI oraz wolniejsze tempo meczu.</dd>
+          <dt>B7</dt><dd>Radar wykrywający desanty i Saperzy rozbrajający miny.</dd>
+          <dt>B6</dt><dd>Przybrzeżne okręty obronne budowane w Portach.</dd>
+          <dt>B5</dt><dd>Lotniska i patrole zwalczające wrogie desanty.</dd>
+          <dt>B4</dt><dd>Militaryzacja i Bazy wojskowe wspierające pobliskie oddziały.</dd>
+          <dt>B3</dt><dd>Miny lądowe i neutralne kratery po eksplozji.</dd>
+          <dt>B2</dt><dd>Cykl pór roku z modyfikatorami walki, regeneracji i handlu.</dd>
+          <dt>B1</dt><dd>Złoża węgla, ropy i złota oraz posterunki broniące ich na początku meczu.</dd>
+          <dt>B0</dt><dd>Rzeźba terenu z wyżynami, górami i szczytami wpływającymi na walkę.</dd>
+          <dt>5.6</dt><dd>Usprawnienia budowy, dyplomacji, lobby, sterowania mobilnego i zapisów meczu.</dd>
+        </dl>
+      </dialog>
 
       <!-- 7B. Minimalist Account Login / Register Modal (Login + Password ONLY) -->
       <div

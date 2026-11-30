@@ -35,6 +35,7 @@ import {
 import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
 import { FLAG_PALETTE, playerFlagImageSource } from './playerFlag.js';
+import { APP_VERSION, CHANGELOG_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager } from './accountManager.js';
@@ -268,7 +269,9 @@ class FloatWarsApp {
     this.accountManager = new AccountManager();
     this.saveManager = new SaveManager();
     this.simulation = new GameSimulation();
+    this.soundManager = new SoundManager();
     this.hud = new GameHud({
+      onSound: (effect) => this.soundManager.play(effect),
       onPauseToggle: () => this.toggleSimulationPause(),
       onOpenMenu: () => this.openEscapeModal(),
       onSpeedBadgeClick: () => this.openEscapeModal(),
@@ -288,6 +291,7 @@ class FloatWarsApp {
       },
       onBuildDefenseShip: (portId) => {
         const result = this.simulation.naval.buildDefenseShip(this.simulation, PLAYER_ID, portId);
+        if (result.ok) this.soundManager.play('build');
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return result;
@@ -469,6 +473,68 @@ class FloatWarsApp {
     }
   }
 
+  bindSoundAndChangelog() {
+    try {
+      const muteButtons = document.querySelectorAll('[data-sound-mute]');
+      const syncMuteButtons = () => {
+        const muted = this.soundManager.muted;
+        for (const button of muteButtons) {
+          button.textContent = muted ? '🔇' : '🔊';
+          button.setAttribute('aria-pressed', String(muted));
+          button.title = muted ? 'Włącz dźwięk' : 'Wycisz dźwięk';
+        }
+      };
+      syncMuteButtons();
+      for (const button of muteButtons) {
+        button.addEventListener('click', () => {
+          try {
+            this.soundManager.setMuted(!this.soundManager.muted);
+            this.soundManager.unlock();
+            this.soundManager.play('click');
+            syncMuteButtons();
+          } catch (error) {
+            console.warn('Nie udało się zmienić ustawienia dźwięku.', error);
+          }
+        });
+      }
+
+      const unlockSound = (event) => {
+        if (event.isTrusted) this.soundManager.unlock();
+      };
+      document.addEventListener('pointerup', unlockSound, { capture: true, passive: true });
+      document.addEventListener('keydown', unlockSound, { capture: true, passive: true });
+      document.addEventListener('click', (event) => {
+        try {
+          const button = event.target.closest?.('button:not(:disabled), summary, a[href]');
+          if (!event.isTrusted || !button || button.hasAttribute('data-sound-mute')) return;
+          this.soundManager.unlock();
+          this.soundManager.play('click');
+        } catch {
+          // Obsługa kliknięcia działa także bez dźwięku.
+        }
+      }, true);
+
+      const openButton = document.getElementById('btn-open-changelog');
+      const unreadDot = document.getElementById('changelog-unread');
+      const versionLabel = document.getElementById('changelog-current-version');
+      this.changelogDialog = document.getElementById('changelog-modal');
+      if (versionLabel) versionLabel.textContent = APP_VERSION;
+      if (unreadDot) unreadDot.hidden = readSoundPreference(CHANGELOG_SEEN_KEY) === APP_VERSION;
+      openButton?.addEventListener('click', () => {
+        try {
+          if (!this.changelogDialog || this.changelogDialog.open) return;
+          this.changelogDialog.showModal();
+          writeSoundPreference(CHANGELOG_SEEN_KEY, APP_VERSION);
+          if (unreadDot) unreadDot.hidden = true;
+        } catch (error) {
+          console.warn('Nie udało się otworzyć historii zmian.', error);
+        }
+      });
+    } catch (error) {
+      console.warn('Nie udało się uruchomić ustawień dźwięku i historii zmian.', error);
+    }
+  }
+
   async init() {
     const session = this.accountManager.getSession();
     if (session && session.login) {
@@ -478,6 +544,7 @@ class FloatWarsApp {
       this.playerNickInput.value = this.lobbyManager.profile.nick;
     }
     this.bindPlayerFlagEditor();
+    this.bindSoundAndChangelog();
     this.renderAccountState();
     this.renderLobbyAvailability();
     this.buildLobbyMapGrid();
@@ -2384,6 +2451,7 @@ class FloatWarsApp {
           this.showSpawnError(result.message, screenX, screenY);
           return;
         }
+        this.soundManager.play('build');
         this.hideSpawnError();
         this.setPlacementMode('none');
       } catch (error) {
@@ -3241,6 +3309,7 @@ class FloatWarsApp {
 
     // Klawiatura: ESC, 1–5 (budynki), T (Badania), P (pauza), WASD/Strzałki, R (reset), +/- (zoom)
     window.addEventListener('keydown', (e) => {
+      if (this.changelogDialog?.open) return;
       if (e.code === 'Escape') {
         if (this.isAuthModalOpen) {
           e.preventDefault();

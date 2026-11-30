@@ -57,6 +57,7 @@ export class GameHud {
    *   onSendGold: (nationId: number, pct: number) => { ok: boolean, message?: string },
    *   onRespondAllianceOffer: (offerId: number, accept: boolean) => void,
    *   onQuickChat: (nationId: number, type: string, attackTargetId: number | null) => { ok: boolean, accepted?: boolean, message?: string },
+   *   onSound?: (effect: string) => void,
    *   onEndgameReplay: () => void,
    *   onEndgameLobby: () => void,
    *   onEndgameMenu: () => void,
@@ -274,6 +275,8 @@ export class GameHud {
     this.endgameLobbyBtn = document.getElementById('endgame-lobby-btn');
     this.endgameMenuBtn = document.getElementById('endgame-menu-btn');
     this.shownEndgameResult = 'none';
+    this.soundEventLog = null;
+    this.lastSoundEventId = 0;
 
     // Cache DOM (in-place keyed nodes + throttling do ~5 Hz dla wysokiej płynności)
     this.attackRowNodes = new Map();
@@ -1666,6 +1669,11 @@ export class GameHud {
     }
 
     this.endgameModalEl.hidden = false;
+    try {
+      this.callbacks.onSound?.(isVictory ? 'victory' : 'defeat');
+    } catch {
+      // Dźwięk nie wpływa na ekran wyników.
+    }
     this.endgameReplayBtn?.focus();
   }
 
@@ -2051,6 +2059,7 @@ export class GameHud {
     this.syncAllianceOffers(sim);
     this.syncAttacksList(sim);
     this.syncEventLog(sim);
+    this.syncExplosionSounds(sim);
 
     // 10. Otwarte panele (Drzewko Badań, Dyplomacja, Ulepszanie Miasta, Koniec meczu)
     if (this.isTechModalOpen) {
@@ -2136,11 +2145,26 @@ export class GameHud {
     this.allianceOffersEl.hidden = activeIds.size === 0;
   }
 
+  syncExplosionSounds(sim) {
+    try {
+      const lastId = this.soundEventLog === sim.events ? this.lastSoundEventId : 0;
+      this.soundEventLog = sim.events;
+      this.lastSoundEventId = sim.events[0]?.id ?? 0;
+      const newExplosion = sim.events.some(({ id, text }) =>
+        id > lastId && (text === '💥 Mina!' || text === 'SAM przechwycił rakietę.' || text.startsWith('Uderzenie rakiety · '))
+      );
+      if (newExplosion) this.callbacks.onSound?.('explosion');
+    } catch {
+      // Błąd dźwięku nie zatrzymuje dziennika zdarzeń.
+    }
+  }
+
   syncIncomingNavalAlerts(sim) {
     try {
       if (!this.navalAlertsEl) return;
       const incoming = sim.naval?.getIncomingTransportsForFaction?.(PLAYER_ID, sim) ?? [];
       const activeIds = new Set();
+      let addedAlert = false;
 
       for (const tr of incoming) {
         activeIds.add(tr.id);
@@ -2166,6 +2190,7 @@ export class GameHud {
           this.navalAlertsEl.appendChild(btn);
           entry = { btn };
           this.navalAlertNodes.set(tr.id, entry);
+          addedAlert = true;
         }
 
         const label = tr.radarDetected ? 'Nadpływa desant! (Radar)' : 'Nadpływa desant!';
@@ -2202,6 +2227,7 @@ export class GameHud {
         });
         this.navalAlertsEl.appendChild(btn);
         this.navalAlertNodes.set(key, { btn });
+        addedAlert = true;
       }
 
       for (const [id, entry] of this.navalAlertNodes.entries()) {
@@ -2212,6 +2238,7 @@ export class GameHud {
       }
 
       this.navalAlertsEl.hidden = activeIds.size === 0;
+      if (addedAlert) this.callbacks.onSound?.('alarm');
     } catch (error) {
       console.error('Nie udało się zaktualizować alertów desantu.', error);
     }
