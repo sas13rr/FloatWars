@@ -27,6 +27,7 @@ import {
   GAME_ERROR_TOAST_MS,
   GameSimulation,
   PLAYER_ID,
+  setLocalPlayerId,
   formatGold,
   formatMatchTime,
   simulateEconomyBalance,
@@ -39,6 +40,7 @@ import { APP_VERSION, CHANGELOG_SEEN_KEY, SoundManager, readSoundPreference, wri
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
+import { OnlineClient } from './onlineClient.js';
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
   SaveManager,
@@ -289,20 +291,23 @@ class FloatWarsApp {
         this.setPlacementMode('missile');
       },
       onDispatchAirPatrol: (x, y) => {
-        const result = this.simulation.launchAirPatrol(PLAYER_ID, x, y);
+        const result = this.runPlayerCommand('attack', 'patrol', [x, y],
+          () => this.simulation.launchAirPatrol(PLAYER_ID, x, y));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return result;
       },
       onBuildDefenseShip: (portId) => {
-        const result = this.simulation.naval.buildDefenseShip(this.simulation, PLAYER_ID, portId);
-        if (result.ok) this.soundManager.play('build');
+        const result = this.runPlayerCommand('build', 'ship', [portId],
+          () => this.simulation.naval.buildDefenseShip(this.simulation, PLAYER_ID, portId));
+        if (result.ok && !result.queued) this.soundManager.play('build');
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return result;
       },
       onDeployDefenseShip: (x, y) => {
-        const result = this.simulation.naval.deployDefenseShip(this.simulation, PLAYER_ID, x, y);
+        const result = this.runPlayerCommand('attack', 'deployShip', [x, y],
+          () => this.simulation.naval.deployDefenseShip(this.simulation, PLAYER_ID, x, y));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return result;
@@ -316,7 +321,8 @@ class FloatWarsApp {
       onUpgradeCity: (cityId) => this.handleUpgradeCity(cityId),
       onUpgradeFarm: (farmId) => {
         if (this.state !== 'running') return { ok: false };
-        const result = this.simulation.upgradeFarm(PLAYER_ID, farmId);
+        const result = this.runPlayerCommand('build', 'farm', [farmId],
+          () => this.simulation.upgradeFarm(PLAYER_ID, farmId));
         if (result.ok) {
           this.hud.sync(this.simulation, this.placementMode, true);
           this.needsRender = true;
@@ -324,40 +330,47 @@ class FloatWarsApp {
         return result;
       },
       onProposeAlliance: (nationId) => {
-        const res = this.simulation.proposeAllianceToNation(nationId);
+        const res = this.runPlayerCommand('diplomacy', 'propose', [nationId],
+          () => this.simulation.proposeAllianceToNation(nationId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res;
       },
       onBreakAlliance: (nationId) => {
-        const res = this.simulation.breakAllianceWithNation(nationId);
+        const res = this.runPlayerCommand('diplomacy', 'break', [nationId],
+          () => this.simulation.breakAllianceWithNation(nationId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res.ok;
       },
       onSendTroops: (nationId, pct) => {
-        const res = this.simulation.sendTroopsToNation(nationId, pct);
+        const res = this.runPlayerCommand('diplomacy', 'troops', [nationId, pct],
+          () => this.simulation.sendTroopsToNation(nationId, pct));
         this.hud.sync(this.simulation, this.placementMode, true);
         return res;
       },
       onSendGold: (nationId, pct) => {
-        const res = this.simulation.sendGoldToNation(nationId, pct);
+        const res = this.runPlayerCommand('diplomacy', 'gold', [nationId, pct],
+          () => this.simulation.sendGoldToNation(nationId, pct));
         this.hud.sync(this.simulation, this.placementMode, true);
         return res;
       },
       onRespondAllianceOffer: (offerId, accept) => {
-        this.simulation.respondToAllianceOffer(offerId, accept);
+        this.runPlayerCommand('diplomacy', 'respond', [offerId, accept],
+          () => this.simulation.respondToAllianceOffer(offerId, accept));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
       },
       onToggleEmbargo: (nationId) => {
-        const res = this.simulation.toggleEmbargoWithNation(nationId);
+        const res = this.runPlayerCommand('diplomacy', 'embargo', [nationId],
+          () => this.simulation.toggleEmbargoWithNation(nationId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res;
       },
       onQuickChat: (nationId, type, attackTargetId) => {
-        const res = this.simulation.sendQuickChatToNation(nationId, type, attackTargetId);
+        const res = this.runPlayerCommand('diplomacy', 'chat', [nationId, type, attackTargetId ?? null],
+          () => this.simulation.sendQuickChatToNation(nationId, type, attackTargetId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res;
@@ -777,7 +790,8 @@ class FloatWarsApp {
   }
 
   setSoldierRatio(ratio) {
-    this.simulation.setPlayerSoldierRatio(ratio);
+    this.runPlayerCommand('build', 'ratio', [ratio],
+          () => this.simulation.setPlayerSoldierRatio(ratio));
     if (this.simulation.active) {
       this.hud.sync(this.simulation, this.placementMode, true);
     }
@@ -785,7 +799,8 @@ class FloatWarsApp {
 
   handleUnlockTech(techId) {
     if (this.state !== 'running' || !this.simulation.active) return;
-    const res = this.simulation.unlockPlayerTech(techId);
+    const res = this.runPlayerCommand('build', 'research', [techId],
+          () => this.simulation.unlockPlayerTech(techId));
     if (res.ok) {
       this.hud.sync(this.simulation, this.placementMode, true);
       this.needsRender = true;
@@ -796,7 +811,8 @@ class FloatWarsApp {
 
   handleUpgradeCity(cityId) {
     if (this.state !== 'running' || !this.simulation.active) return { ok: false };
-    const res = this.simulation.upgradeCityToGrandCity(PLAYER_ID, cityId);
+    const res = this.runPlayerCommand('build', 'city', [cityId],
+          () => this.simulation.upgradeCityToGrandCity(PLAYER_ID, cityId));
     if (res.ok) {
       this.hud.sync(this.simulation, this.placementMode, true);
       this.needsRender = true;
@@ -807,6 +823,7 @@ class FloatWarsApp {
   toggleSimulationPause() {
     if (this.state !== 'running' || !this.simulation.active) return;
     if (this.activeSpeedVote) return;
+    if (this.onlineMatch) return;
     this.simulation.togglePause();
     this.hud.sync(this.simulation, this.placementMode, true);
     this.updateReadoutPrompt();
@@ -814,7 +831,8 @@ class FloatWarsApp {
 
   handleCancelAttack(attackId) {
     if (this.state !== 'running' || !this.simulation.active) return;
-    const res = this.simulation.cancelAttack(attackId);
+    const res = this.runPlayerCommand('attack', 'cancel', [attackId],
+          () => this.simulation.cancelAttack(attackId));
     if (res.ok) {
       this.renderer.syncTerritoryImageData(this.simulation);
       this.hud.sync(this.simulation, this.placementMode, true);
@@ -824,7 +842,8 @@ class FloatWarsApp {
 
   handleCancelNavalTransport(transportId) {
     if (this.state !== 'running' || !this.simulation.active) return;
-    const res = this.simulation.cancelNavalTransport(transportId);
+    const res = this.runPlayerCommand('attack', 'cancelTransport', [transportId],
+          () => this.simulation.cancelNavalTransport(transportId));
     if (res.ok) {
       this.hud.sync(this.simulation, this.placementMode, true);
       this.needsRender = true;
@@ -1272,13 +1291,13 @@ class FloatWarsApp {
     };
   }
 
-  prepareRandomizedMatchMap(seedOverride = null) {
+  prepareRandomizedMatchMap(seedOverride = null, onlinePlayerCount = null) {
     const base = this.baseMapData || this.currentMapData;
     if (!base) return null;
     const lobby = this.lobbyManager.getActiveLobby();
     const botCount = lobby ? lobby.settings.botCount : 50;
     const nationCount = lobby ? lobby.settings.nationCount : 10;
-    const playerCount = lobby ? Math.max(1, lobby.players?.length || 1) : 1;
+    const playerCount = onlinePlayerCount ?? Math.max(1, lobby?.players?.length || 1);
 
     const freshSeed =
       seedOverride != null
@@ -1482,6 +1501,7 @@ class FloatWarsApp {
   }
 
   restartMatch() {
+    if (this.onlineMatch) return this.returnToMainMenu();
     try {
       if (this.state !== 'running' || this.simulation.matchResult === 'none' || !this.currentMapData) return;
       this.clearLongPressTimer();
@@ -1493,6 +1513,7 @@ class FloatWarsApp {
   }
 
   returnToLobbyFromGame() {
+    if (this.onlineMatch) return this.returnToMainMenu();
     this.closeEscapeModal();
     this.cancelSaveVote();
     this.cancelSpeedVote();
@@ -1720,7 +1741,137 @@ class FloatWarsApp {
     }
   }
 
+  syncOnlineRoom(lobby, data, localId) {
+    if (this.online?.code !== data.code) {
+      this.online?.close();
+      const session = this.accountManager.getSession();
+      const room = new OnlineClient({
+        code: data.code,
+        hostId: data.host_id,
+        player: { id: localId, nick: session.login, flag: this.lobbyManager.profile.flag },
+        accountManager: this.accountManager,
+        onPresence: (presence) => {
+          if (this.online !== room || this.lobbyManager.getActiveLobby() !== lobby) return;
+          const changed = this.lobbyManager.applyOnlinePresence(room.roster, presence, localId, room.hostId);
+          if (changed && this.state === 'lobby') this.renderLobbyState();
+        },
+        onStart: (manifest, playerId) => this.loadOnlineMatch(room, lobby, manifest, playerId),
+        onClock: () => this.stepOnlineRoom(room),
+        onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
+      });
+      this.online = room;
+      room.roster = data.players;
+      room.connect();
+    } else {
+      this.online.roster = data.players;
+    }
+    return this.online;
+  }
+
+  showOnlineProblem(message) {
+    try {
+      if (this.state === 'lobby') {
+        if (this.lobbySubtitle) this.lobbySubtitle.textContent = message;
+      } else {
+        this.showSpawnError(message, window.innerWidth * 0.5, 96);
+      }
+    } catch (error) {
+      console.warn('Nie udało się wyświetlić komunikatu online.', error);
+    }
+  }
+
+  async startOnlineRoom(lobby) {
+    try {
+      if (!this.accountManager.isLoggedIn()) return this.showOnlineProblem('Zaloguj się, aby rozpocząć mecz online.');
+      if (!lobby.isHost) return;
+      const room = this.online;
+      if (!room?.connected || room.code !== lobby.code || !room.presence.has(room.hostId)) {
+        this.pollCloudSaveLobby();
+        return this.showOnlineProblem('Poczekaj na połączenie z pokojem Realtime.');
+      }
+      const players = room.roster.filter((player) => room.presence.has(player.id))
+        .sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId))
+        .map((player) => ({
+          ...player, flag: room.presence.get(player.id).values().next().value?.flag ?? null,
+        }));
+      if (players.length < 2) return this.showOnlineProblem('Poczekaj, aż drugi gracz dołączy do pokoju.');
+      const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
+      await room.start({
+        matchId: crypto.randomUUID(),
+        mapId: lobby.mapId,
+        seed: crypto.getRandomValues(new Uint32Array(1))[0],
+        settings: { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled },
+        players,
+      });
+    } catch (error) {
+      console.warn('Nie udało się rozpocząć meczu online.', error);
+      this.showOnlineProblem('Nie udało się rozpocząć meczu online.');
+    }
+  }
+
+  async loadOnlineMatch(room, lobby, manifest, localId) {
+    if (this.state !== 'lobby' || this.lobbyManager.getActiveLobby() !== lobby) {
+      throw new Error('Zamknięto lobby przed wczytaniem meczu online.');
+    }
+    lobby.mapId = manifest.mapId;
+    Object.assign(lobby.settings, manifest.settings);
+    if (this.baseMapData?.config?.id !== manifest.mapId) await this.loadMap(manifest.mapId, true);
+    if (this.online !== room || room.closed || this.baseMapData?.config?.id !== manifest.mapId) {
+      throw new Error('Nie udało się wczytać mapy online.');
+    }
+    this.closeEscapeModal();
+    this.cancelSaveVote();
+    this.cancelSpeedVote();
+    this.resetSimulationState();
+    this.prepareRandomizedMatchMap(manifest.seed, manifest.players.length);
+    const primary = manifest.players[0];
+    this.simulation.startOnlineMatch(this.currentMapData, {
+      playerNick: primary.nick,
+      playerFlag: primary.flag,
+      onlinePlayers: manifest.players,
+      playerCount: manifest.players.length,
+      ...manifest.settings,
+      seed: manifest.seed,
+    }, localId);
+    this.onlineMatch = true;
+    const player = this.simulation.getPlayerFaction();
+    const at = this.simulation.getFactionLabelPosition(player);
+    if (at) this.camera.centerOn(at.x, at.y, true);
+    this.setAppState('running');
+    this.hud.setMultiplayerSpeedVoting(false);
+    this.renderer.syncTerritoryImageData(this.simulation);
+    this.hud.sync(this.simulation, this.placementMode, true);
+    this.needsRender = true;
+    return this.simulation.getOnlineStateHash();
+  }
+
+  runPlayerCommand(type, action, args, offline) {
+    if (!this.onlineMatch) return offline();
+    try {
+      if (this.online?.queue(type, { action, args })) return { ok: true, queued: true };
+    } catch (error) {
+      console.warn('Nie udało się dodać polecenia online.', error);
+    }
+    return { ok: false, message: 'Polecenie online jest teraz niedostępne.' };
+  }
+
+  stepOnlineRoom(room) {
+    if (this.online !== room) return;
+    const advanced = room.advance(this.simulation, (command, result) => {
+      if (result?.ok === false && result.message) this.showOnlineProblem(result.message);
+      if (result?.ok && command.type === 'build' && ['place', 'ship'].includes(command.payload.action)) {
+        this.soundManager.play('build');
+      }
+    });
+    if (advanced) this.onlineTicked = true;
+  }
+
   leaveCloudSaveLobby() {
+    this.online?.close();
+    this.online = null;
+    this.onlineMatch = false;
+    this.onlineTicked = false;
+    setLocalPlayerId();
     const code = this.cloudSaveRoomCode;
     this.cloudSaveRoomCode = null;
     if (code && this.saveManager.isCloudMode()) this.saveManager.leaveLobby(code);
@@ -1734,13 +1885,16 @@ class FloatWarsApp {
       if (!localId || !data.players.some((player) => player.id === localId)) return;
       this.cloudSaveRoomCode = data.code;
 
+      const online = lobby.isSavedLobby ? null : this.syncOnlineRoom(lobby, data, localId);
       const roster = data.players.map((player) => ({
         id: player.id, nick: player.nick, isHost: player.id === data.host_id, isLocal: player.id === localId,
       }));
-      const playersChanged = JSON.stringify(lobby.players) !== JSON.stringify(roster);
+      const playersChanged = online
+        ? this.lobbyManager.applyOnlinePresence(data.players, online.presence, localId, data.host_id)
+        : JSON.stringify(lobby.players) !== JSON.stringify(roster);
       const oldMode = lobby.settings.saveMode;
       if (!lobby.isHost) lobby.settings.saveMode = data.save_mode;
-      if (playersChanged) lobby.players = roster;
+      if (playersChanged && !online) lobby.players = roster;
       if (this.state === 'lobby' && (playersChanged || oldMode !== lobby.settings.saveMode)) this.renderLobbyState();
 
       const vote = data.vote;
@@ -1909,6 +2063,10 @@ class FloatWarsApp {
   }
 
   proposeSpeedVote(targetSpeedId) {
+    if (this.onlineMatch) {
+      this.showOnlineProblem('Prędkość meczu online ustala gospodarz przed startem.');
+      return;
+    }
     if (this.state !== 'running' || !this.simulation.active) return;
     if (!this.isLobbyMatch()) {
       this.setSoloSpeed(targetSpeedId);
@@ -2522,7 +2680,8 @@ class FloatWarsApp {
         distanceSq = hitSq;
       }
       if (closest === null) return false;
-      const result = sim.disarmMine(PLAYER_ID, closest);
+      const result = this.runPlayerCommand('build', 'disarm', [closest],
+          () => sim.disarmMine(PLAYER_ID, closest));
       if (result.ok) {
         this.hideSpawnError();
         this.hud.sync(sim, this.placementMode, true);
@@ -2596,7 +2755,8 @@ class FloatWarsApp {
         this.setPlacementMode('none');
         return;
       }
-      const result = this.simulation.launchMissile(PLAYER_ID, order.siloId, order.type, worldPos.x, worldPos.y);
+      const result = this.runPlayerCommand('missile', 'launch', [order.siloId, order.type, worldPos.x, worldPos.y],
+          () => this.simulation.launchMissile(PLAYER_ID, order.siloId, order.type, worldPos.x, worldPos.y));
       if (result.ok) {
         this.hideSpawnError();
         this.setPlacementMode('none');
@@ -2608,14 +2768,15 @@ class FloatWarsApp {
 
     if (this.placementMode !== 'none') {
       try {
-        const result = this.simulation.buildStructureForFaction(
-          PLAYER_ID, this.placementMode, worldPos.x, worldPos.y, { snap: true }
-        );
+        const result = this.runPlayerCommand('build', 'place', [this.placementMode, worldPos.x, worldPos.y],
+          () => this.simulation.buildStructureForFaction(
+            PLAYER_ID, this.placementMode, worldPos.x, worldPos.y, { snap: true }
+          ));
         if (!result.ok) {
           this.showSpawnError(result.message, screenX, screenY);
           return;
         }
-        this.soundManager.play('build');
+        if (!result.queued) this.soundManager.play('build');
         this.hideSpawnError();
         this.setPlacementMode('none');
       } catch (error) {
@@ -2652,7 +2813,8 @@ class FloatWarsApp {
     }
 
     // Domyślnie: atak / ekspansja / Reinforce / Kontratak
-    const res = this.simulation.launchExpansionAttack(worldPos.x, worldPos.y);
+    const res = this.runPlayerCommand('attack', 'launch', [worldPos.x, worldPos.y, this.simulation.sendPercent],
+          () => this.simulation.launchExpansionAttack(worldPos.x, worldPos.y));
     if (!res.ok) {
       if (res.message) {
         this.showSpawnError(res.message, screenX, screenY);
@@ -3057,6 +3219,8 @@ class FloatWarsApp {
       const lobby = this.lobbyManager.getActiveLobby();
       if (lobby && lobby.isSavedLobby && lobby.savedMatchRecord) {
         this.loadSavedMatch(lobby.savedMatchRecord);
+      } else if (lobby && lobby.mode !== 'solo' && isCloudConfigured()) {
+        this.startOnlineRoom(lobby);
       } else {
         this.startCountdownPhase();
       }
@@ -3703,9 +3867,11 @@ class FloatWarsApp {
       }
     }
 
-    let simTicked = false;
-    if (this.state === 'running' && !this.isEscapeModalOpen && this.simulation.active) {
-      simTicked = this.simulation.update(dt);
+    let simTicked = Boolean(this.onlineTicked);
+    this.onlineTicked = false;
+    if (this.state === 'running' && (!this.isEscapeModalOpen || this.onlineMatch) && this.simulation.active) {
+      if (this.onlineMatch) this.simulation.updateVisualEffects(dt);
+      else simTicked = this.simulation.update(dt);
       if (simTicked) {
         this.renderer.syncTerritoryImageData(this.simulation);
         this.hud.sync(this.simulation, this.placementMode);

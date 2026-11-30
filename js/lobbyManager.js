@@ -212,6 +212,16 @@ export class LobbyManager {
     }
   }
 
+  applyOnlinePresence(roster, presence, localId, hostId) {
+    if (!this.lobby) return false;
+    const players = roster.filter((player) => presence.has(player.id)).map((player) => ({
+      id: player.id, nick: player.nick, isHost: player.id === hostId, isLocal: player.id === localId,
+    }));
+    if (JSON.stringify(this.lobby.players) === JSON.stringify(players)) return false;
+    this.lobby.players = players;
+    return true;
+  }
+
   getMapMaxNations(mapId = null, playerSlots = 1) {
     const resolvedMapId = mapId || this.lobby?.mapId || DEFAULT_MAP_ID;
     const resolvedSlots =

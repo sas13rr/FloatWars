@@ -45,7 +45,22 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const PLAYER_ID = 1;
+const PRIMARY_PLAYER_ID = 1;
+export let PLAYER_ID = PRIMARY_PLAYER_ID;
+
+export function setLocalPlayerId(id = PRIMARY_PLAYER_ID) {
+  PLAYER_ID = id;
+}
+
+function asPlayer(id, callback) {
+  const localId = PLAYER_ID;
+  PLAYER_ID = id;
+  try {
+    return callback();
+  } finally {
+    PLAYER_ID = localId;
+  }
+}
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
 const MATCH_PACE_MULT = 0.82;
@@ -635,7 +650,12 @@ export class GameSimulation {
       seasonsEnabled = true,
       seed = DEFAULT_MATCH_SEED,
       randomizeGarrisons = false,
+      onlinePlayers = [],
     } = options;
+
+    this.onlinePlayerCount = onlinePlayers.length;
+    this.onlineFinished = false;
+    this.onlineWinner = 0;
 
     this.seed = seed >>> 0;
     this.rng = createMulberry32(this.seed);
@@ -752,7 +772,7 @@ export class GameSimulation {
     });
     this.factions.set(PLAYER_ID, playerFaction);
 
-    let nextFactionId = PLAYER_ID + 1;
+    let nextFactionId = Math.max(1, this.onlinePlayerCount) + 1;
     const usedNames = new Set([playerNick]);
 
     // 2. 3. TYP AI — GARNIZONY MIAST (dynamiczna liczba i losowe lokacje co mecz)
@@ -844,6 +864,28 @@ export class GameSimulation {
     this.recomputeFactionStats(playerFaction);
     this.updateFactionLabelAnchor(playerFaction, true);
 
+    for (let i = 1; i < onlinePlayers.length; i += 1) {
+      const { nick, flag } = onlinePlayers[i];
+      const id = i + 1;
+      const color = pickAutoPlayerColor(nick);
+      const spawn = this.findSafeRandomSpawn();
+      if (!spawn) throw new Error('Nie znaleziono miejsca startowego dla wszystkich graczy.');
+      const faction = this.createFactionRecord({
+        id, type: 'player', name: nick, colorHex: color.hex,
+        rgb: color.rgb, borderRgb: color.border, flagColors: color.flag, flag,
+        gold: 500, soldierRatio: DEFAULT_SOLDIER_RATIO,
+      });
+      this.factions.set(id, faction);
+      usedNames.add(nick);
+      this.seedCircularTerritory(id, Math.round(spawn.x), Math.round(spawn.y), playerSpawnRadius);
+      this.recomputeFactionStats(faction);
+      faction.soldiers = Math.round(faction.maxSoldiers * 0.36);
+      faction.workers = Math.round(faction.maxWorkers * 0.36);
+      faction.troops = faction.soldiers;
+      this.recomputeFactionStats(faction);
+      this.updateFactionLabelAnchor(faction, true);
+    }
+
     // 4. RÓWNY START WSZYSTKICH NACJI AI (wyłącznie zwykły wolny ląd — zero darmowych stolic!)
     const nationResult = this.spawnExtraNations(
       clampedNations,
@@ -905,7 +947,9 @@ export class GameSimulation {
     }
 
     // Zainicjalizuj kolejkę rotacyjną AI
-    this.aiController.reset(this.factions);
+    this.aiController.reset(this.onlinePlayerCount
+      ? new Map([...this.factions].filter(([id]) => id > this.onlinePlayerCount))
+      : this.factions);
 
     this.pushEvent(
       `Mecz rozpoczęty (${totalNationsSpawned} Nacji, ${spawnedGarrisons} Garnizonów, ${spawnedBots} Botów, ${startingBotPorts} Portów botów)! Ochrona: ${SPAWN_SHIELD_SECONDS}s.`,
@@ -2852,7 +2896,10 @@ export class GameSimulation {
     }
 
     // 30-sekundowa ochrona startowa gracza przed atakiem AI
-    if (targetOwnerId === PLAYER_ID && attackerId !== PLAYER_ID && this.spawnShieldRemaining > 0) {
+    const protectedPlayer = this.onlinePlayerCount
+      ? this.factions.get(targetOwnerId)?.type === 'player' && attacker.type !== 'player'
+      : targetOwnerId === PLAYER_ID && attackerId !== PLAYER_ID;
+    if (protectedPlayer && this.spawnShieldRemaining > 0) {
       return { ok: false, reason: 'shield', message: '' };
     }
 
@@ -4693,6 +4740,32 @@ export class GameSimulation {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     const scaledDt = clampedDt * this.speedMultiplier;
 
+    this.updateVisualEffects(clampedDt);
+    this.tickAccumulator += scaledDt;
+    let ticked = false;
+    let steps = 0;
+    const maxSteps = Math.max(4, Math.ceil(this.speedMultiplier * 2.5));
+    const frameStartMs = typeof performance !== 'undefined' ? performance.now() : 0;
+
+    while (this.tickAccumulator >= SIM_TICK_DT && steps < maxSteps) {
+      this.tickAccumulator -= SIM_TICK_DT;
+      this.stepSimulation(SIM_TICK_DT);
+      ticked = true;
+      steps += 1;
+      if (
+        steps >= 4 &&
+        frameStartMs > 0 &&
+        typeof performance !== 'undefined' &&
+        performance.now() - frameStartMs > 14
+      ) {
+        this.tickAccumulator = Math.min(this.tickAccumulator, SIM_TICK_DT * 2);
+        break;
+      }
+    }
+    return ticked;
+  }
+
+  updateVisualEffects(clampedDt) {
     // Aktualizacja unoszących się komunikatów na mapie (czas rzeczywisty — czytelne nawet przy 8×)
     for (let i = this.floatingTexts.length - 1; i >= 0; i -= 1) {
       const ft = this.floatingTexts[i];
@@ -4716,29 +4789,93 @@ export class GameSimulation {
       blast.age += clampedDt;
       if (blast.age >= blast.duration) this.mineBlasts.splice(i, 1);
     }
+  }
 
-    this.tickAccumulator += scaledDt;
-    let ticked = false;
-    let steps = 0;
-    const maxSteps = Math.max(4, Math.ceil(this.speedMultiplier * 2.5));
-    const frameStartMs = typeof performance !== 'undefined' ? performance.now() : 0;
+  startOnlineMatch(mapData, options, localPlayerId) {
+    const result = asPlayer(PRIMARY_PLAYER_ID, () => this.startMatch(mapData, options));
+    setLocalPlayerId(localPlayerId);
+    return result;
+  }
 
-    while (this.tickAccumulator >= SIM_TICK_DT && steps < maxSteps) {
-      this.tickAccumulator -= SIM_TICK_DT;
-      this.stepSimulation(SIM_TICK_DT);
-      ticked = true;
-      steps += 1;
-      if (
-        steps >= 4 &&
-        frameStartMs > 0 &&
-        typeof performance !== 'undefined' &&
-        performance.now() - frameStartMs > 14
-      ) {
-        this.tickAccumulator = Math.min(this.tickAccumulator, SIM_TICK_DT * 2);
-        break;
-      }
+  applyOnlineCommand({ playerId, type, payload }) {
+    const faction = this.factions.get(playerId);
+    if (!faction || faction.type !== 'player' || faction.tileCount <= 0 || this.onlineFinished) {
+      return { ok: false, message: 'Ta frakcja nie może już wydawać poleceń.' };
     }
-    return ticked;
+
+    const { action, args } = payload;
+    const rejected = () => ({ ok: false, message: 'Nie można wykonać tego polecenia.' });
+    try {
+      return asPlayer(playerId, () => {
+        switch (`${type}:${action}`) {
+          case 'attack:launch': return this.launchAttackForFaction(playerId, ...args);
+          case 'attack:cancel':
+            return this.attacks.some((attack) => attack.id === args[0] && attack.attackerId === playerId)
+              ? this.cancelAttack(args[0]) : rejected();
+          case 'attack:cancelTransport':
+            return this.naval.transports.some((transport) => transport.id === args[0] && transport.ownerId === playerId)
+              ? this.cancelNavalTransport(args[0]) : rejected();
+          case 'attack:patrol': return this.launchAirPatrol(playerId, ...args);
+          case 'attack:deployShip': return this.naval.deployDefenseShip(this, playerId, ...args);
+          case 'build:place': return this.buildStructureForFaction(playerId, ...args, { snap: true });
+          case 'build:research': return this.unlockTechForFaction(playerId, ...args);
+          case 'build:city': return this.upgradeCityToGrandCity(playerId, ...args);
+          case 'build:farm': return this.upgradeFarm(playerId, ...args);
+          case 'build:ship': return this.naval.buildDefenseShip(this, playerId, ...args);
+          case 'build:disarm': return this.disarmMine(playerId, ...args);
+          case 'build:ratio':
+            this.setPlayerSoldierRatio(args[0]);
+            return { ok: true };
+          case 'diplomacy:propose': return this.proposeAllianceToNation(...args);
+          case 'diplomacy:break': return this.breakAllianceWithNation(...args);
+          case 'diplomacy:troops': return this.sendTroopsToNation(...args);
+          case 'diplomacy:gold': return this.sendGoldToNation(...args);
+          case 'diplomacy:embargo': return this.toggleEmbargoWithNation(...args);
+          case 'diplomacy:chat': return this.sendQuickChatToNation(...args);
+          case 'diplomacy:respond':
+            return this.diplomacy.pendingOffers.some((offer) => offer.id === args[0] && offer.toId === playerId)
+              ? { ok: this.respondToAllianceOffer(...args) } : rejected();
+          case 'missile:launch': return this.launchMissile(playerId, ...args);
+          default: return rejected();
+        }
+      });
+    } catch (error) {
+      console.error('Nie udało się wykonać polecenia online.', error);
+      return rejected();
+    }
+  }
+
+  stepOnline(commands, onResult) {
+    if (!this.active || this.onlineFinished) return;
+    for (const command of commands) {
+      const result = this.applyOnlineCommand(command);
+      if (command.playerId === PLAYER_ID) onResult?.(command, result);
+    }
+    const localId = PLAYER_ID;
+    asPlayer(PRIMARY_PLAYER_ID, () => this.stepSimulation(SIM_TICK_DT));
+    if (this.onlineFinished) {
+      this.matchResult = localId === this.onlineWinner ? 'victory' : 'defeat';
+    }
+  }
+
+  getOnlineStateHash() {
+    let hash = 2166136261;
+    const add = (value) => { hash = Math.imul(hash ^ value, 16777619); };
+    for (let i = 0; i < this.ownerGrid.length; i++) {
+      add(this.ownerGrid[i] * 8 + this.mapData.grid[i]);
+    }
+    const state = JSON.stringify([
+      this.simTickCount, this.rng.getState?.(), this.onlineWinner, this.onlineFinished,
+      [...this.factions.values()].map((faction) => [
+        faction.id, faction.gold, faction.soldiers, faction.workers, faction.tileCount, faction.soldierRatio,
+        faction.capital, faction.cities, faction.forts, faction.factories, faction.ports, faction.farms,
+        faction.militaryBases, faction.airbases, faction.radars, faction.silos, faction.samSites, [...faction.techs],
+      ]),
+      this.attacks.map((a) => [a.id, a.attackerId, a.targetOwnerId, a.troopsRemaining]),
+      [...this.mines], this.missiles, this.naval.transports, this.diplomacy.exportState(),
+    ]);
+    for (let i = 0; i < state.length; i++) add(state.charCodeAt(i));
+    return (hash >>> 0).toString(16);
   }
 
   notifyRuntimeError() {
@@ -4811,6 +4948,15 @@ export class GameSimulation {
     this.runTickSubsystem('AI', () => this.aiController.step(this));
 
     this.runTickSubsystem('Wynik meczu', () => {
+      if (this.onlinePlayerCount) {
+        const players = [...this.factions.values()].filter((faction) => faction.type === 'player' && faction.tileCount > 0);
+        const dominant = players.find((faction) => this.getFactionControlPercent(faction) >= VICTORY_LAND_PERCENT);
+        if (dominant || players.length === 0 || (this.onlinePlayerCount > 1 && players.length === 1)) {
+          this.onlineFinished = true;
+          this.onlineWinner = dominant?.id ?? players[0]?.id ?? 0;
+        }
+        return;
+      }
       const player = this.getPlayerFaction();
       if (!player) return;
       const pct = this.getFactionControlPercent(player);
@@ -5442,6 +5588,8 @@ export class GameSimulation {
    * Odtwarza pełny stan meczu z zapisanego snapshotu (wraz z dekompresją RLE siatki terytoriów).
    */
   loadFromSnapshot(payload, mapData) {
+    this.onlinePlayerCount = 0;
+    this.onlineFinished = false;
     if (!payload || !mapData) {
       throw new Error('Brak danych mapy lub zapisu do odtworzenia.');
     }
