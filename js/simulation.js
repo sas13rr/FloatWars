@@ -90,8 +90,8 @@ for (let y = -BUILD_SNAP_RADIUS; y <= BUILD_SNAP_RADIUS; y += 1) {
   }
 }
 BUILD_SNAP_OFFSETS.sort((a, b) => a.distanceSq - b.distanceSq);
-export const TINY_FACTION_COLLAPSE_TILES = 30;
-export const RETREAT_TROOP_LOSS_RATIO = 0.25;
+export const COLLAPSE_TILE_THRESHOLD = 30;
+export const RETREAT_LOSS_RATIO = 0.25;
 export const TRAITOR_DEFENSE_MULT = 0.5;
 export const TRAITOR_ENEMY_SPEED_MULT = 1.25;
 export const QUICKCHAT_COOLDOWN_SEC = 10;
@@ -126,7 +126,6 @@ const CARDINAL_DX = [1, -1, 0, 0];
 const CARDINAL_DY = [0, 0, 1, -1];
 const OCT_DX = [1, -1, 0, 0, 1, -1, 1, -1];
 const OCT_DY = [0, 0, 1, -1, 1, 1, -1, -1];
-const OCT_STEP_DIST = [1, 1, 1, 1, 1.414, 1.414, 1.414, 1.414];
 
 /**
  * Formatuje duże liczby wojska/złota w stylu Warfront/FrontWars (np. 850, 2.45K, 14.2K, 1.25M).
@@ -1685,10 +1684,8 @@ export class GameSimulation {
             totalClosed += 1;
           }
 
-          if (victim.tileCount === 0) {
-            this.onFactionEliminated(conqueror, victim, lastX, lastY);
-            break;
-          }
+          this.resolveTerritoryLoss(victim, conqueror, lastX, lastY);
+          if (victim.tileCount === 0) break;
         }
       }
     }
@@ -2638,7 +2635,7 @@ export class GameSimulation {
         const seed = borderSeeds[i];
         if (!existingAttack.inFrontier.has(seed.idx)) {
           existingAttack.inFrontier.add(seed.idx);
-          existingAttack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+          existingAttack.frontier.push({ idx: seed.idx, score: seed.score });
           this.addFrontPixel(existingAttack, seed.idx);
         }
       }
@@ -2698,7 +2695,7 @@ export class GameSimulation {
       const seed = borderSeeds[i];
       if (!attack.inFrontier.has(seed.idx)) {
         attack.inFrontier.add(seed.idx);
-        attack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+        attack.frontier.push({ idx: seed.idx, score: seed.score });
         this.addFrontPixel(attack, seed.idx);
       }
     }
@@ -2708,10 +2705,10 @@ export class GameSimulation {
   }
 
   /**
-   * Priorytet pola w kolejce frontu wzorowany na kodzie źródłowym FrontWars (niższy = przejęty wcześniej):
+   * Priorytet pola w kolejce frontu (niższy = przejęty wcześniej):
    * `(rand(0..7) + 10) * (1 - ownNeighbors * 0.5 + terrainMag / 2) + tick`
    */
-  computeFrontierScore(nx, ny, nextDepth, attackerId, originX, originY) {
+  computeFrontierScore(nx, ny, attackerId) {
     const w = this.width;
     const h = this.height;
     const owner = this.ownerGrid;
@@ -2726,9 +2723,7 @@ export class GameSimulation {
     const cell = this.mapData.grid[idx];
     const terrainMag = cell === TERRAIN.HIGHLAND ? 2.0 : cell === TERRAIN.COAST ? 0.35 : 0;
     const randFactor = Math.floor(this.rng() * 8) + 10;
-    const basePriority = randFactor * (1 - ownCardinal * 0.5 + terrainMag / 2) + (this.simTickCount || 0);
-    const distBias = Math.hypot(nx - originX, ny - originY) * 0.05 + nextDepth * 0.12;
-    return basePriority + distBias;
+    return randFactor * (1 - ownCardinal * 0.5 + terrainMag / 2) + this.simTickCount;
   }
 
   isInsideGarrisonHomeCircle(faction, x, y) {
@@ -2773,7 +2768,7 @@ export class GameSimulation {
         }
         seen.add(nIdx);
         const dist = Math.hypot(nx - targetX, ny - targetY);
-        const score = this.computeFrontierScore(nx, ny, 0, attacker.id, targetX, targetY);
+        const score = this.computeFrontierScore(nx, ny, attacker.id);
         candidates.push({ idx: nIdx, dist, score });
       }
     }
@@ -2847,9 +2842,10 @@ export class GameSimulation {
 
     const attacker = this.factions.get(attack.attackerId);
     const totalLeft = Math.max(0, Math.floor(attack.troopsRemaining));
-    const applyPenalty = !noPenalty && attack.targetOwnerId > 0;
+    const applyPenalty = !noPenalty && attack.targetOwnerId > 0 &&
+      !this.diplomacy.isAllied(attack.attackerId, attack.targetOwnerId, this.elapsedSeconds);
     const refunded = applyPenalty
-      ? Math.max(0, Math.floor(totalLeft * (1 - RETREAT_TROOP_LOSS_RATIO)))
+      ? Math.max(0, Math.floor(totalLeft * (1 - RETREAT_LOSS_RATIO)))
       : totalLeft;
     const lost = Math.max(0, totalLeft - refunded);
 
@@ -2963,16 +2959,7 @@ export class GameSimulation {
         troopsLeft = Math.max(0, troopsLeft - pixelCost);
         const prevOwner = this.claimPixel(idx, attacker.id, true);
         beachheadClaimed += 1;
-        if (prevOwner > 0) {
-          const victim = this.factions.get(prevOwner);
-          if (victim) {
-            if (victim.tileCount === 0) {
-              this.onFactionEliminated(attacker, victim, x, y);
-            } else if (victim.tileCount < TINY_FACTION_COLLAPSE_TILES) {
-              this.collapseTinyFaction(victim, attacker);
-            }
-          }
-        }
+        if (prevOwner > 0) this.resolveTerritoryLoss(this.factions.get(prevOwner), attacker, x, y);
       }
 
       for (let d = 0; d < 4; d += 1) {
@@ -3010,8 +2997,7 @@ export class GameSimulation {
           if (seenSeeds.has(nIdx) || grid[nIdx] === TERRAIN.WATER) continue;
           if (owner[nIdx] !== targetOwnerId) continue;
           seenSeeds.add(nIdx);
-          const dist = Math.hypot(nx - lx, ny - ly);
-          seeds.push({ idx: nIdx, score: dist + (grid[nIdx] === TERRAIN.HIGHLAND ? 2.5 : 0) });
+          seeds.push({ idx: nIdx, score: this.computeFrontierScore(nx, ny, attacker.id) });
         }
       }
 
@@ -3032,7 +3018,7 @@ export class GameSimulation {
             const seed = seeds[i];
             if (!existing.inFrontier.has(seed.idx)) {
               existing.inFrontier.add(seed.idx);
-              existing.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+              existing.frontier.push({ idx: seed.idx, score: seed.score });
               this.addFrontPixel(existing, seed.idx);
             }
           }
@@ -3058,7 +3044,7 @@ export class GameSimulation {
             const seed = seeds[i];
             if (!attack.inFrontier.has(seed.idx)) {
               attack.inFrontier.add(seed.idx);
-              attack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+              attack.frontier.push({ idx: seed.idx, score: seed.score });
               this.addFrontPixel(attack, seed.idx);
             }
           }
@@ -4005,26 +3991,21 @@ export class GameSimulation {
         attack.troopsRemaining -= troopCost;
         budget -= speedCost;
 
-        if (prevOwnerId > 0) {
-          const victim = this.factions.get(prevOwnerId);
-          if (victim) {
-            if (victim.tileCount === 0) {
-              this.onFactionEliminated(attacker, victim, x, y);
-            } else if (victim.tileCount < TINY_FACTION_COLLAPSE_TILES) {
-              this.collapseTinyFaction(victim, attacker);
-            }
-          }
-        }
+        if (prevOwnerId > 0) this.resolveTerritoryLoss(this.factions.get(prevOwnerId), attacker, x, y);
 
         // Rozszerz gładki front (4-kierunkowy rdzeń + łagodne wygładzanie wklęsłości bez kolców)
-        this.pushAttackNeighbors(attack, x, y, node.depth);
+        this.pushAttackNeighbors(attack, x, y);
 
         // Automatyczne domykanie 1-pikselowych dziur otoczonych z 3–4 stron atakującym
-        this.closeEnclosedHolesAround(x, y, node.depth, attack, attacker, troopCost);
+        this.closeEnclosedHolesAround(x, y, attack, attacker, troopCost);
       }
 
+      // Podbój mógł w międzyczasie usunąć z listy ataki pokonanej frakcji.
+      if (this.attacks[a] !== attack) a = this.attacks.indexOf(attack);
+      if (a < 0) break;
       // Zakończ wygasłą falę i zwróć resztkę wojska
-      if (attack.troopsRemaining < 4 || attack.frontier.length === 0) {
+      if (attack.troopsRemaining < 4 || attack.frontier.length === 0 ||
+          (attack.targetOwnerId > 0 && this.factions.get(attack.targetOwnerId)?.tileCount === 0)) {
         const leftover = Math.floor(attack.troopsRemaining);
         this.clearAttackFront(attack);
         this.attacks.splice(a, 1);
@@ -4041,7 +4022,7 @@ export class GameSimulation {
     }
   }
 
-  pushAttackNeighbors(attack, x, y, depth) {
+  pushAttackNeighbors(attack, x, y) {
     const w = this.width;
     const h = this.height;
     const grid = this.mapData.grid;
@@ -4067,16 +4048,8 @@ export class GameSimulation {
           if (!sideA && !sideB) continue;
         }
         attack.inFrontier.add(nIdx);
-        const nextDepth = depth + OCT_STEP_DIST[d];
-        const score = this.computeFrontierScore(
-          nx,
-          ny,
-          nextDepth,
-          attack.attackerId,
-          attack.originX,
-          attack.originY
-        );
-        attack.frontier.push({ idx: nIdx, depth: nextDepth, score });
+        const score = this.computeFrontierScore(nx, ny, attack.attackerId);
+        attack.frontier.push({ idx: nIdx, score });
         this.addFrontPixel(attack, nIdx);
       }
     }
@@ -4086,7 +4059,7 @@ export class GameSimulation {
    * Natychmiast domyka 1-pikselowe luki otoczone z 3–4 stron kardynalnych przez atakującego,
    * eliminując wizualną szachownicę i puste kropki wewnątrz podbitego terenu.
    */
-  closeEnclosedHolesAround(cx, cy, depth, attack, attacker, baseTroopCost) {
+  closeEnclosedHolesAround(cx, cy, attack, attacker, baseTroopCost) {
     const w = this.width;
     const h = this.height;
     const grid = this.mapData.grid;
@@ -4123,18 +4096,9 @@ export class GameSimulation {
         const prevOwnerId = this.claimPixel(nIdx, attack.attackerId, true);
         attack.troopsRemaining = Math.max(0, attack.troopsRemaining - fillCost);
 
-        if (prevOwnerId > 0) {
-          const victim = this.factions.get(prevOwnerId);
-          if (victim) {
-            if (victim.tileCount === 0) {
-              this.onFactionEliminated(attacker, victim, nx, ny);
-            } else if (victim.tileCount < TINY_FACTION_COLLAPSE_TILES) {
-              this.collapseTinyFaction(victim, attacker);
-            }
-          }
-        }
+        if (prevOwnerId > 0) this.resolveTerritoryLoss(this.factions.get(prevOwnerId), attacker, nx, ny);
 
-        this.pushAttackNeighbors(attack, nx, ny, depth + 0.5);
+        this.pushAttackNeighbors(attack, nx, ny);
       }
     }
   }
@@ -4145,81 +4109,91 @@ export class GameSimulation {
    */
   collapseTinyFaction(victim, primaryAttacker) {
     if (!victim || !primaryAttacker || victim._collapsing) return false;
-    if (victim.tileCount <= 0 || victim.tileCount >= TINY_FACTION_COLLAPSE_TILES) return false;
+    if (victim.tileCount <= 0 || victim.tileCount >= COLLAPSE_TILE_THRESHOLD) return false;
     if (this.diplomacy.isAllied(victim.id, primaryAttacker.id, this.elapsedSeconds)) return false;
 
     victim._collapsing = true;
-    const w = this.width;
-    const h = this.height;
-    const owner = this.ownerGrid;
-    const minX = Math.max(0, Math.min(w - 1, Math.floor(victim.bboxMinX)));
-    const maxX = Math.max(0, Math.min(w - 1, Math.ceil(victim.bboxMaxX)));
-    const minY = Math.max(0, Math.min(h - 1, Math.floor(victim.bboxMinY)));
-    const maxY = Math.max(0, Math.min(h - 1, Math.ceil(victim.bboxMaxY)));
-
-    const remaining = [];
-    for (let y = minY; y <= maxY; y += 1) {
-      const row = y * w;
-      for (let x = minX; x <= maxX; x += 1) {
-        if (owner[row + x] === victim.id) {
-          remaining.push({ idx: row + x, x, y });
+    try {
+      const w = this.width;
+      const h = this.height;
+      const owner = this.ownerGrid;
+      const minX = Math.max(0, Math.min(w - 1, Math.floor(victim.bboxMinX)));
+      const maxX = Math.max(0, Math.min(w - 1, Math.ceil(victim.bboxMaxX)));
+      const minY = Math.max(0, Math.min(h - 1, Math.floor(victim.bboxMinY)));
+      const maxY = Math.max(0, Math.min(h - 1, Math.ceil(victim.bboxMaxY)));
+      const remaining = new Map();
+      for (let y = minY; y <= maxY; y += 1) {
+        for (let x = minX; x <= maxX; x += 1) {
+          const idx = y * w + x;
+          if (owner[idx] === victim.id) remaining.set(idx, { idx, x, y });
         }
       }
-    }
-
-    // Jeśli bbox był lekko nieaktualny i nie znaleziono wszystkich pól, dozbieraj z borderList
-    if (remaining.length < victim.tileCount && victim.borderList.length > 0) {
-      const seen = new Set(remaining.map((r) => r.idx));
-      for (let i = 0; i < victim.borderList.length; i += 1) {
-        const idx = victim.borderList[i];
-        if (!seen.has(idx) && owner[idx] === victim.id) {
-          const x = idx % w;
-          const y = (idx - x) / w;
-          remaining.push({ idx, x, y });
-          seen.add(idx);
+      // Sprawdź siatkę właścicieli, jeśli prostokąt graniczny pomija część pól.
+      if (remaining.size < victim.tileCount) {
+        for (let idx = 0; idx < owner.length; idx += 1) {
+          if (owner[idx] !== victim.id || remaining.has(idx)) continue;
+          remaining.set(idx, { idx, x: idx % w, y: Math.floor(idx / w) });
         }
       }
-    }
 
-    let lastX = primaryAttacker.sumX / Math.max(1, primaryAttacker.tileCount);
-    let lastY = primaryAttacker.sumY / Math.max(1, primaryAttacker.tileCount);
-
-    for (let i = 0; i < remaining.length; i += 1) {
-      const cell = remaining[i];
-      lastX = cell.x;
-      lastY = cell.y;
-
-      // Wybierz sąsiada przejmującego piksel (preferuj primaryAttacker, w przeciwnym razie sąsiada wroga)
-      let conqueror = primaryAttacker;
-      const nIds = [];
-      if (cell.x > 0) nIds.push(owner[cell.idx - 1]);
-      if (cell.x + 1 < w) nIds.push(owner[cell.idx + 1]);
-      if (cell.y > 0) nIds.push(owner[cell.idx - w]);
-      if (cell.y + 1 < h) nIds.push(owner[cell.idx + w]);
-
-      if (!nIds.includes(primaryAttacker.id)) {
-        for (let k = 0; k < nIds.length; k += 1) {
-          const nid = nIds[k];
-          if (nid > 0 && !this.diplomacy.isAllied(victim.id, nid, this.elapsedSeconds)) {
-            const alt = this.factions.get(nid);
-            if (alt && alt.tileCount > 0 && alt.type !== 'garrison') {
-              conqueror = alt;
-              break;
-            }
+      // Przydziel pola według pierwotnej granicy, zanim którykolwiek sąsiad zajmie ziemię.
+      const queue = [];
+      for (const cell of remaining.values()) {
+        cell.neighbors = [];
+        for (let d = 0; d < 4; d += 1) {
+          const x = cell.x + CARDINAL_DX[d];
+          const y = cell.y + CARDINAL_DY[d];
+          if (x < 0 || x >= w || y < 0 || y >= h) continue;
+          const idx = y * w + x;
+          const otherCell = remaining.get(idx);
+          if (otherCell) {
+            cell.neighbors.push(otherCell);
+            continue;
+          }
+          const neighborId = owner[idx];
+          if (neighborId === primaryAttacker.id) {
+            cell.conqueror = primaryAttacker;
+          } else if (!cell.conqueror && neighborId > 0 &&
+              !this.diplomacy.isAllied(victim.id, neighborId, this.elapsedSeconds)) {
+            const neighbor = this.factions.get(neighborId);
+            if (neighbor && neighbor.tileCount > 0 && neighbor.type !== 'garrison') cell.conqueror = neighbor;
           }
         }
+        if (cell.conqueror) queue.push(cell);
+      }
+      for (let i = 0; i < queue.length; i += 1) {
+        const cell = queue[i];
+        for (const neighbor of cell.neighbors) {
+          if (neighbor.conqueror) continue;
+          neighbor.conqueror = cell.conqueror;
+          queue.push(neighbor);
+        }
       }
 
-      this.handleBuildingCaptureAt(cell.x, cell.y, conqueror, victim);
-      this.claimPixel(cell.idx, conqueror.id, true);
+      let lastCell = null;
+      for (const cell of remaining.values()) {
+        const conqueror = cell.conqueror || primaryAttacker;
+        this.handleBuildingCaptureAt(cell.x, cell.y, conqueror, victim);
+        this.claimPixel(cell.idx, conqueror.id, true);
+        lastCell = cell;
+      }
+      if (lastCell && victim.tileCount === 0) {
+        this.onFactionEliminated(primaryAttacker, victim, lastCell.x, lastCell.y);
+        return true;
+      }
+      return false;
+    } catch (error) {
+      console.error('Nie udało się rozdzielić terytorium upadającej frakcji.', error);
+      return false;
+    } finally {
+      victim._collapsing = false;
     }
+  }
 
-    victim._collapsing = false;
-    if (victim.tileCount === 0) {
-      this.onFactionEliminated(primaryAttacker, victim, lastX, lastY);
-      return true;
-    }
-    return false;
+  resolveTerritoryLoss(victim, conqueror, x, y) {
+    if (!victim || victim.tileCount >= COLLAPSE_TILE_THRESHOLD) return;
+    if (victim.tileCount === 0) this.onFactionEliminated(conqueror, victim, x, y);
+    else this.collapseTinyFaction(victim, conqueror);
   }
 
   onFactionEliminated(conqueror, victim, x, y) {
@@ -4619,7 +4593,7 @@ export class GameSimulation {
           const seed = seeds[s];
           if (!attack.inFrontier.has(seed.idx)) {
             attack.inFrontier.add(seed.idx);
-            attack.frontier.push({ idx: seed.idx, depth: 0, score: seed.score });
+            attack.frontier.push({ idx: seed.idx, score: seed.score });
             this.addFrontPixel(attack, seed.idx);
           }
         }

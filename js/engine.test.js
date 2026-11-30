@@ -130,9 +130,9 @@ import {
   GRAND_CITY_UPGRADE_COST,
   GameSimulation,
   PLAYER_ID,
-  RETREAT_TROOP_LOSS_RATIO,
+  RETREAT_LOSS_RATIO,
   SPAWN_SHIELD_SECONDS,
-  TINY_FACTION_COLLAPSE_TILES,
+  COLLAPSE_TILE_THRESHOLD,
   TRAITOR_ENEMY_SPEED_MULT,
   TRAITOR_DEFENSE_MULT,
   VICTORY_LAND_PERCENT,
@@ -2079,8 +2079,8 @@ test('Nations use unique countries within map bounds, with real-location Garriso
 });
 
 test('Patch 5.6: Retreat 25% penalty, <30 tile instant collapse, 30s Traitor status, Embargo, and QuickChat', () => {
-  assert.equal(TINY_FACTION_COLLAPSE_TILES, 30);
-  assert.equal(RETREAT_TROOP_LOSS_RATIO, 0.25);
+  assert.equal(COLLAPSE_TILE_THRESHOLD, 30);
+  assert.equal(RETREAT_LOSS_RATIO, 0.25);
   assert.equal(TRAITOR_DURATION_SEC, 30);
   assert.equal(TRAITOR_DEFENSE_MULT, 0.5);
   assert.equal(TRAITOR_ENEMY_SPEED_MULT, 1.25);
@@ -2211,7 +2211,8 @@ test('Patch 5.6: Retreat 25% penalty, <30 tile instant collapse, 30s Traitor sta
   assert.equal(collapseAtk.ok, true);
   sim.stepSimulation(0.05);
   assert.equal(tinyBot.tileCount, 0, 'Defender below 30 tiles must collapse immediately in combat');
-  assert.equal(sim.ownerGrid[43 * map.width + 53], PLAYER_ID, 'Collapsed defender remaining tiles must be absorbed');
+  assert.equal(sim.ownerGrid[41 * map.width + 51], PLAYER_ID, 'The attacker absorbs the edge on its side');
+  assert.equal(sim.ownerGrid[43 * map.width + 53], enemy.id, 'The other neighbor absorbs the opposite edge');
 });
 
 test('Patch 5.6: Fort 7px/12px spacing, slower ships (12/9), max 3 concurrent transports, incoming naval alerts, AI reserves & Camera.centerOn', () => {
