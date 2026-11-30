@@ -5,6 +5,7 @@ import {
   WORLD_CAPITALS,
   generateRandomGarrisonCapitals,
   getMapConfigById,
+  TERRAIN,
 } from './mapsConfig.js';
 import { formatCapitalsCountPl, getCapitalsInMap } from './geoMath.js';
 import { MapEngine } from './mapEngine.js';
@@ -30,7 +31,7 @@ import {
   formatMatchTime,
 } from './simulation.js';
 import { GameHud, MOBILE_BP } from './hud.js';
-import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMinBotCountForMap } from './aiConfig.js';
+import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager } from './accountManager.js';
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
@@ -316,6 +317,7 @@ class FloatWarsApp {
         this.camera.centerOn(wx, wy, true);
         this.needsRender = true;
       },
+      onEndgameReplay: () => this.restartMatch(),
       onEndgameLobby: () => this.returnToLobbyFromGame(),
       onEndgameMenu: () => this.returnToMainMenu(),
     });
@@ -1296,6 +1298,17 @@ class FloatWarsApp {
     this.isEscapeModalOpen = false;
     if (this.escapeModal) {
       this.escapeModal.hidden = true;
+    }
+  }
+
+  restartMatch() {
+    try {
+      if (this.state !== 'running' || this.simulation.matchResult === 'none' || !this.currentMapData) return;
+      this.clearLongPressTimer();
+      this.simulation = new GameSimulation();
+      this.startCountdownPhase();
+    } catch (error) {
+      reportGameError(error);
     }
   }
 
@@ -3333,6 +3346,162 @@ window.addEventListener('unhandledrejection', (event) => {
   reportGameError(event.reason);
   event.preventDefault();
 });
+
+function createDiagnosticMatch() {
+  const width = 96;
+  const height = 64;
+  const map = {
+    config: { ...getMapConfigById('world-small'), width, height },
+    width,
+    height,
+    grid: new Uint8Array(width * height).fill(TERRAIN.LAND),
+    capitals: [],
+  };
+  const sim = new GameSimulation();
+  sim.startMatch(map, { spawnPoint: { x: 27, y: 32 }, botCount: 0, nationCount: 0 });
+  sim.spawnShieldRemaining = 0;
+  sim.elapsedSeconds = 40;
+
+  const player = sim.getPlayerFaction();
+  const nation = sim.createFactionRecord({
+    id: 2000,
+    type: 'nation',
+    name: 'Nacja testowa',
+    colorHex: '#568baf',
+    rgb: [86, 139, 175],
+    borderRgb: [60, 100, 130],
+  });
+  sim.factions.set(nation.id, nation);
+  for (let y = 28; y <= 36; y += 1) {
+    sim.claimPixel(y * width + 35, player.id, false);
+    for (let x = 36; x <= 44; x += 1) sim.claimPixel(y * width + x, nation.id, false);
+  }
+  sim.recomputeFactionStats(player);
+  sim.recomputeFactionStats(nation);
+  nation.soldiers = nation.maxSoldiers;
+  nation.gold = 10000;
+  return { sim, player, nation };
+}
+
+async function checkDockAfterResize() {
+  const frame = document.createElement('iframe');
+  const waitFor = async (condition) => {
+    const deadline = performance.now() + 15000;
+    while (performance.now() < deadline) {
+      const result = condition();
+      if (result) return result;
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    }
+    throw new Error('Przekroczono czas oczekiwania na widok testowy doku.');
+  };
+
+  try {
+    const url = new URL(window.location.href);
+    url.search = 'autostart=1&skip=1&map=world-small';
+    url.hash = '';
+    frame.src = url.href;
+    frame.title = 'Widok testowy doku';
+    frame.tabIndex = -1;
+    frame.setAttribute('aria-hidden', 'true');
+    Object.assign(frame.style, {
+      position: 'fixed',
+      inset: '0 auto auto 0',
+      width: '390px',
+      height: '844px',
+      border: '0',
+      opacity: '0',
+      pointerEvents: 'none',
+    });
+    document.body.appendChild(frame);
+
+    const child = await waitFor(() => {
+      const instance = frame.contentWindow?.__floatWars;
+      return instance?.state === 'running' && instance;
+    });
+    const dock = child.hud.commandDock;
+    if (!dock) return false;
+    dock.hidden = true;
+    frame.style.width = '430px';
+
+    return await waitFor(() => {
+      const viewport = frame.contentWindow;
+      if (child.renderer.viewWidth !== 430) return false;
+      const rect = dock.getBoundingClientRect();
+      const style = viewport.getComputedStyle(dock);
+      return !dock.hidden && style.visibility === 'visible' && Number(style.opacity) > 0 &&
+        rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= viewport.innerHeight + 1 &&
+        rect.left >= 0 && rect.right <= viewport.innerWidth + 1;
+    });
+  } finally {
+    frame.remove();
+  }
+}
+
+window.__fwTest = async () => {
+  const checks = [
+    ['Sojusznik nie atakuje', () => {
+      const { sim, player, nation } = createDiagnosticMatch();
+      const before = sim.launchAttackForFaction(nation.id, 35, 32, 0.5);
+      if (!before.ok || sim.attacks.length !== 1) return false;
+      sim.diplomacy.formAlliance(player.id, nation.id, sim.elapsedSeconds);
+      const after = sim.launchAttackForFaction(nation.id, 35, 32, 0.5);
+      return !after.ok && after.reason === 'allied' && sim.attacks.length === 0;
+    }],
+    ['Mała Nacja buduje Miasto', () => {
+      const { sim, nation } = createDiagnosticMatch();
+      return sim.getBuildingLimitForFaction(nation, 'city') >= 1 &&
+        sim.buildStructureForFaction(nation.id, 'city', 40, 32).ok;
+    }],
+    ['Przejęcie Miasta nie podnosi ceny', () => {
+      const { sim, player, nation } = createDiagnosticMatch();
+      if (!sim.buildStructureForFaction(nation.id, 'city', 40, 32).ok) return false;
+      const city = nation.cities[0];
+      const price = sim.getBuildingCostForFaction(player, 'city');
+      sim.claimPixel(city.y * sim.width + city.x, player.id);
+      sim.handleBuildingCaptureAt(city.x, city.y, player, nation);
+      return player.cities.includes(city) && !nation.cities.includes(city) &&
+        sim.getBuildingCostForFaction(player, 'city') === price;
+    }],
+    ['Format złota 2.15T', () => formatGold(2.15e12) === '2.15T'],
+    ['Dolny dok widoczny po zmianie rozmiaru', checkDockAfterResize],
+    ['Limity Botów i Nacji na mapach', () => {
+      const maps = [
+        ['world-small', 20, 32],
+        ['world-large', 80, 75],
+        ['europe-west', 40, 24],
+        ['europe-east', 40, 28],
+        ['oceania', 20, 12],
+      ];
+      const correctLimits = maps.every(([mapId, botMin, nationMax]) => {
+        const limit = getMapParticipantLimits(mapId);
+        return limit.minBots === botMin && limit.maxBots >= botMin && limit.maxBots <= MAX_BOT_COUNT &&
+          limit.minNations === 0 && limit.maxNations === nationMax &&
+          limit.defaultBots >= botMin && limit.defaultBots <= limit.maxBots &&
+          limit.defaultNations >= 0 && limit.defaultNations <= nationMax;
+      });
+      const open = getMapParticipantLimits('world-small', 1, 0);
+      return correctLimits &&
+        getMapParticipantLimits('world-small', 40, 0).maxBots < open.maxBots &&
+        getMapParticipantLimits('world-small', 1, open.maxNations).maxBots < open.maxBots;
+    }],
+  ];
+
+  const results = [];
+  for (const [index, [name, check]] of checks.entries()) {
+    let passed = false;
+    let error;
+    try {
+      passed = Boolean(await check());
+    } catch (failure) {
+      error = failure;
+    }
+    const message = `${passed ? 'PASS' : 'FAIL'} ${index + 1}. ${name}`;
+    if (error) console.log(message, error);
+    else console.log(message);
+    results.push({ name, passed });
+  }
+  return results;
+};
 
 app = new FloatWarsApp();
 app.init();

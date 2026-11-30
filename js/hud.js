@@ -46,6 +46,7 @@ export class GameHud {
    *   onSendGold: (nationId: number, pct: number) => { ok: boolean, message?: string },
    *   onRespondAllianceOffer: (offerId: number, accept: boolean) => void,
    *   onQuickChat: (nationId: number, type: string, attackTargetId: number | null) => { ok: boolean, accepted?: boolean, message?: string },
+   *   onEndgameReplay: () => void,
    *   onEndgameLobby: () => void,
    *   onEndgameMenu: () => void,
    * }} callbacks
@@ -230,6 +231,7 @@ export class GameHud {
     this.endgameTitleEl = document.getElementById('endgame-title');
     this.endgameSubtitleEl = document.getElementById('endgame-subtitle');
     this.endgameStatsEl = document.getElementById('endgame-stats');
+    this.endgameReplayBtn = document.getElementById('endgame-replay-btn');
     this.endgameLobbyBtn = document.getElementById('endgame-lobby-btn');
     this.endgameMenuBtn = document.getElementById('endgame-menu-btn');
     this.shownEndgameResult = 'none';
@@ -609,6 +611,7 @@ export class GameHud {
     });
 
     // Endgame modal
+    this.endgameReplayBtn?.addEventListener('click', () => this.callbacks.onEndgameReplay());
     this.endgameLobbyBtn?.addEventListener('click', () => {
       this.hideEndgameModal();
       this.callbacks.onEndgameLobby();
@@ -688,7 +691,6 @@ export class GameHud {
         this.closeCityUpgradePopover();
         this.hideTooltip();
         this.hideEndgameModal();
-        this.shownEndgameResult = 'none';
         this.lastLeaderboardSyncSec = -1;
         this.lastPlacementMode = null;
       }
@@ -1370,12 +1372,15 @@ export class GameHud {
     }
 
     this.endgameModalEl.hidden = false;
+    this.endgameReplayBtn?.focus();
   }
 
   hideEndgameModal() {
     if (this.endgameModalEl) {
       this.endgameModalEl.hidden = true;
     }
+    this.endgameStatsEl?.replaceChildren();
+    this.shownEndgameResult = 'none';
   }
 
   /**
