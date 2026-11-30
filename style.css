@@ -265,6 +265,45 @@ input:focus-visible {
   gap: 16px;
 }
 
+.player-flag-editor {
+  padding: 8px 12px;
+  border: 1px solid rgba(148, 181, 210, 0.28);
+  border-radius: 10px;
+  background: rgba(14, 28, 42, 0.5);
+}
+
+.player-flag-editor summary {
+  min-height: 28px;
+  cursor: pointer;
+  line-height: 28px;
+}
+
+#player-flag-preview {
+  float: right;
+  border-radius: 2px;
+  margin-top: 2px;
+}
+
+.player-flag-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.player-flag-controls label {
+  display: grid;
+  gap: 3px;
+  font-size: 0.78rem;
+}
+
+.player-flag-controls .text-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  font-size: 0.85rem;
+}
+
 .menu-stage-head {
   display: flex;
   flex-direction: column;
@@ -1276,6 +1315,11 @@ body[data-state='lobby'] .hud-cluster {
 .lb-table td.lb-name-cell {
   font-family: var(--font-display);
   font-weight: 600;
+}
+
+.lb-player-flag {
+  flex: none;
+  border-radius: 2px;
 }
 
 .lb-name-wrap {

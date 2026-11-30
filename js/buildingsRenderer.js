@@ -1,3 +1,4 @@
+import { paintPlayerFlag } from './playerFlag.js';
 /**
  * Dedykowany renderer ikonicznych mini-modeli 2.5D pixel-art dla stolic i zabytków FloatWars.
  * Każdy model posiada:
@@ -732,9 +733,9 @@ export function drawResourceBuilding25D(ctx, cx, cy, u, type, ownerColor, animTi
 }
 
 /**
- * Rysuje małą, czytelną 3-paskową flagę Nacji (14×9 px) obok nazwy państwa.
+ * Rysuje małą flagę obok nazwy państwa.
  */
-export function drawNationFlag25D(ctx, x, y, flagColors = ['#3b82f6', '#f8fafc', '#1d4ed8']) {
+export function drawNationFlag25D(ctx, x, y, flagColors = ['#3b82f6', '#f8fafc', '#1d4ed8'], playerFlag) {
   const w = 14;
   const h = 9;
   const rx = Math.round(x);
@@ -742,6 +743,15 @@ export function drawNationFlag25D(ctx, x, y, flagColors = ['#3b82f6', '#f8fafc',
   ctx.save();
   ctx.fillStyle = '#0c1520';
   ctx.fillRect(rx - 1, ry - 1, w + 2, h + 2);
+  if (playerFlag !== undefined) {
+    try {
+      paintPlayerFlag(ctx, rx, ry, w, h, playerFlag);
+      ctx.restore();
+      return;
+    } catch {
+      // W razie błędu rysowania użyj dotychczasowej flagi paskowej.
+    }
+  }
   ctx.fillStyle = flagColors[0] || '#3b82f6';
   ctx.fillRect(rx, ry, w, 3);
   ctx.fillStyle = flagColors[1] || '#f8fafc';

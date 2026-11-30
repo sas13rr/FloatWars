@@ -105,6 +105,40 @@
               </p>
             </div>
 
+            <details class="player-flag-editor">
+              <summary>
+                <span>Moja flaga</span>
+                <img id="player-flag-preview" width="36" height="24" alt="Podgląd flagi gracza" />
+              </summary>
+              <div id="player-flag-controls" class="player-flag-controls">
+                <label for="player-flag-layout">Układ
+                  <select id="player-flag-layout" class="text-input">
+                    <option value="h3">Paski poziome</option>
+                    <option value="v3">Paski pionowe</option>
+                    <option value="bicolor">Dwukolorowy</option>
+                  </select>
+                </label>
+                <label for="player-flag-symbol">Symbol
+                  <select id="player-flag-symbol" class="text-input">
+                    <option value="none">Brak</option>
+                    <option value="star">Gwiazda</option>
+                    <option value="cross">Krzyż</option>
+                    <option value="crown">Korona</option>
+                    <option value="shield">Tarcza</option>
+                  </select>
+                </label>
+                <label for="player-flag-color-1">Kolor 1
+                  <select id="player-flag-color-1" class="text-input"></select>
+                </label>
+                <label for="player-flag-color-2">Kolor 2
+                  <select id="player-flag-color-2" class="text-input"></select>
+                </label>
+                <label for="player-flag-color-3">Kolor 3
+                  <select id="player-flag-color-3" class="text-input"></select>
+                </label>
+              </div>
+            </details>
+
             <div class="menu-modes">
               <button id="mode-solo-btn" type="button" class="primary-cta mode-btn-main">
                 <span>Gra Solo</span>

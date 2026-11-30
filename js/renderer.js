@@ -1779,7 +1779,8 @@ export class MapRenderer {
       const troopSize = Math.max(8.5, nameSize - 1.3);
       const lineGap = Math.round(nameSize * 0.62);
 
-      const boxW = Math.max(54, nameText.length * (nameSize * 0.56) + (isNation ? 20 : 8));
+      const hasFlag = isPlayer || (isNation && faction.flagColors);
+      const boxW = Math.max(54, nameText.length * (nameSize * 0.56) + (hasFlag ? 20 : 8));
       const boxH = Math.round(nameSize + troopSize + 8);
       const cand = { x: sx - boxW * 0.5, y: sy - boxH * 0.5, w: boxW, h: boxH };
 
@@ -1808,12 +1809,12 @@ export class MapRenderer {
       ctx.font = `800 ${nameSize.toFixed(1)}px Outfit, system-ui, sans-serif`;
       const nameW = Math.ceil(ctx.measureText(nameText).width);
 
-      // Mała 3-paskowa flaga z lewej strony nazwy Nacji
-      const textCenterX = isNation ? sx + 7 : sx;
-      if (isNation && faction.flagColors) {
+      // Flaga z lewej strony nazwy państwa.
+      const textCenterX = isPlayer || isNation ? sx + 7 : sx;
+      if (hasFlag) {
         const flagX = Math.round(textCenterX - nameW * 0.5 - 17);
         const flagY = Math.round(sy - lineGap - 5);
-        drawNationFlag25D(ctx, flagX, flagY, faction.flagColors);
+        drawNationFlag25D(ctx, flagX, flagY, faction.flagColors, isPlayer ? faction.flag ?? null : undefined);
       }
 
       ctx.lineWidth = isBot ? 2.2 : 2.9;

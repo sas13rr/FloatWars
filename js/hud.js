@@ -10,6 +10,7 @@ import {
   formatTroops,
 } from './simulation.js';
 import { getGameSpeedConfig } from './lobbyManager.js';
+import { playerFlagImageSource } from './playerFlag.js';
 import {
   PORT_TECH_NODE,
   TECH_BRANCHES,
@@ -935,7 +936,21 @@ export class GameHud {
       const prefix = row.isAllied ? '★ ' : '';
       const suffix = row.isTraitor ? ' ☠' : '';
       label.textContent = `${prefix}${row.name}${suffix}`;
-      wrap.append(dot, label);
+      let marker = dot;
+      if (row.isPlayer) {
+        try {
+          const flag = document.createElement('img');
+          flag.className = 'lb-player-flag';
+          flag.alt = 'Flaga gracza';
+          flag.width = 18;
+          flag.height = 12;
+          flag.src = playerFlagImageSource(row.flag);
+          marker = flag;
+        } catch {
+          // Zachowaj znacznik koloru, jeśli nie można wyświetlić flagi.
+        }
+      }
+      wrap.append(marker, label);
       tdName.appendChild(wrap);
 
       const tdPct = document.createElement('td');

@@ -1,3 +1,4 @@
+import { normalizePlayerFlag } from './playerFlag.js';
 import {
   RES_INCOME,
   TERRAIN,
@@ -624,6 +625,7 @@ export class GameSimulation {
     const {
       playerNick = 'Dowódca',
       playerColorDef = null,
+      playerFlag = null,
       spawnPoint = null,
       botCount = 50,
       nationCount = 10,
@@ -744,6 +746,7 @@ export class GameSimulation {
       rgb: pColor.rgb,
       borderRgb: pColor.border,
       flagColors: pColor.flag || [pColor.hex, '#ffffff', pColor.hex],
+      flag: playerFlag,
       gold: 500,
       soldierRatio: DEFAULT_SOLDIER_RATIO,
     });
@@ -967,6 +970,7 @@ export class GameSimulation {
       rgb: base.rgb,
       borderRgb: base.borderRgb,
       flagColors: base.flagColors || null,
+      flag: normalizePlayerFlag(base.flag),
       tileCount: 0,
       peakTiles: 0,
       sumX: 0,
@@ -2021,6 +2025,7 @@ export class GameSimulation {
       type: f.type,
       colorHex: f.colorHex,
       flagColors: f.flagColors,
+      flag: f.flag,
       controlPct: this.getFactionControlPercent(f),
       gold: Math.floor(f.gold),
       soldiers: Math.floor(f.soldiers),
@@ -5343,6 +5348,7 @@ export class GameSimulation {
         rgb: [...f.rgb],
         borderRgb: [...f.borderRgb],
         flagColors: f.flagColors ? [...f.flagColors] : null,
+        flag: normalizePlayerFlag(f.flag),
         peakTiles: f.peakTiles,
         soldiers: Math.round(f.soldiers * 10) / 10,
         workers: Math.round(f.workers * 10) / 10,
@@ -5571,6 +5577,7 @@ export class GameSimulation {
         rgb: raw.rgb,
         borderRgb: raw.borderRgb,
         flagColors: raw.flagColors,
+        flag: raw.flag,
         gold: Number(raw.gold) || 0,
         soldierRatio: Number(raw.soldierRatio) || DEFAULT_SOLDIER_RATIO,
         capitalId: raw.capitalId || null,

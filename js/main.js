@@ -34,6 +34,7 @@ import {
 } from './simulation.js';
 import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
+import { FLAG_PALETTE, playerFlagImageSource } from './playerFlag.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager } from './accountManager.js';
@@ -429,6 +430,45 @@ class FloatWarsApp {
     this.lastCamZoom = NaN;
   }
 
+  bindPlayerFlagEditor() {
+    try {
+      const controls = document.getElementById('player-flag-controls');
+      const preview = document.getElementById('player-flag-preview');
+      const layout = document.getElementById('player-flag-layout');
+      const symbol = document.getElementById('player-flag-symbol');
+      const colors = [1, 2, 3].map((i) => document.getElementById(`player-flag-color-${i}`));
+      if (!controls || !preview || !layout || !symbol || colors.some((select) => !select)) return;
+
+      const flag = this.lobbyManager.profile.flag;
+      layout.value = flag.layout;
+      symbol.value = flag.symbol;
+      colors.forEach((select, i) => {
+        for (const [value, label] of FLAG_PALETTE) {
+          select.add(new Option(label, value));
+        }
+        select.value = flag.colors[i];
+      });
+      colors[2].disabled = flag.layout === 'bicolor';
+      preview.src = playerFlagImageSource(flag);
+
+      controls.addEventListener('change', () => {
+        try {
+          const updated = this.lobbyManager.setFlag({
+            layout: layout.value,
+            colors: colors.map((select) => select.value),
+            symbol: symbol.value,
+          });
+          colors[2].disabled = updated.layout === 'bicolor';
+          preview.src = playerFlagImageSource(updated);
+        } catch (error) {
+          console.warn('Nie udało się zapisać flagi gracza.', error);
+        }
+      });
+    } catch (error) {
+      console.warn('Nie udało się uruchomić kreatora flagi.', error);
+    }
+  }
+
   async init() {
     const session = this.accountManager.getSession();
     if (session && session.login) {
@@ -437,6 +477,7 @@ class FloatWarsApp {
     if (this.playerNickInput) {
       this.playerNickInput.value = this.lobbyManager.profile.nick;
     }
+    this.bindPlayerFlagEditor();
     this.renderAccountState();
     this.renderLobbyAvailability();
     this.buildLobbyMapGrid();
@@ -1236,6 +1277,7 @@ class FloatWarsApp {
       const result = this.simulation.startMatch(this.currentMapData, {
         playerNick: this.lobbyManager.profile.nick,
         playerColorDef: this.lobbyManager.profile.colorDef,
+        playerFlag: this.lobbyManager.profile.flag,
         spawnPoint: this.playerSpawn,
         botCount,
         nationCount,

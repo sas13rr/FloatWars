@@ -1,3 +1,4 @@
+import { DEFAULT_PLAYER_FLAG, normalizePlayerFlag } from './playerFlag.js';
 import { DEFAULT_MAP_ID, TERRAIN, getMapConfigById } from './mapsConfig.js';
 import {
   AI_DIFFICULTIES,
@@ -74,6 +75,7 @@ export function computeMajorityThreshold(totalPlayers) {
   return Math.floor(n / 2) + 1;
 }
 
+const FLAG_STORAGE_KEY = 'floatwars.player.flag';
 const STORAGE_KEYS = Object.freeze({
   nick: 'floatwars.player.nick',
 });
@@ -145,6 +147,7 @@ export class LobbyManager {
 
   loadProfile() {
     let nick = 'Dowódca';
+    let flag = DEFAULT_PLAYER_FLAG;
 
     if (this.storage) {
       try {
@@ -155,6 +158,11 @@ export class LobbyManager {
       } catch {
         // Ignoruj błędy dostępu do localStorage
       }
+      try {
+        flag = normalizePlayerFlag(JSON.parse(this.storage.getItem(FLAG_STORAGE_KEY))) || flag;
+      } catch {
+        // Zachowaj domyślną flagę, jeśli zapis jest niedostępny lub uszkodzony.
+      }
     }
 
     const assignedColor = pickAutoPlayerColor(nick);
@@ -162,7 +170,20 @@ export class LobbyManager {
       nick,
       color: assignedColor.hex,
       colorDef: assignedColor,
+      flag,
     };
+  }
+
+  setFlag(design) {
+    const flag = normalizePlayerFlag(design);
+    if (!flag) return this.profile.flag;
+    this.profile.flag = flag;
+    try {
+      this.storage?.setItem(FLAG_STORAGE_KEY, JSON.stringify(flag));
+    } catch {
+      // Flaga pozostaje dostępna w bieżącej sesji.
+    }
+    return flag;
   }
 
   setNickname(rawNick) {
