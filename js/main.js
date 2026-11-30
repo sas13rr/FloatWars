@@ -35,6 +35,7 @@ import {
 } from './saveManager.js';
 
 const RESIZE_DEBOUNCE_MS = 150;
+const ARMY_WHEEL_STEP = 0.10;
 
 /**
  * Główny koordynator aplikacji FloatWars (Cegła 3):
@@ -303,7 +304,7 @@ class FloatWarsApp {
       },
       onFocusWorldPoint: (wx, wy) => {
         this.hasUserMovedCamera = true;
-        this.camera.centerOn(wx, wy, false);
+        this.camera.centerOn(wx, wy, true);
         this.needsRender = true;
       },
       onEndgameLobby: () => this.returnToLobbyFromGame(),
@@ -2685,6 +2686,17 @@ class FloatWarsApp {
       (e) => {
         if (!this.isMapInteractive()) return;
         e.preventDefault();
+        if (e.shiftKey && this.state === 'running' && this.simulation.active) {
+          try {
+            const delta = e.deltaY || e.deltaX;
+            if (delta) {
+              this.setArmySendPercent(this.simulation.sendPercent - Math.sign(delta) * ARMY_WHEEL_STEP);
+            }
+          } catch (error) {
+            console.error('Nie udało się zmienić procentu wysyłanej armii.', error);
+          }
+          return;
+        }
         this.hasUserMovedCamera = true;
         const { x, y } = this.getCanvasLocalCoords(e.clientX, e.clientY);
         const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;

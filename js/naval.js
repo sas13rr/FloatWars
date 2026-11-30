@@ -21,6 +21,10 @@ export const MAX_TRADE_ROUTES_PER_PORT = 3;
 export const PORT_COAST_RADIUS = 2;
 export const NAVAL_CANCEL_REFUND_RATIO = 0.85;
 
+function isTransportRetreating(transport) {
+  return Boolean(transport.retreating || transport.returning);
+}
+
 const DIRS_8 = [
   [1, 0, 1.0],
   [-1, 0, 1.0],
@@ -649,7 +653,7 @@ export class NavalManager {
     const list = [];
     for (let i = 0; i < this.transports.length; i += 1) {
       const tr = this.transports[i];
-      if (tr.returning) continue;
+      if (isTransportRetreating(tr)) continue;
       if (tr.targetOwnerId !== factionId || tr.ownerId === factionId) continue;
       const etaSec = Math.max(1, Math.ceil((tr.totalLen - tr.distance) / Math.max(1, tr.speed)));
       list.push({
@@ -762,6 +766,7 @@ export class NavalManager {
       targetLandX: landingCoast.x,
       targetLandY: landingCoast.y,
       colorHex: attacker.colorHex,
+      retreating: false,
       returning: false,
       refundRatio: NAVAL_CANCEL_REFUND_RATIO,
     };
@@ -775,16 +780,20 @@ export class NavalManager {
    * i zwraca wojsko dopiero po dopłynięciu do brzegu.
    */
   cancelTransport(sim, transportId, { fullRefund = false } = {}) {
-    const tr = this.transports.find((t) => t.id === transportId);
-    if (!tr) return { ok: false, refunded: 0 };
-    if (tr.returning) {
+    try {
+      const tr = this.transports.find((t) => t.id === transportId);
+      if (!tr) return { ok: false, refunded: 0 };
+      if (!isTransportRetreating(tr)) {
+        tr.refundRatio = fullRefund ? 1.0 : NAVAL_CANCEL_REFUND_RATIO;
+        tr.angle += Math.PI;
+      }
+      tr.retreating = true;
+      tr.returning = true;
       return { ok: true, returning: true, refunded: 0, transport: tr };
+    } catch (error) {
+      console.error('Nie udało się zawrócić desantu.', error);
+      return { ok: false, refunded: 0 };
     }
-
-    tr.returning = true;
-    tr.refundRatio = fullRefund ? 1.0 : NAVAL_CANCEL_REFUND_RATIO;
-    tr.angle += Math.PI;
-    return { ok: true, returning: true, refunded: 0, transport: tr };
   }
 
   getTransportLandingOwner(sim, transport) {
@@ -800,7 +809,7 @@ export class NavalManager {
   }
 
   returnTransportIfAllied(sim, transport) {
-    if (transport.returning || !this.hasAlliedTransportTarget(sim, transport)) return false;
+    if (isTransportRetreating(transport) || !this.hasAlliedTransportTarget(sim, transport)) return false;
     try {
       this.cancelTransport(sim, transport.id, { fullRefund: true });
     } catch (error) {
@@ -812,7 +821,7 @@ export class NavalManager {
   returnMutualTransports(sim, idA, idB) {
     for (const transport of this.transports) {
       const allyId = transport.ownerId === idA ? idB : transport.ownerId === idB ? idA : null;
-      if (allyId !== null && !transport.returning && (
+      if (allyId !== null && !isTransportRetreating(transport) && (
         transport.targetOwnerId === allyId || this.getTransportLandingOwner(sim, transport) === allyId
       )) {
         this.returnTransportIfAllied(sim, transport);
@@ -1112,7 +1121,7 @@ export class NavalManager {
 
       if (this.returnTransportIfAllied(sim, tr)) continue;
 
-      if (tr.returning) {
+      if (isTransportRetreating(tr)) {
         tr.distance -= tr.speed * tickDt;
         if (tr.distance <= 0) {
           this.transports.splice(i, 1);
@@ -1264,7 +1273,8 @@ export class NavalManager {
         targetLandX: tr.targetLandX,
         targetLandY: tr.targetLandY,
         colorHex: tr.colorHex,
-        returning: Boolean(tr.returning),
+        retreating: isTransportRetreating(tr),
+        returning: isTransportRetreating(tr),
         refundRatio: Number.isFinite(tr.refundRatio) ? tr.refundRatio : NAVAL_CANCEL_REFUND_RATIO,
       })),
       tradeRoutes: this.tradeRoutes.map((r) => ({
@@ -1294,10 +1304,15 @@ export class NavalManager {
 
     if (Array.isArray(data.transports)) {
       for (let i = 0; i < data.transports.length; i += 1) {
-        const tr = data.transports[i];
-        if (!Array.isArray(tr.points) || tr.points.length < 2) continue;
-        const { cumLens, totalLen } = buildPolylineMetrics(tr.points);
-        this.transports.push({ ...tr, cumLens, totalLen });
+        try {
+          const tr = data.transports[i];
+          if (!Array.isArray(tr.points) || tr.points.length < 2) continue;
+          const { cumLens, totalLen } = buildPolylineMetrics(tr.points);
+          const retreating = isTransportRetreating(tr);
+          this.transports.push({ ...tr, cumLens, totalLen, retreating, returning: retreating });
+        } catch (error) {
+          console.error('Nie udało się wczytać desantu.', error);
+        }
       }
     }
 

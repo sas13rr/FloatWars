@@ -1710,49 +1710,54 @@ export class GameHud {
   }
 
   syncIncomingNavalAlerts(sim) {
-    if (!this.navalAlertsEl) return;
-    const incoming = sim.naval?.getIncomingTransportsForFaction
-      ? sim.naval.getIncomingTransportsForFaction(PLAYER_ID)
-      : [];
-    const activeIds = new Set();
+    try {
+      if (!this.navalAlertsEl) return;
+      const incoming = sim.naval?.getIncomingTransportsForFaction?.(PLAYER_ID) ?? [];
+      const activeIds = new Set();
 
-    for (const tr of incoming) {
-      activeIds.add(tr.id);
-      const attacker = sim.factions.get(tr.ownerId);
-      const attackerName = attacker ? attacker.name : 'Wróg';
-      let entry = this.navalAlertNodes.get(tr.id);
-      if (!entry) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'naval-alert-btn';
-        btn.dataset.transportId = String(tr.id);
-        const idCopy = tr.id;
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const cur = this.lastSim?.naval?.transports?.find((t) => t.id === idCopy);
-          if (cur && this.callbacks.onFocusWorldPoint) {
-            this.callbacks.onFocusWorldPoint(cur.x, cur.y);
-          }
-        });
-        this.navalAlertsEl.appendChild(btn);
-        entry = { btn };
-        this.navalAlertNodes.set(tr.id, entry);
+      for (const tr of incoming) {
+        activeIds.add(tr.id);
+        const attacker = sim.factions.get(tr.ownerId);
+        const attackerName = attacker ? attacker.name : 'Wróg';
+        let entry = this.navalAlertNodes.get(tr.id);
+        if (!entry) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'naval-alert-btn';
+          btn.dataset.transportId = String(tr.id);
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            try {
+              const cur = this.lastSim?.naval?.transports?.find((t) => t.id === tr.id);
+              if (cur && !cur.retreating && !cur.returning) {
+                this.callbacks.onFocusWorldPoint?.(cur.x, cur.y);
+              }
+            } catch (error) {
+              console.error('Nie udało się wycentrować kamery na desancie.', error);
+            }
+          });
+          this.navalAlertsEl.appendChild(btn);
+          entry = { btn };
+          this.navalAlertNodes.set(tr.id, entry);
+        }
+
+        const nextText = `⚠ Nadpływa desant! ${attackerName} (${formatTroops(tr.troops)})`;
+        if (entry.btn.textContent !== nextText) {
+          entry.btn.textContent = nextText;
+        }
       }
 
-      const nextText = `⚠ Desant morski: ${attackerName} (${formatTroops(tr.troops)}) — kliknij`;
-      if (entry.btn.textContent !== nextText) {
-        entry.btn.textContent = nextText;
+      for (const [id, entry] of this.navalAlertNodes.entries()) {
+        if (!activeIds.has(id)) {
+          entry.btn.remove();
+          this.navalAlertNodes.delete(id);
+        }
       }
+
+      this.navalAlertsEl.hidden = activeIds.size === 0;
+    } catch (error) {
+      console.error('Nie udało się zaktualizować alertów desantu.', error);
     }
-
-    for (const [id, entry] of this.navalAlertNodes.entries()) {
-      if (!activeIds.has(id)) {
-        entry.btn.remove();
-        this.navalAlertNodes.delete(id);
-      }
-    }
-
-    this.navalAlertsEl.hidden = activeIds.size === 0;
   }
 
   syncAttacksList(sim) {
