@@ -20,6 +20,12 @@ export const MAX_TRANSPORTS_PER_FACTION = 3;
 export const MAX_TRADE_ROUTES_PER_PORT = 3;
 export const PORT_COAST_RADIUS = 2;
 export const NAVAL_CANCEL_REFUND_RATIO = 0.85;
+export const DEFENSE_SHIP_COST = 6000;
+export const MAX_SHIPS_PER_PORT = 2;
+export const DEFENSE_SHIP_RADIUS = 25;
+const DEFENSE_SHIP_SINK_CHANCE = 0.20;
+export const DEFENSE_SHIP_UPKEEP = 1;
+const TRADE_SHIP_DISPATCH_DELAY = 18;
 
 function isTransportRetreating(transport) {
   return Boolean(transport.retreating || transport.returning);
@@ -612,6 +618,7 @@ export class NavalManager {
     this.transports = [];
     this.tradeRoutes = [];
     this.tradeShips = [];
+    this.defenseShips = [];
     this.routeKeys = new Set();
     this.routeQueue = [];
     this.queuedRouteKeys = new Set();
@@ -624,6 +631,7 @@ export class NavalManager {
     this.transports = [];
     this.tradeRoutes = [];
     this.tradeShips = [];
+    this.defenseShips = [];
     this.routeKeys.clear();
     this.routeQueue = [];
     this.queuedRouteKeys.clear();
@@ -961,6 +969,7 @@ export class NavalManager {
   }
 
   removePort(portId) {
+    this.defenseShips = this.defenseShips.filter((ship) => ship.portId !== portId);
     for (let i = this.routeQueue.length - 1; i >= 0; i -= 1) {
       const job = this.routeQueue[i];
       if (job.portAId === portId || job.portBId === portId) {
@@ -989,6 +998,7 @@ export class NavalManager {
   }
 
   removeFactionNaval(factionId) {
+    this.defenseShips = this.defenseShips.filter((ship) => ship.ownerId !== factionId);
     for (let i = this.transports.length - 1; i >= 0; i -= 1) {
       if (this.transports[i].ownerId === factionId) {
         this.transports.splice(i, 1);
@@ -1100,7 +1110,7 @@ export class NavalManager {
       angle: Math.atan2(p1.y - p0.y, p1.x - p0.x),
     };
     this.tradeShips.push(ship);
-    route.nextDispatchAt = nowSec + 18;
+    route.nextDispatchAt = nowSec + TRADE_SHIP_DISPATCH_DELAY;
     return ship;
   }
 
@@ -1179,6 +1189,175 @@ export class NavalManager {
     if (index < 0) return false;
     this.transports.splice(index, 1);
     return true;
+  }
+
+  getDefenseShipPort(sim, ownerId, portId) {
+    const port = sim.factions.get(ownerId)?.ports.find((item) => item.id === portId);
+    return port && sim.getFactionAt(port.x, port.y)?.id === ownerId ? port : null;
+  }
+
+  getDefenseShipBuild(sim, ownerId, portId) {
+    const port = this.getDefenseShipPort(sim, ownerId, portId);
+    if (!sim.active || sim.matchResult !== 'none' || !port) {
+      return { ok: false, message: 'Wskaż własny Port' };
+    }
+    const owner = sim.factions.get(ownerId);
+    const count = this.defenseShips.filter((ship) => ship.portId === port.id).length;
+    if (!sim.getMilitaryBaseUnlocks(owner).canBuildDefenseShips) {
+      return { ok: false, message: 'Wymagana Baza wojskowa' };
+    }
+    if (count >= MAX_SHIPS_PER_PORT) return { ok: false, message: 'Limit okrętów w tym Porcie' };
+    if (owner.gold < DEFENSE_SHIP_COST) return { ok: false, message: 'Za mało złota' };
+    return { ok: true, port, owner, count };
+  }
+
+  buildDefenseShip(sim, ownerId, portId) {
+    try {
+      const build = this.getDefenseShipBuild(sim, ownerId, portId);
+      if (!build.ok) return build;
+      const { owner, port } = build;
+      const mooring = findNearestWaterCell(sim.mapData.grid, sim.width, sim.height, port.x, port.y, PORT_COAST_RADIUS + 1);
+      if (!mooring) return { ok: false, message: 'Port nie ma dostępu do wody' };
+      const ship = { ownerId, portId, x: mooring.x, y: mooring.y, angle: 0,
+        mode: 'docked', points: [], distance: 0, scanElapsed: 0 };
+      this.defenseShips.push(ship);
+      owner.gold -= DEFENSE_SHIP_COST;
+      return { ok: true, ship };
+    } catch (error) {
+      console.error('Nie udało się zbudować okrętu.', error);
+      return { ok: false, message: 'Nie udało się zbudować okrętu' };
+    }
+  }
+
+  isDefenseShipStation(sim, ownerId, x, y) {
+    const { width, height, ownerGrid, mapData } = sim;
+    const grid = mapData?.grid;
+    if (!grid || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height ||
+        grid[y * width + x] !== TERRAIN.WATER) return false;
+    const r = DEFENSE_SHIP_RADIUS;
+    for (let gy = Math.max(0, y - r); gy <= Math.min(height - 1, y + r); gy += 1) {
+      for (let gx = Math.max(0, x - r); gx <= Math.min(width - 1, x + r); gx += 1) {
+        if (ownerGrid[gy * width + gx] === ownerId && (gx - x) ** 2 + (gy - y) ** 2 <= r ** 2 &&
+            isCoastalLandCell(grid, width, height, gx, gy, 1)) return true;
+      }
+    }
+    return false;
+  }
+
+  getDefenseShipDeployment(sim, ownerId, x, y) {
+    if (!sim.active || sim.matchResult !== 'none' || !this.isDefenseShipStation(sim, ownerId, x, y)) {
+      return { ok: false, message: 'Wskaż wodę przy własnym brzegu' };
+    }
+    const ships = this.defenseShips.filter((ship) => ship.ownerId === ownerId && ship.mode === 'docked' &&
+      this.getDefenseShipPort(sim, ownerId, ship.portId));
+    if (ships.length === 0) return { ok: false, message: 'Zbuduj okręt w Porcie (PPM)' };
+    if (!(sim.factions.get(ownerId)?.gold > 0)) return { ok: false, message: 'Brak złota na utrzymanie okrętu' };
+    return { ok: true, ships };
+  }
+
+  deployDefenseShip(sim, ownerId, x, y) {
+    try {
+      const deployment = this.getDefenseShipDeployment(sim, ownerId, x, y);
+      if (!deployment.ok) return deployment;
+      const { grid } = sim.mapData;
+      const { width, height } = sim;
+      const distanceSq = (ship) => (ship.x - x) ** 2 + (ship.y - y) ** 2;
+      deployment.ships.sort((a, b) => distanceSq(a) - distanceSq(b));
+      for (const ship of deployment.ships) {
+        const points = findWaterPath(grid, width, height, ship.x, ship.y, x, y);
+        if (!points || points.length < 2 || !points.slice(1).every((point, i) =>
+          segmentStaysOnWater(grid, width, height, points[i].x, points[i].y, point.x, point.y))) continue;
+        Object.assign(ship, { points, ...buildPolylineMetrics(points), distance: 0, scanElapsed: 0, mode: 'outbound' });
+        return { ok: true, ship };
+      }
+      return { ok: false, message: 'Brak drogi wodnej z Portu' };
+    } catch (error) {
+      console.error('Nie udało się rozstawić okrętu.', error);
+      return { ok: false, message: 'Nie udało się rozstawić okrętu' };
+    }
+  }
+
+  stepDefenseShips(sim, tickDt, playerId) {
+    const upkeep = DEFENSE_SHIP_UPKEEP * tickDt;
+    const travel = TRANSPORT_BASE_SPEED * tickDt * (sim.season?.shipSpeed ?? 1);
+    for (let i = this.defenseShips.length - 1; i >= 0; i -= 1) {
+      const ship = this.defenseShips[i];
+      if (!this.getDefenseShipPort(sim, ship.ownerId, ship.portId)) {
+        this.defenseShips.splice(i, 1);
+        continue;
+      }
+      if (ship.mode === 'docked') continue;
+      const faction = sim.factions.get(ship.ownerId);
+      if (ship.mode !== 'returning') {
+        if (faction.gold < upkeep) ship.mode = 'returning';
+        else faction.gold -= upkeep;
+      }
+      if (ship.mode === 'returning' || ship.mode === 'outbound') {
+        const returning = ship.mode === 'returning';
+        ship.distance = returning ? Math.max(0, ship.distance - travel) : Math.min(ship.totalLen, ship.distance + travel);
+        const pose = samplePolyline(ship.points, ship.cumLens, ship.totalLen, ship.distance);
+        Object.assign(ship, pose);
+        if (returning) {
+          ship.angle += Math.PI;
+          if (ship.distance === 0) Object.assign(ship, { mode: 'docked', points: [], cumLens: null, totalLen: 0, scanElapsed: 0 });
+        } else if (ship.distance === ship.totalLen) {
+          Object.assign(ship, ship.points.at(-1), { mode: 'stationed' });
+        }
+        continue;
+      }
+
+      ship.scanElapsed += tickDt;
+      if (ship.scanElapsed + 1e-9 < 1) continue;
+      ship.scanElapsed = Math.max(0, ship.scanElapsed - 1);
+      this.tryDefenseShipInterception(sim, ship, playerId);
+    }
+  }
+
+  tryDefenseShipInterception(sim, ship, playerId) {
+    const transport = this.findPatrolTransport(sim, ship.ownerId, ship.x, ship.y, DEFENSE_SHIP_RADIUS);
+    const tradeIndex = transport ? -1 : this.tradeShips.findIndex((target) =>
+      (target.x - ship.x) ** 2 + (target.y - ship.y) ** 2 <= DEFENSE_SHIP_RADIUS ** 2 &&
+      this.isHostileShipForPatrol(sim, ship.ownerId, target.ownerFactionId));
+    if ((!transport && tradeIndex < 0) || sim.rng() >= DEFENSE_SHIP_SINK_CHANCE) return;
+    const target = transport ?? this.tradeShips[tradeIndex];
+    const targetOwnerId = transport ? transport.ownerId : target.ownerFactionId;
+    const targetLabel = transport ? 'transport' : 'statek handlowy';
+    if (transport) this.sinkPatrolTransport(transport);
+    else {
+      this.tradeShips.splice(tradeIndex, 1);
+      const route = this.tradeRoutes.find((item) => item.id === target.routeId);
+      if (route) route.nextDispatchAt = Math.max(route.nextDispatchAt, sim.elapsedSeconds + TRADE_SHIP_DISPATCH_DELAY);
+    }
+    if (ship.ownerId === playerId) sim.pushEvent(`⚓ Zatopiono wrogi ${targetLabel}.`, 'info');
+    if (targetOwnerId === playerId) sim.pushEvent(`⚓ Wrogi okręt zatopił twój ${targetLabel}.`, 'warning');
+  }
+
+  importDefenseShips(records, sim) {
+    if (!Array.isArray(records)) return;
+    for (const ship of records) {
+      try {
+        if (!Number.isInteger(ship?.ownerId) || typeof ship.portId !== 'string' ||
+            !['docked', 'outbound', 'stationed', 'returning'].includes(ship.mode) ||
+            ![ship.x, ship.y, ship.angle, ship.distance, ship.scanElapsed].every(Number.isFinite) ||
+            ship.distance < 0 || ship.scanElapsed < 0 || ship.scanElapsed >= 1 ||
+            (sim && !this.getDefenseShipPort(sim, ship.ownerId, ship.portId)) ||
+            this.defenseShips.filter((item) => item.portId === ship.portId).length >= MAX_SHIPS_PER_PORT) continue;
+        if (ship.mode === 'docked') {
+          this.defenseShips.push({ ...ship, points: [] });
+          continue;
+        }
+        if (!Array.isArray(ship.points) || ship.points.length < 2 ||
+            !ship.points.every((point) => Number.isInteger(point?.x) && Number.isInteger(point?.y))) continue;
+        const points = ship.points.map((point) => ({ ...point }));
+        if (sim && !points.slice(1).every((point, i) => segmentStaysOnWater(sim.mapData.grid, sim.width, sim.height,
+          points[i].x, points[i].y, point.x, point.y))) continue;
+        const metrics = buildPolylineMetrics(points);
+        if (ship.distance > metrics.totalLen) continue;
+        this.defenseShips.push({ ...ship, points, ...metrics });
+      } catch (error) {
+        console.error('Nie udało się wczytać okrętu obronnego.', error);
+      }
+    }
   }
 
   stepTradeShips(sim, tickDt, playerId) {
@@ -1326,15 +1505,19 @@ export class NavalManager {
         nextDispatchAt: r.nextDispatchAt,
       })),
       tradeShips: this.tradeShips.map((s) => ({ ...s })),
+      defenseShips: this.defenseShips.map(({ cumLens, totalLen, ...ship }) => ({
+        ...ship, points: ship.points.map((point) => ({ ...point })),
+      })),
     };
   }
 
-  importState(data) {
+  importState(data, sim = null) {
     this.reset();
     if (!data || typeof data !== 'object') return;
     this.nextTransportId = Math.max(1, Number(data.nextTransportId) || 1);
     this.nextRouteId = Math.max(1, Number(data.nextRouteId) || 1);
     this.nextTradeShipId = Math.max(1, Number(data.nextTradeShipId) || 1);
+    this.importDefenseShips(data.defenseShips, sim);
 
     if (Array.isArray(data.transports)) {
       for (let i = 0; i < data.transports.length; i += 1) {

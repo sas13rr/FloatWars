@@ -15,6 +15,7 @@ import {
   canUnlockTech,
   hasAffordableTech,
 } from './techTree.js';
+import { DEFENSE_SHIP_COST, DEFENSE_SHIP_UPKEEP, MAX_SHIPS_PER_PORT } from './naval.js';
 import { formatAllianceTimer } from './diplomacy.js';
 
 const DOCK_WATCHDOG_MS = 1000;
@@ -37,6 +38,8 @@ export class GameHud {
    *   onOpenMenu: () => void,
    *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase') => void,
    *   onDispatchAirPatrol: (x: number, y: number) => { ok: boolean, message?: string },
+   *   onBuildDefenseShip: (portId: string) => { ok: boolean, message?: string },
+   *   onDeployDefenseShip: (x: number, y: number) => { ok: boolean, message?: string },
    *   onCancelPlacement: () => void,
    *   onArmyPercentChange: (pct: number) => void,
    *   onSoldierRatioChange: (ratio: number) => void,
@@ -197,6 +200,9 @@ export class GameHud {
     this.airPatrolBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('air-patrol-btn'));
     this.airPatrolStatusEl = document.getElementById('air-patrol-status');
     this.airPatrolPoint = null;
+    this.defenseShipBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('defense-ship-btn'));
+    this.defenseShipStatusEl = document.getElementById('defense-ship-status');
+    this.defenseShipOrder = null;
     this.dipFlagEl = document.getElementById('dip-flag');
     this.dipNameEl = document.getElementById('dip-name');
     this.dipArmyEl = document.getElementById('dip-army');
@@ -513,6 +519,24 @@ export class GameHud {
         else if (this.airPatrolStatusEl) this.airPatrolStatusEl.textContent = result.message;
       } catch (error) {
         console.error('Nie udało się wydać rozkazu patrolu.', error);
+      }
+    });
+
+    this.defenseShipBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        const order = this.defenseShipOrder;
+        if (!order) return;
+        const result = order.portId != null
+          ? this.callbacks.onBuildDefenseShip(order.portId)
+          : this.callbacks.onDeployDefenseShip(order.x, order.y);
+        if (result.ok && order.portId == null) this.closeDiplomacy();
+        else if (!result.ok && this.defenseShipStatusEl) {
+          order.feedback = result.message;
+          this.defenseShipStatusEl.textContent = order.feedback;
+        }
+      } catch (error) {
+        console.error('Nie udało się wydać rozkazu okrętowi.', error);
       }
     });
 
@@ -1077,15 +1101,29 @@ export class GameHud {
     this.dipPopoverEl.style.top = `${Math.round(top)}px`;
   }
 
-  openAirPatrol(worldPos, clientX, clientY, sim) {
+  openAirPatrol(worldPos, clientX, clientY, sim, portId = null) {
+    const point = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
+    this.openMapOrders(point, portId == null ? null : { portId }, clientX, clientY, sim);
+  }
+
+  openDefenseShipDeployment(worldPos, clientX, clientY, sim) {
+    const order = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
+    this.openMapOrders(null, order, clientX, clientY, sim);
+  }
+
+  openMapOrders(point, order, clientX, clientY, sim) {
     if (!this.airPatrolPopoverEl) return;
     try {
       this.closeDiplomacy();
       this.closeTechModal();
       this.closeCityUpgradePopover();
       this.hideTooltip();
-      this.airPatrolPoint = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
+      this.airPatrolPoint = point;
+      this.defenseShipOrder = order;
+      const label = order?.portId != null ? 'Lotnictwo i Port' : point ? 'Lotnictwo' : 'Obrona wybrzeża';
+      this.airPatrolPopoverEl.setAttribute('aria-label', label);
       this.syncAirPatrolPopover(sim);
+      this.syncDefenseShipOrder(sim);
       this.airPatrolPopoverEl.hidden = false;
       const { offsetWidth, offsetHeight } = this.airPatrolPopoverEl;
       const left = Math.max(10, Math.min(clientX + 12, window.innerWidth - offsetWidth - 10));
@@ -1094,21 +1132,42 @@ export class GameHud {
       this.airPatrolPopoverEl.style.top = `${top}px`;
     } catch (error) {
       this.closeDiplomacy();
-      console.error('Nie udało się otworzyć menu patrolu.', error);
+      console.error('Nie udało się otworzyć menu rozkazów.', error);
     }
   }
 
   syncAirPatrolPopover(sim) {
-    if (!this.airPatrolPoint || !this.airPatrolBtn || !this.airPatrolStatusEl) return;
+    if (!this.airPatrolBtn || !this.airPatrolStatusEl) return;
+    this.airPatrolBtn.hidden = !this.airPatrolPoint;
+    this.airPatrolStatusEl.hidden = !this.airPatrolPoint;
+    if (!this.airPatrolPoint) return;
     const { x, y } = this.airPatrolPoint;
     const dispatch = sim.getPatrolDispatch(PLAYER_ID, x, y);
     this.airPatrolBtn.disabled = !dispatch.ok;
     this.airPatrolStatusEl.textContent = dispatch.ok ? 'Utrzymanie samolotu: 1 zł/s' : dispatch.message;
   }
 
+  syncDefenseShipOrder(sim) {
+    const order = this.defenseShipOrder;
+    if (!this.defenseShipBtn || !this.defenseShipStatusEl) return;
+    this.defenseShipBtn.hidden = !order;
+    this.defenseShipStatusEl.hidden = !order;
+    if (!order) return;
+
+    const building = order.portId != null;
+    const check = building ? sim.naval.getDefenseShipBuild(sim, PLAYER_ID, order.portId)
+      : sim.naval.getDefenseShipDeployment(sim, PLAYER_ID, order.x, order.y);
+    this.defenseShipBtn.textContent = building ? `Zbuduj okręt (${formatGold(DEFENSE_SHIP_COST)} zł)` : 'Rozstaw okręt';
+    this.defenseShipBtn.disabled = !check.ok;
+    const summary = building ? `Okręty w tym Porcie: ${check.count}/${MAX_SHIPS_PER_PORT}` : `Utrzymanie: ${DEFENSE_SHIP_UPKEEP} zł/s`;
+    const status = check.ok ? (order.feedback ?? summary) : check.message;
+    if (this.defenseShipStatusEl.textContent !== status) this.defenseShipStatusEl.textContent = status;
+  }
+
   closeDiplomacy() {
     this.openDiplomacyNationId = null;
     this.airPatrolPoint = null;
+    this.defenseShipOrder = null;
     if (this.airPatrolPopoverEl) this.airPatrolPopoverEl.hidden = true;
     if (this.dipPopoverEl) {
       this.dipPopoverEl.hidden = true;
@@ -1116,7 +1175,7 @@ export class GameHud {
   }
 
   isDiplomacyOpen() {
-    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null;
+    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null || this.defenseShipOrder !== null;
   }
 
   setDiplomacyFeedback(msg, tone = 'ok') {
@@ -1653,6 +1712,7 @@ export class GameHud {
       this.buildPortBtn.title = hasPortTech
         ? 'Zbuduj Port [5] (tylko na wybrzeżu: handel morski + +35% prędkości desantów)'
         : 'Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota';
+      if (portCount > 0) this.buildPortBtn.title += ' PPM na własnym Porcie: budowa okrętów obronnych.';
     }
     if (this.buildPortMetaEl) {
       this.buildPortMetaEl.textContent = hasPortTech
@@ -1706,6 +1766,7 @@ export class GameHud {
       this.buildAirbaseMetaEl.textContent = unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa';
     }
     this.syncAirPatrolPopover(sim);
+    this.syncDefenseShipOrder(sim);
 
     // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
     const hasCapital = Boolean(player.capital);

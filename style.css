@@ -2739,6 +2739,10 @@ body[data-state='running'] .hud-bottom-left {
   pointer-events: auto;
 }
 
+.air-patrol-popover > [hidden] {
+  display: none;
+}
+
 .dip-header {
   display: flex;
   align-items: center;

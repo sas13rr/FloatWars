@@ -4283,6 +4283,7 @@ export class GameSimulation {
 
     this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
+    this.runTickSubsystem('Okręty obronne', () => this.naval.stepDefenseShips(this, tickDt, PLAYER_ID));
     this.runTickSubsystem('Domykanie enklaw', () => {
       this.enclaveSweepTick += 1;
       if (this.enclaveSweepTick >= 8) {
@@ -5176,7 +5177,7 @@ export class GameSimulation {
     // 3. Odtwórz dyplomację, kolej i marynarkę
     this.diplomacy.importState(payload.diplomacy);
     this.railways.importState(payload.railways);
-    this.naval.importState(payload.naval);
+    this.naval.importState(payload.naval, this);
     this.importAirPatrols(payload.airPatrols);
     this.railways.stopBlockedTrains(this);
     this.naval.stopBlockedTradeRoutes(this);

@@ -275,6 +275,18 @@ class FloatWarsApp {
         this.needsRender = true;
         return result;
       },
+      onBuildDefenseShip: (portId) => {
+        const result = this.simulation.naval.buildDefenseShip(this.simulation, PLAYER_ID, portId);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return result;
+      },
+      onDeployDefenseShip: (x, y) => {
+        const result = this.simulation.naval.deployDefenseShip(this.simulation, PLAYER_ID, x, y);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return result;
+      },
       onCancelPlacement: () => this.setPlacementMode('none'),
       onArmyPercentChange: (pct) => this.setArmySendPercent(pct),
       onSoldierRatioChange: (ratio) => this.setSoldierRatio(ratio),
@@ -2262,9 +2274,14 @@ class FloatWarsApp {
     const faction = this.simulation.getFactionAt(worldPos.x, worldPos.y);
 
     if (faction?.id === PLAYER_ID) {
-      this.hud.openAirPatrol(worldPos, clientX, clientY, this.simulation);
+      const port = faction.ports.find(({ x, y }) => Math.hypot(x - worldPos.x, y - worldPos.y) <= 3);
+      this.hud.openAirPatrol(worldPos, clientX, clientY, this.simulation, port?.id);
     } else if (faction?.type === 'nation') {
       this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation);
+    } else if (this.simulation.naval.isDefenseShipStation(
+      this.simulation, PLAYER_ID, Math.floor(worldPos.x), Math.floor(worldPos.y)
+    )) {
+      this.hud.openDefenseShipDeployment(worldPos, clientX, clientY, this.simulation);
     } else {
       this.hud.closeDiplomacy();
     }

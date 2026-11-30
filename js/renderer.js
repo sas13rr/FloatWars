@@ -25,6 +25,7 @@ import {
   PLAYER_ID,
   formatTroops,
 } from './simulation.js';
+import { DEFENSE_SHIP_RADIUS } from './naval.js';
 
 const MINIMAP_REFRESH_MS = 300;
 const MINIMAP_WIDTH = 160;
@@ -501,6 +502,7 @@ export class MapRenderer {
       this.drawFortRangeCirclesLayer(ctx, simulation, camera, viewBounds, animTimeSec);
       this.drawTrainsLayer(ctx, simulation, camera, viewBounds);
       this.drawNavalLayer(ctx, simulation, camera, animTimeSec, viewBounds);
+      this.drawDefenseShipsLayer(ctx, simulation, camera, viewBounds);
       this.drawAirPatrolsLayer(ctx, simulation, camera, viewBounds);
     }
 
@@ -1900,6 +1902,57 @@ export class MapRenderer {
     }
 
     ctx.restore();
+  }
+
+  drawDefenseShipsLayer(ctx, simulation, camera, viewBounds) {
+    const ships = simulation.naval.defenseShips;
+    if (ships.length === 0) return;
+    ctx.save();
+    try {
+      const { minX, maxX, minY, maxY } = viewBounds;
+      const radius = DEFENSE_SHIP_RADIUS;
+      const hullScale = Math.max(0.9, Math.min(2.2, camera.zoom * 0.51));
+      for (const ship of ships) {
+        if (ship.mode === 'docked' || ship.x < minX - radius || ship.x > maxX + radius ||
+            ship.y < minY - radius || ship.y > maxY + radius) continue;
+        const pos = camera.worldToScreen(ship.x, ship.y);
+        if (ship.ownerId === PLAYER_ID && ship.mode === 'stationed') {
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, radius * camera.zoom, 0, Math.PI * 2);
+          ctx.strokeStyle = '#2dd4bf';
+          ctx.lineWidth = 1.3;
+          ctx.setLineDash([6, 6]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(ship.angle);
+        ctx.scale(hullScale, hullScale);
+        ctx.beginPath();
+        ctx.moveTo(9, 0);
+        ctx.lineTo(3, -3.1);
+        ctx.lineTo(-7, -2.6);
+        ctx.lineTo(-7, 2.6);
+        ctx.lineTo(3, 3.1);
+        ctx.closePath();
+        ctx.fillStyle = '#527383';
+        ctx.strokeStyle = '#102535';
+        ctx.lineWidth = 1.1;
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = simulation.factions.get(ship.ownerId)?.colorHex ?? '#2dd4bf';
+        ctx.fillRect(-6, -1.5, 6, 3);
+        ctx.fillStyle = '#d1edf1';
+        ctx.fillRect(0, -1.7, 3.4, 3.4);
+        ctx.restore();
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować okrętów obronnych.', error);
+    } finally {
+      ctx.restore();
+    }
   }
 
   drawAirPatrolsLayer(ctx, simulation, camera, viewBounds) {
