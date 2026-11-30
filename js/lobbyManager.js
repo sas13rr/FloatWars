@@ -286,6 +286,7 @@ export class LobbyManager {
         maxPlayers: slotsCfg.defaultSlots,
         difficulty: 'balanced',
         gameSpeed: 'normal',
+        seasonsEnabled: true,
         saveMode: 'vote',
       },
       players: [
@@ -389,6 +390,7 @@ export class LobbyManager {
         maxPlayers: resolvedMaxPlayers,
         difficulty: settings.difficulty || 'balanced',
         gameSpeed: normalizeGameSpeed(settings.gameSpeed),
+        seasonsEnabled: payload.seasonsEnabled === true,
         saveMode: settings.saveMode === 'host' ? 'host' : 'vote',
       },
       players: savedPlayers,
@@ -502,6 +504,10 @@ export class LobbyManager {
     const next = normalizeGameSpeed(speed);
     this.lobby.settings.gameSpeed = next;
     return next;
+  }
+
+  setSeasonsEnabled(enabled) {
+    if (this.lobby && !this.lobby.isSavedLobby) this.lobby.settings.seasonsEnabled = Boolean(enabled);
   }
 
   setSaveMode(mode) {

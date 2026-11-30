@@ -336,6 +336,13 @@
                 </div>
 
                 <div class="setting-row">
+                  <label class="inline-toggle-label" for="seasons-toggle">
+                    <input id="seasons-toggle" type="checkbox" class="inline-toggle-checkbox" checked />
+                    <span>Pory roku</span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
                   <span class="field-label" id="difficulty-setting-label">Poziom trudności AI</span>
                   <div
                     class="segmented-control segmented-quad"
@@ -714,7 +721,10 @@
                 +
               </button>
             </div>
-            <span id="hud-match-timer" class="match-timer" aria-label="Czas meczu">0s</span>
+            <span class="match-timer">
+              <span id="hud-match-season" role="img" hidden></span>
+              <span id="hud-match-timer" aria-label="Czas meczu">0s</span>
+            </span>
           </div>
         </div>
 

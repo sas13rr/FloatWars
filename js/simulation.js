@@ -47,6 +47,29 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+const SEASON_LENGTH_SEC = 240;
+const SEASONS = [
+  {
+    id: 'spring', name: 'Wiosna', icon: '🌱', tint: [116, 181, 119, 22],
+    tooltip: '+15% regeneracji ludności, −10% prędkości pociągów',
+    regen: 1.15, railSpeed: 0.90,
+  },
+  {
+    id: 'summer', name: 'Lato', icon: '☀️', tint: [244, 189, 89, 23],
+    tooltip: '+15% prędkości statków i dochodu z handlu morskiego, −10% tempa ataku lądowego',
+    shipSpeed: 1.15, seaTradeIncome: 1.15, attackSpeed: 0.90,
+  },
+  {
+    id: 'autumn', name: 'Jesień', icon: '🍂', tint: [209, 117, 65, 25],
+    tooltip: '+15% złota z podatków i złóż, −15% prędkości statków',
+    taxIncome: 1.15, shipSpeed: 0.85,
+  },
+  {
+    id: 'winter', name: 'Zima', icon: '❄️', tint: [199, 226, 247, 33],
+    tooltip: '+20% dochodu z Fabryk i pociągów, −15% siły i tempa ataku',
+    industryIncome: 1.20, attackPower: 0.85, attackSpeed: 0.85,
+  },
+];
 const RESOURCE_GUARD_RADIUS = 6;
 const RESOURCE_GUARD_SOLDIERS = Object.freeze({ coal: 350, oil: 500, gold: 600 });
 const RESOURCE_GUARD_DEFENSE = 1.35;
@@ -259,15 +282,14 @@ export function computeGoldPerSec(
   factoryCount,
   hasCapital,
   workerGoldMult = 1.0,
-  grandCityCount = 0
+  grandCityCount = 0,
+  season = null
 ) {
   const tiles = Math.max(0, tileCount);
-  const factorySynergy = 1 + factoryCount * FACTORY_GOLD_STEP;
+  const factorySynergy = 1 + factoryCount * FACTORY_GOLD_STEP * (season?.industryIncome ?? 1);
   const workerIncome = Math.max(0, workers) * 0.008 * factorySynergy * workerGoldMult;
   const taxIncome =
-    5.2 +
-    Math.sqrt(tiles) * 0.245 +
-    tiles * 0.00105 +
+    (5.2 + Math.sqrt(tiles) * 0.245 + tiles * 0.00105) * (season?.taxIncome ?? 1) +
     Math.max(0, grandCityCount) * GRAND_CITY_PASSIVE_GOLD;
   const total = taxIncome + workerIncome;
   return hasCapital ? total * CAPITAL_GOLD_MULT : total;
@@ -390,6 +412,8 @@ export class GameSimulation {
     this.nextTracerId = 1;
 
     this.elapsedSeconds = 0;
+    this.seasonsEnabled = false;
+    this.startSeasonIndex = 0;
     this.simTickCount = 0;
     this.spawnShieldRemaining = SPAWN_SHIELD_SECONDS;
     this.tickAccumulator = 0;
@@ -448,6 +472,12 @@ export class GameSimulation {
     }
   }
 
+  get season() {
+    if (!this.seasonsEnabled) return null;
+    const phase = Math.floor((this.elapsedSeconds + 1e-7) / SEASON_LENGTH_SEC);
+    return SEASONS[(this.startSeasonIndex + phase) % SEASONS.length];
+  }
+
   /**
    * Inicjalizuje nowy mecz z graczem, do 80 Nacjami, do 200 Zwykłymi Botami i dynamicznymi Garnizonami Miast.
    */
@@ -461,12 +491,15 @@ export class GameSimulation {
       playerCount = 1,
       difficulty = 'balanced',
       gameSpeed = 'normal',
+      seasonsEnabled = true,
       seed = DEFAULT_MATCH_SEED,
       randomizeGarrisons = false,
     } = options;
 
     this.seed = seed >>> 0;
     this.rng = createMulberry32(this.seed);
+    this.seasonsEnabled = false;
+    this.startSeasonIndex = 0;
 
     const clampedNations = Math.max(
       0,
@@ -708,6 +741,19 @@ export class GameSimulation {
       this.spawnResourceGuards();
     } catch (error) {
       console.error('Nie udało się rozmieścić złóż.', error);
+    }
+
+    if (seasonsEnabled !== false) {
+      try {
+        this.startSeasonIndex = Math.floor(this.rng() * SEASONS.length);
+        this.seasonsEnabled = true;
+        for (const faction of this.factions.values()) {
+          if (faction.tileCount > 0) this.recomputeFactionStats(faction);
+        }
+      } catch (error) {
+        this.seasonsEnabled = false;
+        console.error('Nie udało się ustawić pory roku.', error);
+      }
     }
 
     // Zainicjalizuj kolejkę rotacyjną AI
@@ -2169,7 +2215,8 @@ export class GameSimulation {
     faction.maxWorkers = Math.max(0, faction.maxPop - faction.maxSoldiers);
 
     // Przy równym zapełnieniu obu grup ich przyrosty sumują się do tempa całej populacji.
-    const growthMult = mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult;
+    const season = this.season;
+    const growthMult = mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult * (season?.regen ?? 1);
     faction.soldierGrowthPerSec = 0;
     faction.growthPerSec = 0;
     if (faction.soldiers + faction.workers < faction.maxPop) {
@@ -2183,7 +2230,7 @@ export class GameSimulation {
         if (this.ownerGrid[y * this.width + x] === faction.id) depositIncome += RES_INCOME[type];
       }
     }
-    faction.goldPerSec = depositIncome + (
+    faction.goldPerSec = depositIncome * (season?.taxIncome ?? 1) + (
       faction.type === 'garrison'
         ? 0
         : computeGoldPerSec(
@@ -2192,7 +2239,8 @@ export class GameSimulation {
             faction.factories.length,
             hasCap,
             mods.workerGoldMult * (1 + cityBonuses.goldPct),
-            totalGrandCities
+            totalGrandCities,
+            season
           )
     );
     faction.troops = faction.soldiers;
@@ -3037,6 +3085,7 @@ export class GameSimulation {
     }
 
     let troopsLeft = Math.max(0, transport.troops);
+    const attackPower = this.season?.attackPower ?? 1;
     const atkMods = getTechModifiers(attacker.techs);
 
     // 1. Zajmij mały półokrągły przyczółek na wybrzeżu (promień 4.5 px, do 30 pikseli)
@@ -3080,7 +3129,7 @@ export class GameSimulation {
             this.handleBuildingCaptureAt(x, y, attacker, def);
           }
         }
-        pixelCost *= TERRAIN_COMBAT[grid[idx]]?.loss ?? 1;
+        pixelCost *= (TERRAIN_COMBAT[grid[idx]]?.loss ?? 1) / attackPower;
         if (troopsLeft < pixelCost && beachheadClaimed > 0) break;
         troopsLeft = Math.max(0, troopsLeft - pixelCost);
         const prevOwner = this.claimPixel(idx, attacker.id, true);
@@ -4001,6 +4050,7 @@ export class GameSimulation {
     const owner = this.ownerGrid;
     const w = this.width;
     const h = this.height;
+    const season = this.season;
 
     for (let a = this.attacks.length - 1; a >= 0; a -= 1) {
       const attack = this.attacks[a];
@@ -4021,7 +4071,7 @@ export class GameSimulation {
 
       const atkMods = getTechModifiers(attacker.techs);
       const atkCityBonuses = this.getFactionCityBonuses(attacker);
-      const atkPowerMult = atkMods.attackPowerMult * (1 + atkCityBonuses.attackPct);
+      const atkPowerMult = atkMods.attackPowerMult * (1 + atkCityBonuses.attackPct) * (season?.attackPower ?? 1);
       const isGarrisonAttacker = attacker.type === 'garrison';
 
       // Dynamiczne, płynne tempo marszu pikseli frontu (Cegła 5.5: +20% ekspansji na pustym lądzie)
@@ -4033,7 +4083,7 @@ export class GameSimulation {
       const defenderIsTraitor = attack.targetOwnerId > 0 &&
         this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
       const pixelsPerSec = basePixelsPerSec * atkMods.frontSpeedMult *
-        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0);
+        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1);
       attack.stepCarry += pixelsPerSec * tickDt;
       let budget = Math.floor(attack.stepCarry);
       attack.stepCarry -= budget;
@@ -4493,6 +4543,8 @@ export class GameSimulation {
       seed: this.seed,
       rngState: this.rng.getState(),
       elapsedSeconds: this.elapsedSeconds,
+      seasonsEnabled: this.seasonsEnabled,
+      season: this.season?.id ?? null,
       spawnShieldRemaining: this.spawnShieldRemaining,
       gameSpeed: this.gameSpeed,
       speedMultiplier: this.speedMultiplier,
@@ -4595,6 +4647,12 @@ export class GameSimulation {
     this.usedLandmarkIds = new Set(Array.isArray(payload.usedLandmarkIds) ? payload.usedLandmarkIds : []);
 
     this.elapsedSeconds = Math.max(0, Number(payload.elapsedSeconds) || 0);
+    this.seasonsEnabled = payload.seasonsEnabled === true;
+    const savedSeasonIndex = SEASONS.findIndex((season) => season.id === payload.season);
+    const seasonPhase = Math.floor((this.elapsedSeconds + 1e-7) / SEASON_LENGTH_SEC);
+    this.startSeasonIndex = savedSeasonIndex < 0
+      ? 0
+      : (savedSeasonIndex - (seasonPhase % SEASONS.length) + SEASONS.length) % SEASONS.length;
     this.spawnShieldRemaining = Math.max(0, Number(payload.spawnShieldRemaining) || 0);
     const restoredSpeed = getGameSpeedConfig(normalizeGameSpeed(payload.gameSpeed));
     this.gameSpeed = restoredSpeed.id;

@@ -642,6 +642,7 @@ export class RailwayManager {
       }
     }
 
+    const movementDt = tickDt * (sim.season?.railSpeed ?? 1);
     for (let i = this.trains.length - 1; i >= 0; i -= 1) {
       const train = this.trains[i];
       const track = this.tracks.find((t) => t.id === train.trackId);
@@ -652,7 +653,7 @@ export class RailwayManager {
 
       if (this.cancelBlockedTrain(sim, track, i)) continue;
 
-      train.distance += train.speed * tickDt * train.direction;
+      train.distance += train.speed * movementDt * train.direction;
 
       if (train.direction === 1 && train.distance >= track.totalLen) {
         this.handleTrainArrival(sim, track, playerId);
@@ -705,7 +706,7 @@ export class RailwayManager {
       workerGoldMult: mods.workerGoldMult * (1 + (cityBonuses.goldPct || 0)),
       tradeBonusMult: 1 + (cityBonuses.tradePct || 0),
       hasOwnCapital: Boolean(ownerFaction.capital),
-    });
+    }) * (sim.season?.industryIncome ?? 1);
 
     ownerFaction.gold += goldEarned;
     sim.recordGoldEarned?.(ownerFaction, goldEarned);
@@ -724,7 +725,7 @@ export class RailwayManager {
 
     if (ownerFaction.id === playerId) {
       const color = isAllied ? '#86efac' : isInternational ? '#fde047' : '#ffe39b';
-      sim.pushFloatingText(track.stationX, track.stationY, `+${goldEarned}`, color);
+      sim.pushFloatingText(track.stationX, track.stationY, `+${Math.round(goldEarned)}`, color);
     }
   }
 

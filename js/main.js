@@ -129,6 +129,9 @@ class FloatWarsApp {
     this.disableNationsToggle = /** @type {HTMLInputElement | null} */ (
       document.getElementById('disable-nations-toggle')
     );
+    this.seasonsToggle = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('seasons-toggle')
+    );
     this.nationCountValue = document.getElementById('nation-count-value');
     this.nationTickMid = document.getElementById('nation-tick-mid');
     this.nationTickMax = document.getElementById('nation-tick-max');
@@ -935,6 +938,10 @@ class FloatWarsApp {
         this.disableNationsToggle.checked = nationsDisabled;
         this.disableNationsToggle.disabled = isSaved || maxNations === 0;
       }
+      if (this.seasonsToggle) {
+        this.seasonsToggle.checked = lobby.settings.seasonsEnabled !== false;
+        this.seasonsToggle.disabled = isSaved;
+      }
       if (this.nationCountSlider) {
         this.nationCountSlider.min = '0';
         this.nationCountSlider.max = String(maxNations);
@@ -1183,6 +1190,7 @@ class FloatWarsApp {
         playerCount,
         difficulty,
         gameSpeed,
+        seasonsEnabled: lobby?.settings.seasonsEnabled,
         seed: this.currentMatchSeed,
       });
 
@@ -1970,6 +1978,7 @@ class FloatWarsApp {
     }
 
     const activeLobby = this.lobbyManager.getActiveLobby();
+    this.lobbyManager.setSeasonsEnabled(this.simulation.seasonsEnabled);
     this.hud.setMultiplayerSpeedVoting(Boolean(activeLobby && activeLobby.mode !== 'solo'));
     this.renderer.clearTerritoryLayer();
     this.renderer.clearRailwaysLayer();
@@ -2531,6 +2540,15 @@ class FloatWarsApp {
       const enabled = !this.disableNationsToggle?.checked;
       this.lobbyManager.setNationsEnabled(enabled);
       this.renderLobbyState();
+    });
+
+    this.seasonsToggle?.addEventListener('change', () => {
+      try {
+        this.lobbyManager.setSeasonsEnabled(this.seasonsToggle.checked);
+        this.renderLobbyState();
+      } catch (error) {
+        console.error('Nie udało się zmienić ustawienia pór roku.', error);
+      }
     });
 
     for (const btn of this.difficultyButtons) {

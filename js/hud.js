@@ -68,6 +68,8 @@ export class GameHud {
       document.getElementById('hud-speed-inc')
     );
     this.matchTimerEl = document.getElementById('hud-match-timer');
+    this.matchSeasonEl = document.getElementById('hud-match-season');
+    this.lastSeasonId = null;
     this.isMultiplayerSpeedVotingAllowed = false;
 
     // Górny pasek Celu 75% + Lider + Ochrona startowa
@@ -1424,6 +1426,18 @@ export class GameHud {
     if (this.matchTimerEl && timerText !== this.lastTimerText) {
       this.lastTimerText = timerText;
       this.matchTimerEl.textContent = timerText;
+    }
+    const season = sim.season;
+    const seasonId = season?.id ?? null;
+    if (this.matchSeasonEl && seasonId !== this.lastSeasonId) {
+      this.lastSeasonId = seasonId;
+      this.matchSeasonEl.hidden = !season;
+      if (season) {
+        const description = `${season.name} · ${season.tooltip}`;
+        this.matchSeasonEl.textContent = season.icon;
+        this.matchSeasonEl.title = description;
+        this.matchSeasonEl.setAttribute('aria-label', description);
+      }
     }
     if (this.speedBadgeBtn) {
       const spdCfg = getGameSpeedConfig(sim.gameSpeed);

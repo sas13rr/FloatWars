@@ -69,6 +69,7 @@ export class MapRenderer {
     this.cachedRailVersion = -1;
 
     this.minimapImageData = null;
+    this.seasonOverlay = null;
     this.minimapLastRefreshMs = -Infinity;
     this.minimapLastCanvas = null;
     this.minimapLastMap = null;
@@ -466,7 +467,9 @@ export class MapRenderer {
       const dw = Math.round(dstEnd.x) - dx;
       const dh = Math.round(dstEnd.y) - dy;
 
-      ctx.drawImage(mapData.bufferCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+      const season = simulation?.active ? simulation.season : null;
+      const terrainCanvas = season ? this.getSeasonTerrainCanvas(mapData, season) : null;
+      ctx.drawImage(terrainCanvas ?? mapData.bufferCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
 
       if (simulation && simulation.active) {
         this.syncTerritoryImageData(simulation);
@@ -550,6 +553,39 @@ export class MapRenderer {
 
     if (hoveredResource) this.drawResourceTooltip(ctx, hoveredResource);
     ctx.restore();
+  }
+
+  getSeasonTerrainCanvas(mapData, season) {
+    const { grid, width, height, bufferCanvas } = mapData;
+    if (this.seasonOverlay?.base === bufferCanvas && this.seasonOverlay?.id === season.id) {
+      return this.seasonOverlay.canvas;
+    }
+
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const image = ctx.createImageData(width, height);
+      const [red, green, blue, alpha] = season.tint;
+      for (let i = 0; i < grid.length; i += 1) {
+        if (grid[i] === TERRAIN.WATER) continue;
+        const off = i * 4;
+        image.data[off] = red;
+        image.data[off + 1] = green;
+        image.data[off + 2] = blue;
+        image.data[off + 3] = alpha;
+      }
+      ctx.putImageData(image, 0, 0);
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.drawImage(bufferCanvas, 0, 0);
+      this.seasonOverlay = { base: bufferCanvas, id: season.id, canvas };
+      return canvas;
+    } catch (error) {
+      console.error('Nie udało się narysować nakładki pory roku.', error);
+      return null;
+    }
   }
 
   drawFinePixelGrid(ctx, mapData, camera, drawX, drawY, drawW, drawH) {

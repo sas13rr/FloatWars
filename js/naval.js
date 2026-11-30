@@ -1115,6 +1115,7 @@ export class NavalManager {
   }
 
   stepTransports(sim, tickDt) {
+    const movementDt = tickDt * (sim.season?.shipSpeed ?? 1);
     for (let i = this.transports.length - 1; i >= 0; i -= 1) {
       const tr = this.transports[i];
       const owner = sim.factions.get(tr.ownerId);
@@ -1126,7 +1127,7 @@ export class NavalManager {
       if (this.returnTransportIfAllied(sim, tr)) continue;
 
       if (isTransportRetreating(tr)) {
-        tr.distance -= tr.speed * tickDt;
+        tr.distance -= tr.speed * movementDt;
         if (tr.distance <= 0) {
           this.transports.splice(i, 1);
           this.completeTransportReturn(sim, tr);
@@ -1139,7 +1140,7 @@ export class NavalManager {
         continue;
       }
 
-      tr.distance += tr.speed * tickDt;
+      tr.distance += tr.speed * movementDt;
       if (tr.distance >= tr.totalLen) {
         this.transports.splice(i, 1);
         sim.executeNavalBeachhead(tr);
@@ -1179,6 +1180,7 @@ export class NavalManager {
       }
     }
 
+    const movementDt = tickDt * (sim.season?.shipSpeed ?? 1);
     for (let i = this.tradeShips.length - 1; i >= 0; i -= 1) {
       const ship = this.tradeShips[i];
       const route = this.tradeRoutes.find((r) => r.id === ship.routeId);
@@ -1187,7 +1189,7 @@ export class NavalManager {
         continue;
       }
 
-      ship.distance += ship.speed * tickDt * ship.direction;
+      ship.distance += ship.speed * movementDt * ship.direction;
 
       if (ship.direction === 1 && ship.distance >= route.totalLen) {
         this.handleTradeArrival(sim, route, 'B', playerId);
@@ -1237,13 +1239,13 @@ export class NavalManager {
       tradeBonusMult: 1 + (cityBonuses.tradePct || 0),
       hasOwnCapital: Boolean(sender.capital),
       routeLength: route.totalLen,
-    });
+    }) * (sim.season?.seaTradeIncome ?? 1);
 
     sender.gold += goldEarned;
     sim.recordGoldEarned?.(sender, goldEarned);
     if (sender.id === playerId) {
       const color = isAllied ? '#86efac' : isInternational ? '#fde047' : '#7dd3fc';
-      sim.pushFloatingText(destX, destY, `+${goldEarned}`, color);
+      sim.pushFloatingText(destX, destY, `+${Math.round(goldEarned)}`, color);
     }
 
     if (isInternational && receiver && receiver.tileCount > 0) {
