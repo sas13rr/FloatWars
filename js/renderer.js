@@ -16,6 +16,7 @@ import {
   BUILDING_MIN_SPACING,
   FORT_MIN_SPACING_OTHER,
   FORT_RELAXED_DIST,
+  MINE_BLAST_RADIUS,
   PLAYER_ID,
   formatTroops,
 } from './simulation.js';
@@ -402,7 +403,7 @@ export class MapRenderer {
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
    *   animTimeSec?: number,
-   *   placementMode?: 'none' | 'city' | 'fort' | 'farm' | 'capital',
+   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine',
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
    */
@@ -520,6 +521,7 @@ export class MapRenderer {
       const resourcePointer = options.placementMode && options.placementMode !== 'none' ? null : options.pointerScreen;
       hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, resourcePointer);
       this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
+      this.drawMinesLayer(ctx, simulation, camera, viewBounds);
       this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
     }
 
@@ -1314,13 +1316,15 @@ export class MapRenderer {
       const clicked = camera.screenToWorld(screenX, screenY);
       const placement = simulation.canBuildStructure(PLAYER_ID, mode, clicked.x, clicked.y, { snap: true });
       const worldPos = placement.ok ? placement : clicked;
+      const isMine = mode === 'mine';
       if (placement.ok) {
-        ({ x: screenX, y: screenY } = camera.worldToScreen(placement.x, placement.y));
+        const offset = isMine ? 0.5 : 0;
+        ({ x: screenX, y: screenY } = camera.worldToScreen(placement.x + offset, placement.y + offset));
       }
 
       const isFort = mode === 'fort';
       const isFactory = mode === 'factory' || mode === 'farm';
-      const distance = placement.requiredDist ?? (placement.relaxed
+      const distance = isMine ? MINE_BLAST_RADIUS : placement.requiredDist ?? (placement.relaxed
         ? (isFort ? FORT_RELAXED_DIST : BUILD_RELAXED_DIST)
         : (isFort ? FORT_MIN_SPACING_OTHER : BUILDING_MIN_SPACING));
       let statusMsg = placement.ok ? null : placement.message;
@@ -1400,7 +1404,8 @@ export class MapRenderer {
             : isFactory ? '#f59e0b'
               : '#4ade80';
       ctx.beginPath();
-      ctx.arc(screenX, screenY, mode === 'capital' ? 19 : 13, 0, Math.PI * 2);
+      const markerRadius = isMine ? 4 : (mode === 'capital' ? 19 : 13);
+      ctx.arc(screenX, screenY, markerRadius, 0, Math.PI * 2);
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 4]);
@@ -1865,6 +1870,48 @@ export class MapRenderer {
     }
 
     ctx.restore();
+  }
+
+  drawMinesLayer(ctx, simulation, camera, viewBounds) {
+    if (simulation.mines.size === 0 && simulation.mineBlasts.length === 0) return;
+
+    ctx.save();
+    try {
+      const { minX, maxX, minY, maxY } = viewBounds;
+      for (const [idx, ownerId] of simulation.mines) {
+        if (ownerId !== PLAYER_ID) continue;
+        const x = idx % simulation.width + 0.5;
+        const y = Math.floor(idx / simulation.width) + 0.5;
+        if (x < minX || x > maxX || y < minY || y > maxY) continue;
+
+        const pos = camera.worldToScreen(x, y);
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#25241d';
+        ctx.strokeStyle = '#ffd26f';
+        ctx.lineWidth = 1.5;
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      for (const blast of simulation.mineBlasts) {
+        const pos = camera.worldToScreen(blast.x + 0.5, blast.y + 0.5);
+        const progress = blast.age / blast.duration;
+        const radius = Math.max(6, MINE_BLAST_RADIUS * camera.zoom);
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, radius * (0.35 + 0.65 * progress), 0, Math.PI * 2);
+        ctx.globalAlpha = 1 - progress;
+        ctx.fillStyle = '#fff0b0';
+        ctx.strokeStyle = '#ff9b42';
+        ctx.lineWidth = 2;
+        ctx.fill();
+        ctx.stroke();
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować min.', error);
+    } finally {
+      ctx.restore();
+    }
   }
 
   /**

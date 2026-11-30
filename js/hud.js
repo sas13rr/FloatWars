@@ -34,7 +34,7 @@ export class GameHud {
    * @param {{
    *   onPauseToggle: () => void,
    *   onOpenMenu: () => void,
-   *   onTogglePlacement: (mode: 'city' | 'fort' | 'farm' | 'capital') => void,
+   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine') => void,
    *   onCancelPlacement: () => void,
    *   onArmyPercentChange: (pct: number) => void,
    *   onSoldierRatioChange: (ratio: number) => void,
@@ -122,6 +122,8 @@ export class GameHud {
       document.getElementById('hud-build-port-btn')
     );
     this.buildPortMetaEl = document.getElementById('hud-build-port-meta');
+    this.buildMineBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-mine-btn'));
+    this.buildMineMetaEl = document.getElementById('hud-build-mine-meta');
 
     // Zwijana Tabela Liderów (Top 5) i premie Dużych Miast w lewym górnym rogu
     this.leaderboardEl = document.getElementById('hud-leaderboard');
@@ -456,6 +458,17 @@ export class GameHud {
       this.setMobileBuildDrawerOpen(false);
       this.callbacks.onTogglePlacement('port');
       /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+
+    this.buildMineBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        this.setMobileBuildDrawerOpen(false);
+        this.callbacks.onTogglePlacement('mine');
+        this.buildMineBtn.blur();
+      } catch (error) {
+        console.error('Nie udało się włączyć trybu stawiania miny.', error);
+      }
     });
 
     this.techBtn?.addEventListener('click', (e) => {
@@ -1391,7 +1404,7 @@ export class GameHud {
   /**
    * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
    * @param {import('./simulation.js').GameSimulation} sim
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'capital'} placementMode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine'} placementMode
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
@@ -1570,6 +1583,18 @@ export class GameHud {
         : '🔒 Badania [T]';
     }
 
+    if (this.buildMineBtn && this.buildMineMetaEl) {
+      const cost = sim.getBuildingCostForFaction(player, 'mine');
+      const limit = sim.getBuildingLimitForFaction(player, 'mine');
+      const count = sim.getBuildingCountForFaction(player, 'mine');
+      const canBuild = player.gold >= cost && count < limit;
+      const isActive = placementMode === 'mine';
+      this.buildMineBtn.classList.toggle('is-affordable', canBuild);
+      this.buildMineBtn.classList.toggle('is-active-mode', isActive);
+      this.buildMineBtn.disabled = !canBuild && !isActive;
+      this.buildMineMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
+    }
+
     // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
     const hasCapital = Boolean(player.capital);
     const totalPop = player.soldiers + player.workers;
@@ -1618,6 +1643,7 @@ export class GameHud {
         factory: 'Fabryka — kliknij własne terytorium',
         farm: 'Fabryka — kliknij własne terytorium',
         port: 'Port — kliknij własne wybrzeże',
+        mine: 'Mina — kliknij własne pole',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {

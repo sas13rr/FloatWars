@@ -328,7 +328,7 @@ class FloatWarsApp {
     /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
     this.state = 'menu';
     this.matchState = 'MENU';
-    /** @type {'none' | 'city' | 'fort' | 'farm' | 'capital'} */
+    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine'} */
     this.placementMode = 'none';
     this.isEscapeModalOpen = false;
     this.selectedMapId = DEFAULT_MAP_ID;
@@ -532,7 +532,7 @@ class FloatWarsApp {
   }
 
   /**
-   * @param {'none' | 'city' | 'fort' | 'farm' | 'capital'} mode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine'} mode
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
@@ -571,7 +571,8 @@ class FloatWarsApp {
       targetMode === 'fort' ||
       targetMode === 'factory' ||
       targetMode === 'farm' ||
-      targetMode === 'port'
+      targetMode === 'port' ||
+      targetMode === 'mine'
     ) {
       const normMode = targetMode === 'farm' ? 'factory' : targetMode;
       if (normMode === 'port' && !canBuildPort(player.techs)) {
@@ -585,7 +586,8 @@ class FloatWarsApp {
       const count = this.simulation.getBuildingCountForFaction(player, normMode);
       const limit = this.simulation.getBuildingLimitForFaction(player, normMode);
       if (count >= limit) {
-        this.showSpawnError('Limit budynków', window.innerWidth * 0.5, window.innerHeight - 150);
+        const message = normMode === 'mine' ? 'Limit min' : 'Limit budynków';
+        this.showSpawnError(message, window.innerWidth * 0.5, window.innerHeight - 150);
         return;
       }
       const cost = this.simulation.getNextBuildingCost(normMode);
@@ -2043,6 +2045,7 @@ class FloatWarsApp {
           factory: 'Fabrykę',
           farm: 'Fabrykę',
           port: 'Port (na wybrzeżu)',
+          mine: 'Minę',
           capital: 'Stolicę',
         };
         this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;

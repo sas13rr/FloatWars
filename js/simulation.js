@@ -47,6 +47,11 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+const MINE_COST = 600;
+const MAX_MINES_PER_FACTION = 20;
+export const MINE_BLAST_RADIUS = 3;
+const MINE_TROOP_LOSS_RATIO = 0.03;
+const MINE_FLASH_DURATION_SEC = 0.55;
 const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
   {
@@ -377,6 +382,8 @@ export class GameSimulation {
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
+    this.mines = new Map();
+    this.mineBlasts = [];
     this.capturedLandmarks = [];
     this.resourceDeposits = [];
     this.usedLandmarkIds = new Set();
@@ -540,6 +547,8 @@ export class GameSimulation {
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
+    this.mines.clear();
+    this.mineBlasts = [];
     this.capturedLandmarks = [];
     this.resourceDeposits = [];
     this.usedLandmarkIds.clear();
@@ -1337,6 +1346,7 @@ export class GameSimulation {
   claimPixel(idx, newOwnerId, trackDirty = true) {
     const prevOwnerId = this.ownerGrid[idx];
     if (prevOwnerId === newOwnerId) return prevOwnerId;
+    if (this.mines.size > 0) this.mines.delete(idx);
 
     const x = idx % this.width;
     const y = (idx - x) / this.width;
@@ -1794,7 +1804,7 @@ export class GameSimulation {
           const conqueror = this.factions.get(surrounderId);
           if (!conqueror || conqueror.tileCount <= 0 || conqueror.type === 'resource_guard') continue;
           const compSet = new Set(queue);
-          if (this.factionHasBuildingInPixels(victim, compSet)) continue;
+          if (this.factionHasBuildingInPixels(victim, compSet) || queue.some((idx) => this.mines.has(idx))) continue;
 
           let lastX = 0;
           let lastY = 0;
@@ -1899,6 +1909,7 @@ export class GameSimulation {
   }
 
   getBuildingCostForFaction(faction, type) {
+    if (type === 'mine') return MINE_COST;
     const normType = type === 'farm' ? 'factory' : type;
     if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
     const mods = getTechModifiers(faction.techs);
@@ -1908,12 +1919,20 @@ export class GameSimulation {
   }
 
   getBuildingLimitForFaction(faction, type) {
+    if (type === 'mine') return faction?.id === PLAYER_ID ? MAX_MINES_PER_FACTION : 0;
     if (!faction) return 1;
     return computeBuildingLimit(type, faction.tileCount);
   }
 
   getBuildingCountForFaction(faction, type) {
     if (!faction) return 0;
+    if (type === 'mine') {
+      let count = 0;
+      for (const ownerId of this.mines.values()) {
+        if (ownerId === faction.id) count += 1;
+      }
+      return count;
+    }
     const normType = type === 'farm' ? 'factory' : type;
     if (normType === 'city') return faction.cities.length;
     if (normType === 'fort') return faction.forts.length;
@@ -3110,6 +3129,13 @@ export class GameSimulation {
         ) {
           continue;
         }
+        if (this.detonateMineAt(idx, attacker.id)) {
+          troopsLeft *= 1 - MINE_TROOP_LOSS_RATIO;
+          attacker.soldiers += troopsLeft;
+          attacker.troops = attacker.soldiers;
+          this.recomputeFactionStats(attacker);
+          return beachheadClaimed > 0;
+        }
         let pixelCost = 3.4;
         if (cellOwner > 0) {
           const def = this.factions.get(cellOwner);
@@ -3293,6 +3319,35 @@ export class GameSimulation {
     return { ok: true };
   }
 
+  detonateMineAt(idx, attackerId) {
+    if (this.mines.size === 0) return false;
+    const ownerId = this.mines.get(idx);
+    if (ownerId === undefined || ownerId === attackerId ||
+        this.diplomacy.isAllied(ownerId, attackerId, this.elapsedSeconds)) return false;
+
+    try {
+      this.mines.delete(idx);
+      const x = idx % this.width;
+      const y = Math.floor(idx / this.width);
+      for (let dy = -MINE_BLAST_RADIUS; dy <= MINE_BLAST_RADIUS; dy += 1) {
+        const gy = y + dy;
+        if (gy < 0 || gy >= this.height) continue;
+        for (let dx = -MINE_BLAST_RADIUS; dx <= MINE_BLAST_RADIUS; dx += 1) {
+          const gx = x + dx;
+          if (gx < 0 || gx >= this.width || dx * dx + dy * dy > MINE_BLAST_RADIUS ** 2) continue;
+          const cell = gy * this.width + gx;
+          if (this.mapData.grid[cell] !== TERRAIN.WATER) this.claimPixel(cell, 0);
+        }
+      }
+      this.mineBlasts.push({ x, y, age: 0, duration: MINE_FLASH_DURATION_SEC });
+      this.pushEvent('💥 Mina!', 'warning');
+      return true;
+    } catch (error) {
+      console.error('Nie udało się rozliczyć wybuchu miny.', error);
+      return false;
+    }
+  }
+
   canBuildStructure(factionId, rawType, gridX, gridY, { snap = false } = {}) {
     try {
       if (!this.active || !this.ownerGrid) {
@@ -3302,6 +3357,22 @@ export class GameSimulation {
       if (!faction) return { ok: false, message: 'Nieznana frakcja' };
 
       const type = rawType === 'farm' ? 'factory' : rawType;
+      if (type === 'mine') {
+        if (factionId !== PLAYER_ID) return { ok: false, message: 'Miny może stawiać tylko gracz' };
+        const x = Math.floor(gridX);
+        const y = Math.floor(gridY);
+        const idx = y * this.width + x;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= this.width || y >= this.height ||
+            this.ownerGrid[idx] !== factionId || this.mapData.grid[idx] === TERRAIN.WATER) {
+          return { ok: false, reason: 'territory', message: 'Poza terytorium' };
+        }
+        if (this.mines.has(idx)) return { ok: false, reason: 'occupied', message: 'Tu już jest mina' };
+        if (this.getBuildingCountForFaction(faction, type) >= MAX_MINES_PER_FACTION) {
+          return { ok: false, reason: 'limit', message: 'Limit min' };
+        }
+        if (faction.gold < MINE_COST) return { ok: false, reason: 'gold', message: 'Za mało złota' };
+        return { ok: true, x, y, cost: MINE_COST };
+      }
       const isCapital = type === 'capital';
       if (!isCapital && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
         return { ok: false, message: 'Nieznany typ budynku' };
@@ -3371,6 +3442,10 @@ export class GameSimulation {
     const type = rawType === 'farm' ? 'factory' : rawType;
 
     faction.gold -= cost;
+    if (type === 'mine') {
+      this.mines.set(gy * this.width + gx, factionId);
+      return { ok: true, building: { type, x: gx, y: gy }, cost };
+    }
     const record = {
       id: `${type}-${this.nextBuildingId++}`,
       type,
@@ -3890,6 +3965,12 @@ export class GameSimulation {
       }
     }
 
+    for (let i = this.mineBlasts.length - 1; i >= 0; i -= 1) {
+      const blast = this.mineBlasts[i];
+      blast.age += clampedDt;
+      if (blast.age >= blast.duration) this.mineBlasts.splice(i, 1);
+    }
+
     this.tickAccumulator += scaledDt;
     let ticked = false;
     let steps = 0;
@@ -4130,6 +4211,11 @@ export class GameSimulation {
           break;
         }
 
+        if (this.detonateMineAt(idx, attack.attackerId)) {
+          attack.troopsRemaining *= 1 - MINE_TROOP_LOSS_RATIO;
+          break;
+        }
+
         let troopCost;
 
         if (attack.targetOwnerId === 0) {
@@ -4288,7 +4374,7 @@ export class GameSimulation {
       if (isGarrison && !this.isInsideGarrisonHomeCircle(attacker, nx, ny)) continue;
       const nIdx = ny * w + nx;
       if (
-        grid[nIdx] === TERRAIN.WATER || TERRAIN_COMBAT[grid[nIdx]] ||
+        grid[nIdx] === TERRAIN.WATER || TERRAIN_COMBAT[grid[nIdx]] || this.mines.has(nIdx) ||
         owner[nIdx] !== attack.targetOwnerId
       ) continue;
 
@@ -4329,6 +4415,10 @@ export class GameSimulation {
     if (!victim || !primaryAttacker || victim._collapsing) return false;
     if (victim.tileCount <= 0 || victim.tileCount >= COLLAPSE_TILE_THRESHOLD) return false;
     if (this.diplomacy.isAllied(victim.id, primaryAttacker.id, this.elapsedSeconds)) return false;
+    // Zaminowane pola musi zdobyć natarcie, a nie automatyczny podział terytorium.
+    for (const ownerId of this.mines.values()) {
+      if (ownerId === victim.id) return false;
+    }
 
     victim._collapsing = true;
     try {
@@ -4558,6 +4648,7 @@ export class GameSimulation {
       stats: { ...this.stats },
       activeCapitals: (this.mapData?.capitals || []).map((c) => ({ ...c })),
       resourceDeposits: this.resourceDeposits.map((deposit) => ({ ...deposit })),
+      mines: [...this.mines.entries()],
       capturedLandmarks: this.capturedLandmarks.map((lm) => ({ ...lm })),
       usedLandmarkIds: Array.from(this.usedLandmarkIds),
       factions: factionsList,
@@ -4620,6 +4711,18 @@ export class GameSimulation {
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
+    this.mines.clear();
+    this.mineBlasts = [];
+    if (Array.isArray(payload.mines)) {
+      for (const entry of payload.mines) {
+        if (!Array.isArray(entry)) continue;
+        const [idx, ownerId] = entry;
+        if (ownerId !== PLAYER_ID || !Number.isInteger(idx) || idx < 0 || idx >= expectedLen ||
+            grid[idx] === TERRAIN.WATER || restoredOwnerGrid[idx] !== ownerId) continue;
+        this.mines.set(idx, ownerId);
+        if (this.mines.size >= MAX_MINES_PER_FACTION) break;
+      }
+    }
     this.resourceDeposits = [];
     if (Array.isArray(payload.resourceDeposits)) {
       try {
