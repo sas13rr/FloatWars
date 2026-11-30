@@ -1256,6 +1256,7 @@ export class GameHud {
     } else {
       const isNation = faction.type === 'nation';
       const isGarrison = faction.type === 'garrison';
+      const isResourceGuard = faction.type === 'resource_guard';
       const isAllied =
         isNation && sim.diplomacy.isAllied(PLAYER_ID, faction.id, sim.elapsedSeconds);
       if (this.ttFlagEl) {
@@ -1270,13 +1271,15 @@ export class GameHud {
             ? 'Nacja'
             : isGarrison
               ? 'Garnizon'
-              : 'Bot';
+              : isResourceGuard ? 'Posterunek' : 'Bot';
         this.ttTypeEl.className = `tt-type-tag is-${
-          isAllied ? 'ally' : isNation ? 'nation' : isGarrison ? 'garrison' : 'bot'
+          isAllied ? 'ally' : isNation ? 'nation' : (isGarrison || isResourceGuard) ? 'garrison' : 'bot'
         }`;
       }
       if (this.ttStatsEl) {
-        if (isGarrison) {
+        if (isResourceGuard) {
+          this.ttStatsEl.textContent = `Załoga: ${formatTroops(faction.soldiers)}`;
+        } else if (isGarrison) {
           const stopped = formatTroops(Math.round(faction.enemiesStopped || 0));
           const bonusTxt = faction.historicalCity?.cityBonusLabel
             ? ` · ${faction.historicalCity.cityBonusLabel}`

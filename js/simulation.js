@@ -47,6 +47,11 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+const RESOURCE_GUARD_RADIUS = 6;
+const RESOURCE_GUARD_SOLDIERS = Object.freeze({ coal: 350, oil: 500, gold: 600 });
+const RESOURCE_GUARD_DEFENSE = 1.35;
+const RESOURCE_CAPTURE_BOUNTY = 300;
+const RESOURCE_GUARD_NAMES = { coal: 'Kopalnia Węgla', oil: 'Szyb Naftowy', gold: 'Kopalnia Złota' };
 const TERRAIN_COMBAT = Object.freeze({
   [TERRAIN.HIGHLAND]: { speed: 0.80, loss: 1.20, mag: 1.4 },
   [TERRAIN.MOUNTAIN]: { speed: 0.55, loss: 1.60, mag: 2.0 },
@@ -677,10 +682,21 @@ export class GameSimulation {
     const startingBotPorts = this.spawnStartingBotPorts();
 
     try {
-      const garrisonZones = [];
+      const occupiedZones = [];
       for (const faction of this.factions.values()) {
+        if (faction.tileCount <= 0) continue;
         if (faction.type === 'garrison') {
-          garrisonZones.push({ x: faction.homeX, y: faction.homeY, radius: faction.homeRadius + 0.35 });
+          occupiedZones.push({
+            x: faction.homeX, y: faction.homeY, radius: faction.homeRadius + RESOURCE_GUARD_RADIUS + 0.35,
+          });
+        } else {
+          const halfWidth = (faction.bboxMaxX - faction.bboxMinX) / 2;
+          const halfHeight = (faction.bboxMaxY - faction.bboxMinY) / 2;
+          occupiedZones.push({
+            x: faction.bboxMinX + halfWidth,
+            y: faction.bboxMinY + halfHeight,
+            radius: Math.hypot(halfWidth, halfHeight) + RESOURCE_GUARD_RADIUS,
+          });
         }
       }
       this.resourceDeposits = generateResourceDeposits(this.mapData, {
@@ -688,10 +704,8 @@ export class GameSimulation {
         nationCount: totalNationsSpawned,
         botCount: spawnedBots,
         totalLandPixels: this.totalLandPixels,
-      }, this.rng, garrisonZones);
-      for (const [ownerId, income] of this.getDepositIncomeByOwner()) {
-        this.recomputeFactionStats(this.factions.get(ownerId), income);
-      }
+      }, this.rng, occupiedZones);
+      this.spawnResourceGuards();
     } catch (error) {
       console.error('Nie udało się rozmieścić złóż.', error);
     }
@@ -711,6 +725,33 @@ export class GameSimulation {
       botCount: spawnedBots,
       startingBotPorts,
     };
+  }
+
+  spawnResourceGuards() {
+    let nextId = Math.max(PLAYER_ID, ...this.factions.keys()) + 1;
+    for (const { type, x, y } of this.resourceDeposits) {
+      const guard = this.createFactionRecord({
+        id: nextId++,
+        type: 'resource_guard',
+        name: RESOURCE_GUARD_NAMES[type],
+        colorHex: '#8492a0',
+        rgb: [132, 146, 160],
+        borderRgb: [73, 85, 96],
+        homeX: x,
+        homeY: y,
+        homeRadius: RESOURCE_GUARD_RADIUS,
+        soldierRatio: 1,
+      });
+      this.factions.set(guard.id, guard);
+      if (!this.seedCircularTerritory(guard.id, x, y, RESOURCE_GUARD_RADIUS, 0)) {
+        this.factions.delete(guard.id);
+        continue;
+      }
+      guard.soldiers = RESOURCE_GUARD_SOLDIERS[type];
+      guard.troops = guard.soldiers;
+      this.recomputeFactionStats(guard);
+      this.updateFactionLabelAnchor(guard, true);
+    }
   }
 
   /**
@@ -1122,7 +1163,7 @@ export class GameSimulation {
   /**
    * Zasiewa pełne, zwarte, zaokrąglone kółko terytorium startowego na spójnym lądzie (bez dziur w środku).
    */
-  seedCircularTerritory(factionId, startX, startY, radius = 8) {
+  seedCircularTerritory(factionId, startX, startY, radius = 8, margin = 0.35) {
     const w = this.width;
     const h = this.height;
     const grid = this.mapData.grid;
@@ -1134,7 +1175,7 @@ export class GameSimulation {
     if (grid[startIdx] === TERRAIN.WATER || owner[startIdx] !== 0) return 0;
 
     const r = Math.max(3, Math.round(radius));
-    const rSq = (r + 0.35) * (r + 0.35);
+    const rSq = (r + margin) ** 2;
 
     const visited = new Set([startIdx]);
     const queue = [startIdx];
@@ -1254,16 +1295,14 @@ export class GameSimulation {
     const x = idx % this.width;
     const y = (idx - x) / this.width;
 
-    if (prevOwnerId > 0) {
-      const prevFaction = this.factions.get(prevOwnerId);
-      if (prevFaction) {
-        prevFaction.tileCount = Math.max(0, prevFaction.tileCount - 1);
-        prevFaction.sumX -= x;
-        prevFaction.sumY -= y;
-        this.removeBorderEntry(prevFaction, idx);
-        if (trackDirty && prevFaction.tileCount > 0) {
-          this.enclaveCheckQueue.add(prevOwnerId);
-        }
+    const prevFaction = prevOwnerId > 0 ? this.factions.get(prevOwnerId) : null;
+    if (prevFaction) {
+      prevFaction.tileCount = Math.max(0, prevFaction.tileCount - 1);
+      prevFaction.sumX -= x;
+      prevFaction.sumY -= y;
+      this.removeBorderEntry(prevFaction, idx);
+      if (trackDirty && prevFaction.tileCount > 0) {
+        this.enclaveCheckQueue.add(prevOwnerId);
       }
     }
 
@@ -1282,6 +1321,9 @@ export class GameSimulation {
         if (x > nextFaction.bboxMaxX) nextFaction.bboxMaxX = x;
         if (y < nextFaction.bboxMinY) nextFaction.bboxMinY = y;
         if (y > nextFaction.bboxMaxY) nextFaction.bboxMaxY = y;
+        if (prevFaction?.type === 'resource_guard' && prevFaction.homeX === x && prevFaction.homeY === y) {
+          this.rewardResourceCapture(nextFaction, x, y);
+        }
       }
     }
 
@@ -1575,6 +1617,10 @@ export class GameSimulation {
   }
 
   getFactionLabelPosition(faction) {
+    return faction?.type === 'resource_guard' ? null : this.getFactionCentroid(faction);
+  }
+
+  getFactionCentroid(faction) {
     if (!faction || faction.tileCount <= 0) return null;
     const pos = this.updateFactionLabelAnchor(faction, false);
     if (pos) return pos;
@@ -1582,11 +1628,6 @@ export class GameSimulation {
       x: faction.sumX / faction.tileCount,
       y: faction.sumY / faction.tileCount,
     };
-  }
-
-  getFactionCentroid(faction) {
-    if (!faction || faction.tileCount <= 0) return null;
-    return this.getFactionLabelPosition(faction);
   }
 
   /**
@@ -1705,7 +1746,7 @@ export class GameSimulation {
         if (!tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length < MAX_ENCLAVE_SIZE) {
           if (this.diplomacy.isAllied(surrounderId, victimId, this.elapsedSeconds)) continue;
           const conqueror = this.factions.get(surrounderId);
-          if (!conqueror || conqueror.tileCount <= 0) continue;
+          if (!conqueror || conqueror.tileCount <= 0 || conqueror.type === 'resource_guard') continue;
           const compSet = new Set(queue);
           if (this.factionHasBuildingInPixels(victim, compSet)) continue;
 
@@ -1738,6 +1779,7 @@ export class GameSimulation {
     let best = null;
     let bestTiles = 0;
     for (const faction of this.factions.values()) {
+      if (faction.type === 'resource_guard') continue;
       if (faction.tileCount > bestTiles) {
         bestTiles = faction.tileCount;
         best = faction;
@@ -1757,7 +1799,7 @@ export class GameSimulation {
   getLeaderboard(limit = 5) {
     const alive = [];
     for (const f of this.factions.values()) {
-      if (f.tileCount > 0 && f.type !== 'garrison') {
+      if (f.tileCount > 0 && f.type !== 'garrison' && f.type !== 'resource_guard') {
         alive.push(f);
       }
     }
@@ -2049,17 +2091,45 @@ export class GameSimulation {
     return { ok: true, city, cost: check.cost };
   }
 
+  rewardResourceCapture(conqueror, x, y) {
+    try {
+      const deposit = this.resourceDeposits.find((site) => site.x === x && site.y === y);
+      if (!deposit || deposit.captureRewardGranted || conqueror.type === 'resource_guard') return;
+      deposit.captureRewardGranted = true;
+      conqueror.gold += RESOURCE_CAPTURE_BOUNTY;
+      this.recordGoldEarned(conqueror, RESOURCE_CAPTURE_BOUNTY);
+      this.recomputeFactionStats(conqueror);
+      if (conqueror.id === PLAYER_ID) {
+        this.pushFloatingText(x, y, `+${RESOURCE_CAPTURE_BOUNTY} złota`, '#ffe07d');
+        this.pushEvent(`Przejęto złoże (${RESOURCE_GUARD_NAMES[deposit.type]})! +${RESOURCE_CAPTURE_BOUNTY} złota.`, 'bounty');
+      }
+    } catch (error) {
+      console.error('Nie udało się rozliczyć podboju posterunku.', error);
+    }
+  }
+
   getDepositIncomeByOwner() {
     const incomeByOwner = new Map();
     for (const { type, x, y } of this.resourceDeposits) {
       const ownerId = this.ownerGrid[y * this.width + x];
-      if (ownerId > 0) incomeByOwner.set(ownerId, (incomeByOwner.get(ownerId) ?? 0) + RES_INCOME[type]);
+      const owner = ownerId > 0 ? this.factions.get(ownerId) : null;
+      if (owner && owner.type !== 'resource_guard') {
+        incomeByOwner.set(ownerId, (incomeByOwner.get(ownerId) ?? 0) + RES_INCOME[type]);
+      }
     }
     return incomeByOwner;
   }
 
   recomputeFactionStats(faction, depositIncome) {
     if (!faction) return;
+    if (faction.type === 'resource_guard') {
+      const deposit = this.resourceDeposits.find(({ x, y }) => x === faction.homeX && y === faction.homeY);
+      faction.maxSoldiers = RESOURCE_GUARD_SOLDIERS[deposit?.type] ?? faction.soldiers;
+      faction.maxPop = faction.maxSoldiers;
+      faction.maxWorkers = 0;
+      faction.goldPerSec = 0;
+      return;
+    }
     const mods = getTechModifiers(faction.techs);
     const cityBonuses = this.getFactionCityBonuses(faction);
     const hasCap = Boolean(faction.capital);
@@ -2510,6 +2580,9 @@ export class GameSimulation {
     if (!attacker || attacker.tileCount === 0) {
       return { ok: false, message: 'Brak terytorium' };
     }
+    if (attacker.type === 'resource_guard') {
+      return { ok: false, message: 'Posterunek tylko broni złoża' };
+    }
 
     const gx = Math.floor(clickX);
     const gy = Math.floor(clickY);
@@ -2635,7 +2708,7 @@ export class GameSimulation {
         attacker.soldiers = Math.max(0, attacker.soldiers - remainingTroops);
         this.recomputeFactionStats(attacker);
 
-        if (targetFaction && (attackerId === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
+        if (targetFaction && targetFaction.type !== 'resource_guard' && (attackerId === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
           this.diplomacy.markWar(attackerId, targetOwnerId, this.elapsedSeconds);
         }
 
@@ -2722,7 +2795,7 @@ export class GameSimulation {
     attacker.activeAttackCount += 1;
     this.recomputeFactionStats(attacker);
 
-    if (targetFaction && (attackerId === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
+    if (targetFaction && targetFaction.type !== 'resource_guard' && (attackerId === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
       this.diplomacy.markWar(attackerId, targetOwnerId, this.elapsedSeconds);
     }
 
@@ -2959,7 +3032,7 @@ export class GameSimulation {
       currentTargetOwner === attacker.id ? transport.targetOwnerId : currentTargetOwner;
     const targetFaction = targetOwnerId > 0 ? this.factions.get(targetOwnerId) : null;
 
-    if (targetFaction && (attacker.id === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
+    if (targetFaction && targetFaction.type !== 'resource_guard' && (attacker.id === PLAYER_ID || targetOwnerId === PLAYER_ID)) {
       this.diplomacy.markWar(attacker.id, targetOwnerId, this.elapsedSeconds);
     }
 
@@ -3490,6 +3563,9 @@ export class GameSimulation {
       return { mult: 1.0, slowMult: 1.0, source: null, fromX: x, fromY: y, isGarrison: false };
     }
 
+    if (defender.type === 'resource_guard') {
+      return { mult: RESOURCE_GUARD_DEFENSE, slowMult: 1.16, source: null, fromX: x, fromY: y, isGarrison: false };
+    }
     if (defender.type === 'garrison') {
       const r = (defender.homeRadius || 15) + 3;
       const dx = x - defender.homeX;
@@ -3876,6 +3952,7 @@ export class GameSimulation {
   }
 
   stepFactionEconomy(faction, tickDt, depositIncome) {
+    if (faction.type === 'resource_guard') return;
     this.recomputeFactionStats(faction, depositIncome);
 
     const totalPop = faction.soldiers + faction.workers;
@@ -4247,7 +4324,9 @@ export class GameSimulation {
           } else if (!cell.conqueror && neighborId > 0 &&
               !this.diplomacy.isAllied(victim.id, neighborId, this.elapsedSeconds)) {
             const neighbor = this.factions.get(neighborId);
-            if (neighbor && neighbor.tileCount > 0 && neighbor.type !== 'garrison') cell.conqueror = neighbor;
+            if (neighbor && neighbor.tileCount > 0 && neighbor.type !== 'garrison' && neighbor.type !== 'resource_guard') {
+              cell.conqueror = neighbor;
+            }
           }
         }
         if (cell.conqueror) queue.push(cell);
@@ -4502,7 +4581,9 @@ export class GameSimulation {
           const idx = y * this.width + x;
           if (occupied.has(idx) || grid[idx] === TERRAIN.WATER) continue;
           occupied.add(idx);
-          this.resourceDeposits.push({ type, x, y });
+          const restored = { type, x, y };
+          if (deposit.captureRewardGranted === true) restored.captureRewardGranted = true;
+          this.resourceDeposits.push(restored);
         }
       } catch (error) {
         console.error('Nie udało się odczytać złóż z zapisu.', error);
@@ -4679,7 +4760,7 @@ export class GameSimulation {
       for (let i = 0; i < payload.attacks.length; i += 1) {
         const rawA = payload.attacks[i];
         const attacker = this.factions.get(rawA.attackerId);
-        if (!attacker || attacker.tileCount <= 0 || rawA.troopsRemaining < 10) continue;
+        if (!attacker || attacker.tileCount <= 0 || attacker.type === 'resource_guard' || rawA.troopsRemaining < 10) continue;
         const isAllied = rawA.targetOwnerId > 0 && this.diplomacy.isAllied(rawA.attackerId, rawA.targetOwnerId, this.elapsedSeconds);
         const seeds = isAllied ? [] : this.collectTargetBorderSeeds(attacker, rawA.targetOwnerId, rawA.originX, rawA.originY);
         if (seeds.length === 0) {

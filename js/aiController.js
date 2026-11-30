@@ -30,7 +30,7 @@ export class AIController {
     this.factionOrder = [];
     this.cursor = 0;
     for (const faction of factionsMap.values()) {
-      if (faction.id !== PLAYER_ID) {
+      if (faction.id !== PLAYER_ID && faction.type !== 'resource_guard') {
         this.factionOrder.push(faction.id);
       }
     }
@@ -294,8 +294,8 @@ export class AIController {
         if (nation.tileCount < 300 || nation.soldiers < target.soldiers * 1.95) continue;
       }
 
-      const rel = sim.diplomacy.getRelation(nation.id, targetId);
-      const warBonus = rel.status === 'war' ? 0.4 : 0;
+      const rel = target.type === 'resource_guard' ? null : sim.diplomacy.getRelation(nation.id, targetId);
+      const warBonus = rel?.status === 'war' ? 0.4 : 0;
       const targetBusyBonus = target.activeAttackCount > 0 ? 0.18 : 0;
       const traitorBonus = sim.diplomacy.isTraitor(targetId, nowSec) ? 0.65 : 0;
       const ratio = nation.soldiers / Math.max(85, target.soldiers);
