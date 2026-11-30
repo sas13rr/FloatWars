@@ -38,7 +38,7 @@ import { FLAG_PALETTE, playerFlagImageSource } from './playerFlag.js';
 import { APP_VERSION, CHANGELOG_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
-import { AccountManager } from './accountManager.js';
+import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
   SaveManager,
@@ -57,6 +57,8 @@ const LONG_PRESS_MS = 450;
  *   -> Odliczanie (pulsujący radar spawnu) -> Aktywny Mecz (ekspansja, walka, budynki [1-4],
  *   Drzewko Badań [T], Dyplomacja pod PPM, cel 75% kontroli świata).
  */
+const SAVE_LOBBY_POLL_MS = 2500;
+
 class FloatWarsApp {
   constructor() {
     this.canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('map-canvas'));
@@ -187,6 +189,9 @@ class FloatWarsApp {
 
     // Pasek głosowania za zapisem meczu (Lobby mode: vote)
     this.saveVoteBar = document.getElementById('save-vote-bar');
+    this.saveVoteHome = this.saveVoteBar?.parentElement || null;
+    this.cloudLobbyBusy = false;
+    this.cloudLobbyPolling = false;
     this.saveVoteText = document.getElementById('save-vote-text');
     this.saveVoteYesBtn = document.getElementById('btn-save-vote-yes');
     this.saveVoteNoBtn = document.getElementById('btn-save-vote-no');
@@ -267,7 +272,7 @@ class FloatWarsApp {
     this.renderer = new MapRenderer(this.canvas);
     this.lobbyManager = new LobbyManager();
     this.accountManager = new AccountManager();
-    this.saveManager = new SaveManager();
+    this.saveManager = new SaveManager({ accountManager: this.accountManager });
     this.simulation = new GameSimulation();
     this.soundManager = new SoundManager();
     this.hud = new GameHud({
@@ -545,6 +550,9 @@ class FloatWarsApp {
     }
     this.bindPlayerFlagEditor();
     this.bindSoundAndChangelog();
+    if (this.saveManager.isCloudMode()) {
+      window.setInterval(() => this.pollCloudSaveLobby(), SAVE_LOBBY_POLL_MS);
+    }
     this.renderAccountState();
     this.renderLobbyAvailability();
     this.buildLobbyMapGrid();
@@ -919,6 +927,7 @@ class FloatWarsApp {
   }
 
   enterLobby(options) {
+    if (options.cloudStatus?.code !== this.cloudSaveRoomCode) this.leaveCloudSaveLobby();
     this.cancelPublicSearch();
     this.cancelSaveVote();
     this.cancelSpeedVote();
@@ -934,6 +943,8 @@ class FloatWarsApp {
     this.playerSpawn = null;
     this.renderLobbyState();
     this.setAppState('lobby');
+    if (options.cloudStatus) this.applyCloudLobbyStatus(lobby, options.cloudStatus);
+    else this.pollCloudSaveLobby();
     if (this.currentMapData) {
       this.camera.fitToViewport(true);
       this.needsRender = true;
@@ -1500,6 +1511,7 @@ class FloatWarsApp {
   }
 
   returnToMainMenu() {
+    this.leaveCloudSaveLobby();
     this.cancelPublicSearch();
     this.cancelSaveVote();
     this.cancelSpeedVote();
@@ -1560,6 +1572,13 @@ class FloatWarsApp {
       this.authSubmitBtn.textContent = this.authMode === 'register' ? 'Utwórz konto' : 'Zaloguj się';
     }
     if (this.authPasswordInput) {
+      const cloudRegistration = this.authMode === 'register' && this.accountManager.isCloudMode();
+      this.authPasswordInput.minLength = cloudRegistration ? CLOUD_PASSWORD_MIN_LENGTH : 4;
+      const passwordLabel = this.authPasswordInput.labels?.[0];
+      if (passwordLabel) {
+        passwordLabel.textContent = cloudRegistration
+          ? `Hasło (min. ${CLOUD_PASSWORD_MIN_LENGTH} znaków)` : 'Hasło (min. 4 znaki)';
+      }
       this.authPasswordInput.autocomplete =
         this.authMode === 'register' ? 'new-password' : 'current-password';
     }
@@ -1625,7 +1644,7 @@ class FloatWarsApp {
     this.escSaveFeedback.hidden = !message;
   }
 
-  async executeAccountSave() {
+  async executeAccountSave({ yesPlayerIds = [] } = {}) {
     if (!this.simulation.active) return { ok: false };
     const session = this.accountManager.getSession();
     if (!session || !session.login) {
@@ -1639,7 +1658,10 @@ class FloatWarsApp {
     try {
       const lobby = this.lobbyManager.getActiveLobby();
       const record = serializeMatchState(this.simulation, { lobby });
-      const res = await this.saveManager.saveMatch(session.login, record);
+      const room = this.saveManager.isCloudMode() && record.mode === 'lobby'
+        ? await this.ensureCloudSaveLobby(lobby) : null;
+      const res = room && !room.ok ? room
+        : await this.saveManager.saveMatch(session.login, record, null, { lobby, yesPlayerIds });
       if (!res.ok) {
         this.setSaveFeedback(res.error || 'Nie udało się zapisać meczu.', true);
         return res;
@@ -1668,50 +1690,185 @@ class FloatWarsApp {
     this.executeAccountSave();
   }
 
-  startSaveVote() {
+  async ensureCloudSaveLobby(lobby) {
+    const { code, isHost, settings } = lobby;
+    const { saveMode, maxPlayers } = settings;
+    const key = `${code}:${saveMode}:${maxPlayers}`;
+    if (!isHost || lobby.cloudSettingsKey === key) return this.saveManager.getLobbyStatus(code);
+    const result = await this.saveManager.hostLobby(lobby);
+    if (result.ok && lobby.code === code && result.data?.save_mode === saveMode) lobby.cloudSettingsKey = key;
+    return result;
+  }
+
+  async pollCloudSaveLobby() {
+    if (this.cloudLobbyBusy || this.cloudLobbyPolling || !this.saveManager.isCloudMode()) return;
+    if (!['lobby', 'countdown', 'running'].includes(this.state) || !this.accountManager.isLoggedIn()) return;
     const lobby = this.lobbyManager.getActiveLobby();
-    const total = Math.max(1, lobby?.players?.length || 1);
-    this.activeSaveVote = {
-      yes: 0,
-      total,
-    };
-    if (this.saveVoteText) {
-      this.saveVoteText.textContent = `Głosowanie za zapisem meczu: 0/${total}`;
+    if (!lobby || lobby.mode === 'solo') return;
+
+    const code = lobby.code;
+    try {
+      this.cloudLobbyPolling = true;
+      const result = await this.ensureCloudSaveLobby(lobby);
+      if (result.ok && !this.cloudLobbyBusy && lobby.code === code) {
+        this.applyCloudLobbyStatus(lobby, result.data);
+      }
+    } catch (error) {
+      console.warn('Nie udało się odświeżyć Lobby.', error);
+    } finally {
+      this.cloudLobbyPolling = false;
     }
-    if (this.saveVoteBar) {
-      this.saveVoteBar.hidden = false;
+  }
+
+  leaveCloudSaveLobby() {
+    const code = this.cloudSaveRoomCode;
+    this.cloudSaveRoomCode = null;
+    if (code && this.saveManager.isCloudMode()) this.saveManager.leaveLobby(code);
+  }
+
+  applyCloudLobbyStatus(lobby, data) {
+    try {
+      if (this.lobbyManager.getActiveLobby() !== lobby || data?.code !== lobby.code) return;
+      if (!['lobby', 'countdown', 'running'].includes(this.state)) return;
+      const localId = this.accountManager.getSession()?.userId;
+      if (!localId || !data.players.some((player) => player.id === localId)) return;
+      this.cloudSaveRoomCode = data.code;
+
+      const roster = data.players.map((player) => ({
+        id: player.id, nick: player.nick, isHost: player.id === data.host_id, isLocal: player.id === localId,
+      }));
+      const playersChanged = JSON.stringify(lobby.players) !== JSON.stringify(roster);
+      const oldMode = lobby.settings.saveMode;
+      if (!lobby.isHost) lobby.settings.saveMode = data.save_mode;
+      if (playersChanged) lobby.players = roster;
+      if (this.state === 'lobby' && (playersChanged || oldMode !== lobby.settings.saveMode)) this.renderLobbyState();
+
+      const vote = data.vote;
+      if (vote?.status === 'pending' && vote.eligible) {
+        this.activeSaveVote = { ...vote, cloud: true, code: data.code };
+        this.renderSaveVote(`Głosowanie za zapisem meczu: ${vote.yes}/${vote.total}`, vote.voted);
+      } else if (this.activeSaveVote?.cloud) {
+        const accepted = vote?.status === 'approved' && vote.id === this.activeSaveVote.id;
+        this.finishSaveVote(accepted);
+      }
+    } catch (error) {
+      console.warn('Nie udało się zaktualizować głosowania o zapis.', error);
+    }
+  }
+
+  renderSaveVote(message, voted = false) {
+    if (this.saveVoteText) this.saveVoteText.textContent = message;
+    if (this.saveVoteYesBtn) this.saveVoteYesBtn.disabled = voted;
+    if (this.saveVoteNoBtn) this.saveVoteNoBtn.disabled = voted;
+    if (!this.saveVoteBar) return;
+    const waiting = this.state !== 'running';
+    const panel = this.state === 'lobby' ? document.getElementById('lobby-overlay')?.firstElementChild : null;
+    const target = panel || this.saveVoteHome;
+    if (target && this.saveVoteBar.parentElement !== target) target.appendChild(this.saveVoteBar);
+    this.saveVoteBar.style.position = panel ? 'static' : '';
+    this.saveVoteBar.style.transform = panel ? 'none' : '';
+    this.saveVoteBar.style.pointerEvents = panel ? 'auto' : '';
+    this.saveVoteBar.hidden = waiting && !panel;
+  }
+
+  finishSaveVote(approved, error = null) {
+    this.cancelSaveVote();
+    const message = error || (approved ? 'Zapisano mecz po głosowaniu.' : 'Nie uzyskano większości za zapisem meczu.');
+    if (this.state === 'running') {
+      this.simulation.pushEvent(message, approved ? 'info' : 'warn');
+      this.hud.sync(this.simulation, this.placementMode, true);
+    } else if (this.state === 'lobby') {
+      this.renderSaveVote(message, true);
+      window.setTimeout(() => {
+        if (!this.activeSaveVote && this.saveVoteText?.textContent === message && this.saveVoteBar) {
+          this.saveVoteBar.hidden = true;
+        }
+      }, 4000);
+    }
+  }
+
+  async startSaveVote() {
+    const lobby = this.lobbyManager.getActiveLobby();
+    if (!lobby || this.cloudLobbyBusy) return;
+    try {
+      if (this.saveManager.isCloudMode()) {
+        const session = this.accountManager.getSession();
+        if (!session) {
+          this.finishSaveVote(false, 'Zaloguj się, aby rozpocząć głosowanie o zapis.');
+          return;
+        }
+        this.cloudLobbyBusy = true;
+        const code = lobby.code;
+        const room = await this.ensureCloudSaveLobby(lobby);
+        if (this.lobbyManager.getActiveLobby() !== lobby || lobby.code !== code) return;
+        if (!room.ok) {
+          this.finishSaveVote(false, room.error);
+          return;
+        }
+        this.applyCloudLobbyStatus(lobby, room.data);
+        const snapshot = serializeMatchState(this.simulation, { lobby });
+        const result = await this.saveManager.startLobbySaveVote(session.login, snapshot, lobby);
+        if (this.lobbyManager.getActiveLobby() !== lobby || lobby.code !== code) return;
+        if (result.ok) this.applyCloudLobbyStatus(lobby, result.data);
+        else this.finishSaveVote(false, result.error);
+        return;
+      }
+
+      const eligible = new Set(lobby.players.map((player) => player.id));
+      this.activeSaveVote = { eligible, decisions: new Map() };
+      this.renderSaveVote(`Głosowanie za zapisem meczu: 0/${eligible.size}`);
+    } catch {
+      this.finishSaveVote(false, 'Nie udało się rozpocząć głosowania o zapis.');
+    } finally {
+      this.cloudLobbyBusy = false;
     }
   }
 
   async handleSaveVoteDecision(approve) {
-    if (!this.activeSaveVote) return;
-    if (!approve) {
-      this.cancelSaveVote();
-      this.simulation.pushEvent('Głosowanie za zapisem meczu zostało odrzucone.', 'warn');
-      this.hud.sync(this.simulation, this.placementMode, true);
-      return;
-    }
+    const vote = this.activeSaveVote;
+    if (!vote || this.cloudLobbyBusy) return;
+    try {
+      if (vote.cloud) {
+        if (vote.voted) return;
+        this.cloudLobbyBusy = true;
+        this.renderSaveVote(`Głosowanie za zapisem meczu: ${vote.yes}/${vote.total}`, true);
+        const lobby = this.lobbyManager.getActiveLobby();
+        const result = await this.saveManager.castLobbySaveVote(vote.code, vote.id, approve);
+        if (this.lobbyManager.getActiveLobby() !== lobby || lobby?.code !== vote.code) return;
+        if (result.ok) this.applyCloudLobbyStatus(lobby, result.data);
+        else {
+          this.simulation.pushEvent(result.error, 'warn');
+          this.renderSaveVote(`${result.error} ${vote.yes}/${vote.total}`);
+        }
+        return;
+      }
 
-    this.activeSaveVote.yes = this.activeSaveVote.total;
-    if (this.saveVoteText) {
-      this.saveVoteText.textContent = `Głosowanie za zapisem meczu: ${this.activeSaveVote.yes}/${this.activeSaveVote.total} — Zapisywanie...`;
-    }
-    const res = await this.executeAccountSave();
-    this.cancelSaveVote();
-    if (!res.ok) {
-      this.showSpawnError(
-        'Zaloguj się na konto, aby zapisać głosowany mecz (lub eksportuj .floatwars)',
-        window.innerWidth * 0.5,
-        112
-      );
+      const lobby = this.lobbyManager.getActiveLobby();
+      const localId = lobby?.players.find((player) => player.isLocal)?.id;
+      if (!vote.eligible.has(localId) || vote.decisions.has(localId)) return;
+      vote.decisions.set(localId, approve);
+      const yesPlayerIds = [...vote.decisions].filter(([, yes]) => yes).map(([id]) => id);
+      const total = vote.eligible.size;
+      if (yesPlayerIds.length * 2 > total) {
+        this.renderSaveVote(`Głosowanie za zapisem meczu: ${yesPlayerIds.length}/${total} — Zapisywanie…`, true);
+        const result = await this.executeAccountSave({ yesPlayerIds });
+        if (this.activeSaveVote === vote) this.cancelSaveVote();
+        if (!result.ok) this.finishSaveVote(false, result.error);
+      } else if ((vote.decisions.size - yesPlayerIds.length) * 2 >= total) {
+        this.finishSaveVote(false);
+      } else {
+        this.renderSaveVote(`Głosowanie za zapisem meczu: ${yesPlayerIds.length}/${total}`, true);
+      }
+    } catch {
+      this.finishSaveVote(false, 'Nie udało się zapisać głosu.');
+    } finally {
+      this.cloudLobbyBusy = false;
     }
   }
 
   cancelSaveVote() {
     this.activeSaveVote = null;
-    if (this.saveVoteBar) {
-      this.saveVoteBar.hidden = true;
-    }
+    if (this.saveVoteBar) this.saveVoteBar.hidden = true;
   }
 
   // --- Prędkość gry: Solo na żywo (0.5×–8×) oraz Głosowanie większościowe (>50%, auto-pauza 15s, cooldown 120s) w Lobby ---
@@ -1979,6 +2136,8 @@ class FloatWarsApp {
 
   async refreshSavesList() {
     if (!this.loadSavesList) return;
+    const requestId = (this.saveListRequestId ?? 0) + 1;
+    this.saveListRequestId = requestId;
     this.loadSavesList.textContent = '';
 
     const session = this.accountManager.getSession();
@@ -1997,6 +2156,7 @@ class FloatWarsApp {
     this.setLoadStatus('Wczytywanie zapisów konta...', false);
     const modeFilter = this.loadFilter === 'all' ? null : this.loadFilter;
     const res = await this.saveManager.listSaves(session.login, { mode: modeFilter });
+    if (requestId !== this.saveListRequestId || session.login !== this.accountManager.getSession()?.login) return;
     if (!res.ok) {
       this.setLoadStatus(res.error || 'Błąd odczytu listy zapisów.', true);
       return;
@@ -2071,7 +2231,11 @@ class FloatWarsApp {
       delBtn.className = 'code-action-btn';
       delBtn.textContent = 'Usuń';
       delBtn.addEventListener('click', async () => {
-        await this.saveManager.deleteSave(session.login, save.id);
+        const result = await this.saveManager.deleteSave(session.login, save.id);
+        if (!result.ok) {
+          this.setLoadStatus(result.error || 'Nie udało się usunąć zapisu.', true);
+          return;
+        }
         await this.refreshSavesList();
       });
 
@@ -2749,7 +2913,7 @@ class FloatWarsApp {
       }
     });
 
-    this.joinCodeForm?.addEventListener('submit', (e) => {
+    this.joinCodeForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!isCloudConfigured() || !this.joinCodeInput) return;
       const code = sanitizeRoomCode(this.joinCodeInput.value);
@@ -2767,7 +2931,26 @@ class FloatWarsApp {
       if (this.joinCodeError) {
         this.joinCodeError.hidden = true;
       }
-      this.enterLobby({ mode: 'join', code, visibility: 'private' });
+      const submit = this.joinCodeForm.querySelector('button[type="submit"]');
+      try {
+        if (submit) submit.disabled = true;
+        const result = await this.saveManager.joinLobby(code);
+        if (!result.ok) {
+          if (this.joinCodeError) {
+            this.joinCodeError.textContent = result.error;
+            this.joinCodeError.hidden = false;
+          }
+          return;
+        }
+        this.enterLobby({ mode: 'join', code, visibility: 'private', cloudStatus: result.data });
+      } catch {
+        if (this.joinCodeError) {
+          this.joinCodeError.textContent = 'Nie udało się dołączyć do pokoju.';
+          this.joinCodeError.hidden = false;
+        }
+      } finally {
+        if (submit) submit.disabled = false;
+      }
     });
 
     this.cancelSearchBtn?.addEventListener('click', () => {
@@ -2790,7 +2973,13 @@ class FloatWarsApp {
     });
 
     this.rerollCodeBtn?.addEventListener('click', () => {
+      const lobby = this.lobbyManager.getActiveLobby();
+      const oldCode = lobby?.code;
       this.lobbyManager.rerollRoomCode();
+      if (lobby?.code !== oldCode) {
+        this.leaveCloudSaveLobby();
+        this.pollCloudSaveLobby();
+      }
       this.renderLobbyState();
     });
 

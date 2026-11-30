@@ -1,7 +1,7 @@
 import {
   SUPABASE_URL,
   SUPABASE_ANON_KEY,
-  CLOUD_TABLES,
+  getBrowserStorage,
   isCloudConfigured,
   getCloudStatusInfo,
   buildSupabaseHeaders,
@@ -19,6 +19,8 @@ const STORAGE_KEYS = Object.freeze({
   session: 'floatwars.session.v1',
 });
 
+const CLOUD_SESSION_KEY = 'floatwars.account.cloud-session.v1';
+export const CLOUD_PASSWORD_MIN_LENGTH = 6;
 const LOGIN_REGEX = /^[a-zA-Z0-9_.-]{3,20}$/;
 
 export function normalizeLogin(rawLogin) {
@@ -64,15 +66,17 @@ export async function hashPassword(login, password) {
 
 export class AccountManager {
   constructor({
-    storage = typeof window !== 'undefined' ? window.localStorage : null,
+    storage = getBrowserStorage(),
     fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
     supabaseUrl = SUPABASE_URL,
     supabaseAnonKey = SUPABASE_ANON_KEY,
   } = {}) {
     this.storage = storage;
     this.fetchImpl = fetchImpl;
-    this.supabaseUrl = supabaseUrl;
-    this.supabaseAnonKey = supabaseAnonKey;
+    this.supabaseUrl = String(supabaseUrl ?? '').trim().replace(/\/+$/, '');
+    this.supabaseAnonKey = String(supabaseAnonKey ?? '').trim();
+    this.sessionKey = this.isCloudMode() ? `${CLOUD_SESSION_KEY}:${this.supabaseUrl}` : STORAGE_KEYS.session;
+    this.refreshingSession = null;
     this.session = this.loadSession();
   }
 
@@ -85,7 +89,9 @@ export class AccountManager {
   }
 
   getSession() {
-    return this.session ? { ...this.session } : null;
+    if (!this.session) return null;
+    const { login, loginKey, loggedInAt, userId } = this.session;
+    return userId ? { login, loginKey, loggedInAt, userId } : { login, loginKey, loggedInAt };
   }
 
   isLoggedIn() {
@@ -95,10 +101,14 @@ export class AccountManager {
   loadSession() {
     if (!this.storage) return null;
     try {
-      const raw = this.storage.getItem(STORAGE_KEYS.session);
+      const raw = this.storage.getItem(this.sessionKey);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.login === 'string' && LOGIN_REGEX.test(parsed.login)) {
+        if (this.isCloudMode()) {
+          return parsed.userId && parsed.accessToken && parsed.refreshToken && Number.isFinite(parsed.expiresAt)
+            ? parsed : null;
+        }
         return {
           login: parsed.login,
           loginKey: parsed.login.toLowerCase(),
@@ -116,9 +126,9 @@ export class AccountManager {
     if (!this.storage) return;
     try {
       if (session) {
-        this.storage.setItem(STORAGE_KEYS.session, JSON.stringify(session));
+        this.storage.setItem(this.sessionKey, JSON.stringify(session));
       } else {
-        this.storage.removeItem(STORAGE_KEYS.session);
+        this.storage.removeItem(this.sessionKey);
       }
     } catch {
       // Ignoruj błędy localStorage
@@ -145,103 +155,148 @@ export class AccountManager {
     }
   }
 
+  async authRequest(path, body, token = null) {
+    const headers = buildSupabaseHeaders(this.supabaseAnonKey);
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await this.fetchImpl(`${this.supabaseUrl}${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    return { status: res.status, ok: res.ok, data };
+  }
+
+  toCloudSession(data, login) {
+    if (!data?.user?.id || !data.access_token || !data.refresh_token || !(data.expires_in > 0)) return null;
+    return {
+      login,
+      loginKey: login.toLowerCase(),
+      loggedInAt: Date.now(),
+      userId: data.user.id,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
+      expiresAt: Date.now() + Number(data.expires_in) * 1000,
+    };
+  }
+
+  async signInToCloud(check, register = false) {
+    try {
+      if (register && check.password.length < CLOUD_PASSWORD_MIN_LENGTH) {
+        return { ok: false, error: `Hasło do konta w chmurze musi mieć co najmniej ${CLOUD_PASSWORD_MIN_LENGTH} znaków.` };
+      }
+
+      const hex = Array.from(check.loginKey, (char) => char.charCodeAt(0).toString(16)).join('');
+      const email = `u${hex}@login.floatwars.example`;
+      const path = register ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password';
+      const { ok, status, data } = await this.authRequest(path, { email, password: check.password });
+      if (!ok) {
+        if (status === 429) return { ok: false, error: 'Zbyt wiele prób. Spróbuj ponownie za chwilę.' };
+        if (data?.error_code === 'user_already_exists' || data?.error_code === 'email_exists') {
+          return { ok: false, error: 'Taki login jest już zajęty.' };
+        }
+        const error = status < 500 && !register
+          ? 'Nieprawidłowy login lub hasło.'
+          : 'Nie udało się połączyć z kontem w chmurze. Sprawdź ustawienia Supabase Auth.';
+        return { ok: false, error };
+      }
+
+      const session = this.toCloudSession(data, check.login);
+      if (!session) {
+        return { ok: false, error: 'Kontakt z Supabase działa. Wyłącz potwierdzanie adresu e-mail w Supabase Auth.' };
+      }
+      const profile = await this.authRequest('/rest/v1/rpc/fw_register_profile', { p_login: check.login }, session.accessToken);
+      if (!profile.ok || typeof profile.data !== 'string' || !LOGIN_REGEX.test(profile.data)) {
+        return { ok: false, error: 'Nie udało się wczytać profilu w chmurze. Sprawdź konfigurację bazy FloatWars.' };
+      }
+
+      session.login = profile.data;
+      this.persistSession(session);
+      return { ok: true, session: this.getSession() };
+    } catch {
+      return { ok: false, error: 'Brak połączenia z Supabase. Spróbuj ponownie.' };
+    }
+  }
+
+  async getCloudSession() {
+    const current = this.session;
+    if (!this.isCloudMode() || !current?.accessToken) return null;
+
+    if (current.expiresAt <= Date.now() + 30_000) {
+      if (!this.refreshingSession || this.refreshingSession.session !== current) {
+        this.refreshingSession = { session: current, promise: this.refreshCloudSession(current) };
+      }
+      await this.refreshingSession.promise;
+    }
+    const session = this.session;
+    if (session?.userId !== current.userId || session.expiresAt <= Date.now()) return null;
+    return { userId: session.userId, accessToken: session.accessToken, loginKey: session.loginKey };
+  }
+
+  async refreshCloudSession(current) {
+    try {
+      const { ok, status, data } = await this.authRequest('/auth/v1/token?grant_type=refresh_token', {
+        refresh_token: current.refreshToken,
+      });
+      if (this.session !== current) return;
+      const refreshed = ok ? this.toCloudSession(data, current.login) : null;
+      if (refreshed?.userId === current.userId) this.persistSession(refreshed);
+      else if (status === 400 || status === 401 || status === 403) this.persistSession(null);
+    } catch {
+      // Zachowaj bieżącą sesję podczas przejściowej utraty połączenia.
+    } finally {
+      if (this.refreshingSession?.session === current) this.refreshingSession = null;
+    }
+  }
+
   async register(rawLogin, rawPassword) {
     const check = validateCredentials(rawLogin, rawPassword);
     if (!check.ok) return { ok: false, error: check.error };
+    if (this.isCloudMode()) return this.signInToCloud(check, true);
 
-    const passwordHash = await hashPassword(check.login, check.password);
-
-    if (this.isCloudMode()) {
-      const base = this.supabaseUrl.replace(/\/+$/, '');
-      const checkUrl = `${base}/rest/v1/${CLOUD_TABLES.accounts}?select=login&login=eq.${encodeURIComponent(check.loginKey)}`;
-      const existingRes = await this.fetchImpl(checkUrl, {
-        method: 'GET',
-        headers: buildSupabaseHeaders(this.supabaseAnonKey),
-      });
-      if (!existingRes.ok) {
-        return { ok: false, error: 'Błąd połączenia z chmurą podczas weryfikacji loginu.' };
-      }
-      const existing = await existingRes.json();
-      if (Array.isArray(existing) && existing.length > 0) {
-        return { ok: false, error: 'Taki login jest już zajęty.' };
-      }
-
-      const insertRes = await this.fetchImpl(`${base}/rest/v1/${CLOUD_TABLES.accounts}`, {
-        method: 'POST',
-        headers: buildSupabaseHeaders(this.supabaseAnonKey, { Prefer: 'return=minimal' }),
-        body: JSON.stringify({
-          login: check.loginKey,
-          password_hash: passwordHash,
-        }),
-      });
-      if (!insertRes.ok) {
-        return { ok: false, error: 'Nie udało się utworzyć konta w chmurze.' };
-      }
-    } else {
+    try {
       const accounts = this.readLocalAccounts();
-      if (accounts[check.loginKey]) {
+      if (Object.hasOwn(accounts, check.loginKey)) {
         return { ok: false, error: 'Konto o takim loginie już istnieje.' };
       }
-      accounts[check.loginKey] = {
+      const account = {
         login: check.login,
         loginKey: check.loginKey,
-        passwordHash,
+        passwordHash: await hashPassword(check.login, check.password),
         createdAt: new Date().toISOString(),
       };
-      this.writeLocalAccounts(accounts);
+      this.writeLocalAccounts({ ...accounts, [check.loginKey]: account });
+      return this.startLocalSession(check.login, check.loginKey);
+    } catch {
+      return { ok: false, error: 'Nie udało się utworzyć konta lokalnego.' };
     }
-
-    const session = {
-      login: check.login,
-      loginKey: check.loginKey,
-      loggedInAt: Date.now(),
-    };
-    this.persistSession(session);
-    return { ok: true, session };
   }
 
   async login(rawLogin, rawPassword) {
     const check = validateCredentials(rawLogin, rawPassword);
     if (!check.ok) return { ok: false, error: check.error };
+    if (this.isCloudMode()) return this.signInToCloud(check);
 
-    const passwordHash = await hashPassword(check.login, check.password);
-    let displayLogin = check.login;
-
-    if (this.isCloudMode()) {
-      const base = this.supabaseUrl.replace(/\/+$/, '');
-      const url = `${base}/rest/v1/${CLOUD_TABLES.accounts}?select=login,password_hash&login=eq.${encodeURIComponent(check.loginKey)}`;
-      const res = await this.fetchImpl(url, {
-        method: 'GET',
-        headers: buildSupabaseHeaders(this.supabaseAnonKey),
-      });
-      if (!res.ok) {
-        return { ok: false, error: 'Błąd połączenia z chmurą podczas logowania.' };
-      }
-      const rows = await res.json();
-      const row = Array.isArray(rows) ? rows[0] : null;
-      if (!row || row.password_hash !== passwordHash) {
+    try {
+      const record = this.readLocalAccounts()[check.loginKey];
+      if (!record || record.passwordHash !== await hashPassword(check.login, check.password)) {
         return { ok: false, error: 'Nieprawidłowy login lub hasło.' };
       }
-      displayLogin = check.login;
-    } else {
-      const accounts = this.readLocalAccounts();
-      const record = accounts[check.loginKey];
-      if (!record || record.passwordHash !== passwordHash) {
-        return { ok: false, error: 'Nieprawidłowy login lub hasło.' };
-      }
-      displayLogin = record.login || check.login;
+      return this.startLocalSession(record.login || check.login, check.loginKey);
+    } catch {
+      return { ok: false, error: 'Nie udało się zalogować na konto lokalne.' };
     }
+  }
 
-    const session = {
-      login: displayLogin,
-      loginKey: check.loginKey,
-      loggedInAt: Date.now(),
-    };
+  startLocalSession(login, loginKey) {
+    const session = { login, loginKey, loggedInAt: Date.now() };
     this.persistSession(session);
     return { ok: true, session };
   }
 
   logout() {
+    const token = this.session?.accessToken;
     this.persistSession(null);
+    if (token) this.authRequest('/auth/v1/logout?scope=local', {}, token).catch(() => {});
   }
 }

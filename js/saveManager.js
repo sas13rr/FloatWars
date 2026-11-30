@@ -4,6 +4,7 @@ import {
   CLOUD_TABLES,
   isCloudConfigured,
   buildSupabaseHeaders,
+  getBrowserStorage,
 } from './cloudConfig.js';
 import { getMapConfigById } from './mapsConfig.js';
 
@@ -227,15 +228,17 @@ function generateSaveId(mode = 'solo') {
 
 export class SaveManager {
   constructor({
-    storage = typeof window !== 'undefined' ? window.localStorage : null,
+    storage = getBrowserStorage(),
     fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
     supabaseUrl = SUPABASE_URL,
     supabaseAnonKey = SUPABASE_ANON_KEY,
+    accountManager = null,
   } = {}) {
     this.storage = storage;
     this.fetchImpl = fetchImpl;
-    this.supabaseUrl = supabaseUrl;
-    this.supabaseAnonKey = supabaseAnonKey;
+    this.supabaseUrl = String(supabaseUrl ?? '').trim().replace(/\/+$/, '');
+    this.supabaseAnonKey = String(supabaseAnonKey ?? '').trim();
+    this.accountManager = accountManager;
   }
 
   isCloudMode() {
@@ -267,26 +270,95 @@ export class SaveManager {
     return clean || '__guest__';
   }
 
+  async cloudRequest(path, { method = 'POST', body, prefer, ownerKey } = {}) {
+    try {
+      const session = await this.accountManager?.getCloudSession();
+      if (!session || (ownerKey && session.loginKey !== ownerKey)) {
+        return { ok: false, error: 'Zaloguj się na konto w chmurze.' };
+      }
+      const headers = buildSupabaseHeaders(this.supabaseAnonKey, {
+        Authorization: `Bearer ${session.accessToken}`,
+      });
+      if (prefer) headers.Prefer = prefer;
+      const res = await this.fetchImpl(`${this.supabaseUrl}/rest/v1/${path}`, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok) return { ok: true, data, storage: 'cloud' };
+      const errors = {
+        room_unavailable: 'Pokój nie istnieje lub nie masz do niego dostępu.',
+        room_full: 'Pokój jest pełny.',
+        host_save_only: 'W trybie Host mecz może zapisać tylko gospodarz.',
+        vote_unavailable: 'Głosowanie nie jest już dostępne lub nie możesz w nim głosować.',
+        invalid_save: 'Serwer odrzucił nieprawidłowy zapis meczu.',
+      };
+      return { ok: false, error: errors[data?.message] || 'Nie udało się wykonać operacji w Supabase.' };
+    } catch {
+      return { ok: false, error: 'Brak połączenia z Supabase. Spróbuj ponownie.' };
+    }
+  }
+
+  hostLobby(lobby) {
+    return this.cloudRequest('rpc/fw_host_lobby', {
+      body: {
+        p_code: lobby.code,
+        p_save_mode: lobby.settings.saveMode === 'host' ? 'host' : 'vote',
+        p_max_players: Math.max(2, Number(lobby.settings.maxPlayers) || 2),
+      },
+    });
+  }
+
+  joinLobby(code) {
+    return this.cloudRequest('rpc/fw_join_lobby', { body: { p_code: code } });
+  }
+
+  leaveLobby(code) {
+    return this.cloudRequest('rpc/fw_leave_lobby', { body: { p_code: code } });
+  }
+
+  getLobbyStatus(code) {
+    return this.cloudRequest('rpc/fw_lobby_status', { body: { p_code: code } });
+  }
+
+  toCloudSave(record) {
+    return {
+      title: record.title,
+      map_id: record.mapId,
+      elapsed_seconds: record.elapsedSeconds,
+      control_pct: record.controlPct,
+      payload: record.payload,
+    };
+  }
+
+  startLobbySaveVote(ownerLogin, record, lobby) {
+    const check = validateSaveRecord(record);
+    if (!check.ok) return { ok: false, error: check.error };
+    if (record.mode !== 'lobby' || record.lobbyCode !== lobby?.code || lobby.settings.saveMode !== 'vote') {
+      return { ok: false, error: 'Głosowanie jest dostępne w aktywnym Lobby w trybie głosowania.' };
+    }
+    return this.cloudRequest('rpc/fw_start_save_vote', {
+      ownerKey: this.resolveOwnerKey(ownerLogin),
+      body: { p_code: lobby.code, p_save: this.toCloudSave(record) },
+    });
+  }
+
+  castLobbySaveVote(code, voteId, approve) {
+    return this.cloudRequest('rpc/fw_cast_save_vote', {
+      body: { p_code: code, p_vote_id: voteId, p_approve: approve },
+    });
+  }
+
   async listSaves(ownerLogin, { mode = null } = {}) {
     const ownerKey = this.resolveOwnerKey(ownerLogin);
 
     if (this.isCloudMode() && ownerKey !== '__guest__') {
-      const base = this.supabaseUrl.replace(/\/+$/, '');
-      let url = `${base}/rest/v1/${CLOUD_TABLES.saves}?select=id,owner_login,lobby_code,mode,title,map_id,elapsed_seconds,control_pct,payload,updated_at&owner_login=eq.${encodeURIComponent(ownerKey)}&order=updated_at.desc`;
-      if (mode === 'solo' || mode === 'lobby') {
-        url += `&mode=eq.${encodeURIComponent(mode)}`;
-      }
-      const res = await this.fetchImpl(url, {
-        method: 'GET',
-        headers: buildSupabaseHeaders(this.supabaseAnonKey),
-      });
-      if (!res.ok) {
-        return { ok: false, saves: [], error: 'Nie udało się pobrać listy zapisów z chmury.' };
-      }
-      const rows = await res.json();
-      const saves = (Array.isArray(rows) ? rows : []).map((r) => ({
+      let path = `${CLOUD_TABLES.saves}?select=id,lobby_code,mode,title,map_id,elapsed_seconds,control_pct,payload,updated_at&order=updated_at.desc`;
+      if (mode === 'solo' || mode === 'lobby') path += `&mode=eq.${mode}`;
+      const res = await this.cloudRequest(path, { method: 'GET', ownerKey });
+      if (!res.ok) return { ...res, saves: [] };
+      const saves = (Array.isArray(res.data) ? res.data : []).map((r) => ({
         id: r.id,
-        ownerLogin: r.owner_login,
+        ownerLogin: ownerKey,
         lobbyCode: r.lobby_code || null,
         mode: r.mode === 'lobby' ? 'lobby' : 'solo',
         title: r.title,
@@ -297,69 +369,78 @@ export class SaveManager {
         updatedAt: r.updated_at,
         payload: r.payload,
       }));
-      return { ok: true, saves };
+      return { ok: true, saves, storage: 'cloud' };
     }
 
     const store = this.readLocalStore();
     const list = Array.isArray(store[ownerKey]) ? store[ownerKey] : [];
     const filtered = mode ? list.filter((item) => item.mode === mode) : list;
     filtered.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-    return { ok: true, saves: filtered };
+    return { ok: true, saves: filtered, storage: 'local' };
   }
 
-  async saveMatch(ownerLogin, serializedRecord, existingId = null) {
-    const check = validateSaveRecord(serializedRecord);
-    if (!check.ok) return { ok: false, error: check.error };
+  async saveMatch(ownerLogin, serializedRecord, existingId = null, { lobby = null, yesPlayerIds = [] } = {}) {
+    try {
+      const check = validateSaveRecord(serializedRecord);
+      if (!check.ok) return { ok: false, error: check.error };
 
-    const ownerKey = this.resolveOwnerKey(ownerLogin);
-    const saveId = existingId || generateSaveId(serializedRecord.mode);
-    const updatedAt = new Date().toISOString();
+      const ownerKey = this.resolveOwnerKey(ownerLogin);
+      const cloud = this.isCloudMode() && ownerKey !== '__guest__';
+      const record = {
+        ...serializedRecord,
+        id: existingId || generateSaveId(serializedRecord.mode),
+        ownerLogin: ownerKey,
+        updatedAt: new Date().toISOString(),
+      };
 
-    const record = {
-      ...serializedRecord,
-      id: saveId,
-      ownerLogin: ownerKey,
-      updatedAt,
-    };
-
-    if (this.isCloudMode() && ownerKey !== '__guest__') {
-      const base = this.supabaseUrl.replace(/\/+$/, '');
-      const res = await this.fetchImpl(`${base}/rest/v1/${CLOUD_TABLES.saves}`, {
-        method: 'POST',
-        headers: buildSupabaseHeaders(this.supabaseAnonKey, {
-          Prefer: 'resolution=merge-duplicates,return=minimal',
-        }),
-        body: JSON.stringify({
-          id: record.id,
-          owner_login: ownerKey,
-          lobby_code: record.lobbyCode || null,
-          mode: record.mode,
-          title: record.title,
-          map_id: record.mapId,
-          elapsed_seconds: record.elapsedSeconds,
-          control_pct: record.controlPct,
-          payload: record.payload,
-          updated_at: updatedAt,
-        }),
-      });
-      if (!res.ok) {
-        return { ok: false, error: 'Nie udało się zapisać gry w chmurze.' };
+      if (record.mode === 'lobby') {
+        const room = lobby ?? (cloud ? null : record.payload.lobby);
+        if (!room || room.mode === 'solo' || record.lobbyCode !== room.code) {
+          return { ok: false, error: 'Zapis wymaga aktywnego Lobby.' };
+        }
+        const local = room.players.find((player) => player.isLocal);
+        if (room.settings.saveMode === 'host') {
+          if (!(lobby?.isHost ?? local?.isHost)) {
+            return { ok: false, error: 'Tylko Host może zapisać ten mecz.' };
+          }
+        } else {
+          const players = new Set(room.players.map((player) => player.id));
+          const yes = new Set(yesPlayerIds.filter((id) => players.has(id)));
+          // Dawne wywołanie lokalnego zapisu dla jednego gracza było jego zgodą.
+          if (!lobby && players.size === 1 && local) yes.add(local.id);
+          if (cloud || yes.size * 2 <= players.size) {
+            return { ok: false, error: 'Zapis wymaga ponad połowy ważnych głosów „Tak”.' };
+          }
+        }
       }
-      return { ok: true, record };
-    }
 
-    const store = this.readLocalStore();
-    const list = Array.isArray(store[ownerKey]) ? [...store[ownerKey]] : [];
-    const idx = list.findIndex((item) => item.id === saveId);
-    if (idx >= 0) {
-      list[idx] = record;
-    } else {
-      list.unshift(record);
+      if (cloud) {
+        const save = this.toCloudSave(record);
+        const res = record.mode === 'lobby'
+          ? await this.cloudRequest('rpc/fw_save_lobby', {
+              ownerKey, body: { p_code: record.lobbyCode, p_save: save },
+            })
+          : await this.cloudRequest(CLOUD_TABLES.saves, {
+              ownerKey,
+              prefer: 'resolution=merge-duplicates,return=minimal',
+              body: { ...save, id: record.id, mode: 'solo', updated_at: record.updatedAt },
+            });
+        if (!res.ok) return res;
+        if (record.mode === 'lobby') record.id = res.data;
+        return { ok: true, record, storage: 'cloud' };
+      }
+
+      const store = this.readLocalStore();
+      const list = Array.isArray(store[ownerKey]) ? [...store[ownerKey]] : [];
+      const idx = list.findIndex((item) => item.id === record.id);
+      if (idx >= 0) list[idx] = record;
+      else list.unshift(record);
+      store[ownerKey] = list.slice(0, 20);
+      this.writeLocalStore(store);
+      return { ok: true, record, storage: 'local' };
+    } catch (error) {
+      return { ok: false, error: error.message || 'Nie udało się zapisać gry.' };
     }
-    // Limituj lokalne zapisy na konto do 20 najnowszych, by nie przepełnić localStorage
-    store[ownerKey] = list.slice(0, 20);
-    this.writeLocalStore(store);
-    return { ok: true, record };
   }
 
   async deleteSave(ownerLogin, saveId) {
@@ -367,22 +448,19 @@ export class SaveManager {
     if (!saveId) return { ok: false, error: 'Brak ID zapisu.' };
 
     if (this.isCloudMode() && ownerKey !== '__guest__') {
-      const base = this.supabaseUrl.replace(/\/+$/, '');
-      const url = `${base}/rest/v1/${CLOUD_TABLES.saves}?id=eq.${encodeURIComponent(saveId)}&owner_login=eq.${encodeURIComponent(ownerKey)}`;
-      const res = await this.fetchImpl(url, {
-        method: 'DELETE',
-        headers: buildSupabaseHeaders(this.supabaseAnonKey),
+      return this.cloudRequest(`${CLOUD_TABLES.saves}?id=eq.${encodeURIComponent(saveId)}`, {
+        method: 'DELETE', ownerKey,
       });
-      if (!res.ok) {
-        return { ok: false, error: 'Nie udało się usunąć zapisu z chmury.' };
-      }
-      return { ok: true };
     }
 
-    const store = this.readLocalStore();
-    const list = Array.isArray(store[ownerKey]) ? store[ownerKey] : [];
-    store[ownerKey] = list.filter((item) => item.id !== saveId);
-    this.writeLocalStore(store);
-    return { ok: true };
+    try {
+      const store = this.readLocalStore();
+      const list = Array.isArray(store[ownerKey]) ? store[ownerKey] : [];
+      store[ownerKey] = list.filter((item) => item.id !== saveId);
+      this.writeLocalStore(store);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error.message || 'Nie udało się usunąć zapisu.' };
+    }
   }
 }
