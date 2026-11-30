@@ -1,5 +1,7 @@
 import {
+  RES_INCOME,
   TERRAIN,
+  generateResourceDeposits,
   computeDynamicPointCount,
   formatCityBonusLabel,
   generateRandomGarrisonCapitals,
@@ -349,6 +351,7 @@ export class GameSimulation {
     this.floatingTexts = [];
     this.combatTracers = [];
     this.capturedLandmarks = [];
+    this.resourceDeposits = [];
     this.usedLandmarkIds = new Set();
 
     this.diplomacy = new DiplomacyManager((idA, idB) => {
@@ -500,6 +503,7 @@ export class GameSimulation {
     this.floatingTexts = [];
     this.combatTracers = [];
     this.capturedLandmarks = [];
+    this.resourceDeposits = [];
     this.usedLandmarkIds.clear();
     this.enclaveCheckQueue.clear();
     this.enclaveSweepTick = 0;
@@ -671,6 +675,26 @@ export class GameSimulation {
 
     // 6. Rzadkie startowe Porty u przybrzeżnych szarych Botów (3–4 na małych/reg., 6–8 na Świat Wielka)
     const startingBotPorts = this.spawnStartingBotPorts();
+
+    try {
+      const garrisonZones = [];
+      for (const faction of this.factions.values()) {
+        if (faction.type === 'garrison') {
+          garrisonZones.push({ x: faction.homeX, y: faction.homeY, radius: faction.homeRadius + 0.35 });
+        }
+      }
+      this.resourceDeposits = generateResourceDeposits(this.mapData, {
+        playerCount,
+        nationCount: totalNationsSpawned,
+        botCount: spawnedBots,
+        totalLandPixels: this.totalLandPixels,
+      }, this.rng, garrisonZones);
+      for (const [ownerId, income] of this.getDepositIncomeByOwner()) {
+        this.recomputeFactionStats(this.factions.get(ownerId), income);
+      }
+    } catch (error) {
+      console.error('Nie udało się rozmieścić złóż.', error);
+    }
 
     // Zainicjalizuj kolejkę rotacyjną AI
     this.aiController.reset(this.factions);
@@ -2025,7 +2049,16 @@ export class GameSimulation {
     return { ok: true, city, cost: check.cost };
   }
 
-  recomputeFactionStats(faction) {
+  getDepositIncomeByOwner() {
+    const incomeByOwner = new Map();
+    for (const { type, x, y } of this.resourceDeposits) {
+      const ownerId = this.ownerGrid[y * this.width + x];
+      if (ownerId > 0) incomeByOwner.set(ownerId, (incomeByOwner.get(ownerId) ?? 0) + RES_INCOME[type]);
+    }
+    return incomeByOwner;
+  }
+
+  recomputeFactionStats(faction, depositIncome) {
     if (!faction) return;
     const mods = getTechModifiers(faction.techs);
     const cityBonuses = this.getFactionCityBonuses(faction);
@@ -2074,7 +2107,13 @@ export class GameSimulation {
       faction.growthPerSec = faction.soldierGrowthPerSec +
         computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult);
     }
-    faction.goldPerSec =
+    if (depositIncome === undefined) {
+      depositIncome = 0;
+      for (const { type, x, y } of this.resourceDeposits) {
+        if (this.ownerGrid[y * this.width + x] === faction.id) depositIncome += RES_INCOME[type];
+      }
+    }
+    faction.goldPerSec = depositIncome + (
       faction.type === 'garrison'
         ? 0
         : computeGoldPerSec(
@@ -2084,7 +2123,8 @@ export class GameSimulation {
             hasCap,
             mods.workerGoldMult * (1 + cityBonuses.goldPct),
             totalGrandCities
-          );
+          )
+    );
     faction.troops = faction.soldiers;
   }
 
@@ -3803,8 +3843,9 @@ export class GameSimulation {
     });
 
     this.runTickSubsystem('Ekonomia', () => {
+      const depositIncome = this.resourceDeposits.length > 0 ? this.getDepositIncomeByOwner() : null;
       for (const faction of this.factions.values()) {
-        if (faction.tileCount > 0) this.stepFactionEconomy(faction, tickDt);
+        if (faction.tileCount > 0) this.stepFactionEconomy(faction, tickDt, depositIncome?.get(faction.id) ?? 0);
       }
     });
 
@@ -3834,8 +3875,8 @@ export class GameSimulation {
     });
   }
 
-  stepFactionEconomy(faction, tickDt) {
-    this.recomputeFactionStats(faction);
+  stepFactionEconomy(faction, tickDt, depositIncome) {
+    this.recomputeFactionStats(faction, depositIncome);
 
     const totalPop = faction.soldiers + faction.workers;
     if (totalPop < faction.maxPop && faction.growthPerSec > 0) {
@@ -4385,6 +4426,7 @@ export class GameSimulation {
       playerControlPct: player ? this.getFactionControlPercent(player) : 0,
       stats: { ...this.stats },
       activeCapitals: (this.mapData?.capitals || []).map((c) => ({ ...c })),
+      resourceDeposits: this.resourceDeposits.map((deposit) => ({ ...deposit })),
       capturedLandmarks: this.capturedLandmarks.map((lm) => ({ ...lm })),
       usedLandmarkIds: Array.from(this.usedLandmarkIds),
       factions: factionsList,
@@ -4447,6 +4489,25 @@ export class GameSimulation {
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
+    this.resourceDeposits = [];
+    if (Array.isArray(payload.resourceDeposits)) {
+      try {
+        const occupied = new Set();
+        for (const deposit of payload.resourceDeposits) {
+          if (!deposit || !Object.hasOwn(RES_INCOME, deposit.type)) continue;
+          const { type, x, y } = deposit;
+          if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= this.width || y >= this.height) {
+            continue;
+          }
+          const idx = y * this.width + x;
+          if (occupied.has(idx) || grid[idx] === TERRAIN.WATER) continue;
+          occupied.add(idx);
+          this.resourceDeposits.push({ type, x, y });
+        }
+      } catch (error) {
+        console.error('Nie udało się odczytać złóż z zapisu.', error);
+      }
+    }
     this.capturedLandmarks = Array.isArray(payload.capturedLandmarks)
       ? payload.capturedLandmarks.map((lm) => ({ ...lm }))
       : [];

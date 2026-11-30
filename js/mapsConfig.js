@@ -20,6 +20,11 @@ export const TERRAIN = Object.freeze({
   PEAK: 5,
 });
 
+const RES_MIN_DIST = 45;
+export const RES_INCOME = Object.freeze({ coal: 3, oil: 7, gold: 9 });
+const RES_FACTORS = Object.freeze({ coal: 0.35, oil: 0.14, gold: 0.12 });
+const RES_LIMITS = Object.freeze({ coal: [3, 18], oil: [1, 7], gold: [1, 6] });
+
 export const PALETTE = Object.freeze({
   oceanDeep: [17, 38, 58],
   oceanMid: [22, 47, 71],
@@ -589,7 +594,7 @@ export function getMapConfigById(mapId) {
 
 /**
  * Wspólna funkcja pomocnicza (Cegła 5.5 -> Cegła 6): wyznacza dynamiczną liczbę losowych punktów
- * specjalnych (Garnizonów Miast, a w Cegle 6 również Kopalń Węgla) na podstawie uczestników meczu
+ * specjalnych (Garnizonów Miast i złóż) na podstawie uczestników meczu
  * z Lobby oraz powierzchni lądu danej mapy.
  *
  * Wzór bazowej siły meczu:
@@ -632,6 +637,51 @@ export function computeDynamicPointCount(
   }
 
   return Math.max(minCount, Math.min(areaCap, rawCount));
+}
+
+export function generateResourceDeposits(mapData, matchConfig, rng, garrisonZones = []) {
+  const { grid, width } = mapData;
+  const highGround = [];
+  const plains = [];
+  const coast = [];
+  for (let idx = 0; idx < grid.length; idx += 1) {
+    const terrain = grid[idx];
+    if (terrain >= TERRAIN.HIGHLAND) highGround.push(idx);
+    else if (terrain === TERRAIN.LAND) plains.push(idx);
+    else if (terrain === TERRAIN.COAST) coast.push(idx);
+  }
+
+  const deposits = [];
+  const minDistSq = RES_MIN_DIST * RES_MIN_DIST;
+  const takePoint = (pool) => {
+    while (pool.length > 0) {
+      const pos = Math.floor(rng() * pool.length);
+      const idx = pool[pos];
+      pool[pos] = pool[pool.length - 1];
+      pool.pop();
+      const x = idx % width;
+      const y = Math.floor(idx / width);
+      if (garrisonZones.some((zone) => (x - zone.x) ** 2 + (y - zone.y) ** 2 <= zone.radius ** 2)) continue;
+      if (deposits.some((deposit) => (x - deposit.x) ** 2 + (y - deposit.y) ** 2 < minDistSq)) continue;
+      return { x, y };
+    }
+    return null;
+  };
+
+  let coalCount = 0;
+  for (const [type, factor] of Object.entries(RES_FACTORS)) {
+    const [minCount, limit] = RES_LIMITS[type];
+    const maxCount = type === 'coal' ? limit : Math.min(limit, Math.max(minCount, Math.ceil(coalCount / 2)));
+    const count = computeDynamicPointCount(matchConfig, grid, factor, rng, { minCount, maxCount });
+    const [preferred, fallback] = type === 'oil' ? [plains, highGround] : [highGround, plains];
+    for (let i = 0; i < count; i += 1) {
+      const point = takePoint(preferred) ?? takePoint(fallback) ?? takePoint(coast);
+      if (!point) break;
+      deposits.push({ type, ...point });
+    }
+    if (type === 'coal') coalCount = deposits.length;
+  }
+  return deposits;
 }
 
 function shuffleWithRng(arr, rng) {

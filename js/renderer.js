@@ -25,6 +25,8 @@ const MINIMAP_HEIGHT = 100;
 const MINIMAP_WATER_RGB = [16, 36, 56];
 const MINIMAP_HIGHLAND_RGB = [88, 98, 90];
 const MINIMAP_LAND_RGB = [66, 84, 74];
+const DEPOSIT_MARKER_MIN_ZOOM = 1.25;
+const DEPOSIT_MARKER_COLORS = { coal: '#b9c6d1', oil: '#68d5e8', gold: '#ffd56c' };
 
 /**
  * Renderer FloatWars (Cegła 3.5):
@@ -505,6 +507,7 @@ export class MapRenderer {
       this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
       this.drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds);
       this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
+      this.drawResourceDepositsLayer(ctx, simulation, camera, viewBounds);
       this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
       this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
     }
@@ -1363,6 +1366,66 @@ export class MapRenderer {
       console.error('Nie udało się narysować podglądu budowy.', error);
     } finally {
       ctx.restore();
+    }
+  }
+
+  drawResourceDepositsLayer(ctx, simulation, camera, viewBounds) {
+    if (!simulation.resourceDeposits?.length || camera.zoom < camera.getFitZoom() * DEPOSIT_MARKER_MIN_ZOOM) return;
+    ctx.save();
+    try {
+      for (const { type, x, y } of simulation.resourceDeposits) {
+        if (x < viewBounds.minX || x > viewBounds.maxX || y < viewBounds.minY || y > viewBounds.maxY) continue;
+        const color = DEPOSIT_MARKER_COLORS[type];
+        if (!color) continue;
+        const position = camera.worldToScreen(x + 0.5, y + 0.5);
+        this.drawResourceMarker(ctx, Math.round(position.x), Math.round(position.y), type, color);
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować złóż.', error);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawResourceMarker(ctx, x, groundY, type, color) {
+    const y = groundY - 12;
+    ctx.fillStyle = '#142433';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x - 3, y + 7);
+    ctx.lineTo(x, groundY);
+    ctx.lineTo(x + 3, y + 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    if (type === 'coal') {
+      ctx.moveTo(x - 5, y + 3);
+      ctx.lineTo(x - 4, y - 1);
+      ctx.lineTo(x - 1, y - 4);
+      ctx.lineTo(x + 3, y - 3);
+      ctx.lineTo(x + 5, y + 1);
+      ctx.lineTo(x + 2, y + 4);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'oil') {
+      ctx.moveTo(x, y - 5);
+      ctx.quadraticCurveTo(x + 4, y - 1, x + 4, y + 1);
+      ctx.quadraticCurveTo(x + 4, y + 4, x, y + 4);
+      ctx.quadraticCurveTo(x - 4, y + 4, x - 4, y + 1);
+      ctx.quadraticCurveTo(x - 4, y - 1, x, y - 5);
+      ctx.fill();
+    } else {
+      ctx.fillRect(x - 2, y - 4, 4, 3);
+      ctx.fillRect(x - 5, y, 4, 3);
+      ctx.fillRect(x + 1, y, 4, 3);
     }
   }
 
