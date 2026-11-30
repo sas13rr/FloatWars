@@ -37,6 +37,7 @@ import {
   getDefaultBotCountForMap,
   getDefaultNationCountForMap,
   getMapParticipantLimits,
+  getRegionalCountriesForMap,
   getMaxNationsForMap,
   getMinBotCountForMap,
   getPlayerSlotsConfigForMap,
@@ -435,13 +436,19 @@ test('aiConfig scales up to 400 Bots (with dynamic per-map limits), 75 Nations, 
   const oceaniaLim = getMapParticipantLimits('oceania', 1);
   const worldSmallLim = getMapParticipantLimits('world-small', 1);
 
-  assert.ok(worldLargeLim.minBots >= 15 && worldLargeLim.minBots <= 60);
+  assert.equal(worldSmallLim.minBots, 20);
+  assert.equal(oceaniaLim.minBots, 20);
+  assert.equal(europeWestLim.minBots, 40);
+  assert.equal(worldLargeLim.minBots, 80);
   assert.ok(worldLargeLim.maxBots >= 300 && worldLargeLim.maxBots <= MAX_BOT_COUNT);
   assert.ok(europeLargeLim.maxBots >= 260 && europeLargeLim.maxBots <= MAX_BOT_COUNT);
   assert.ok(oceaniaLim.maxBots <= 190 && oceaniaLim.maxBots >= oceaniaLim.minBots);
-  assert.ok(oceaniaLim.maxNations >= 10 && oceaniaLim.maxNations <= 18);
-  assert.ok(europeWestLim.maxNations >= 16 && europeWestLim.maxNations <= 32);
-  assert.ok(worldLargeLim.maxNations >= 50 && worldLargeLim.maxNations <= MAX_NATION_COUNT);
+  assert.equal(oceaniaLim.maxNations, 12);
+  assert.equal(europeWestLim.maxNations, 24);
+  assert.equal(getMapParticipantLimits('europe-east', 1).maxNations, 28);
+  assert.equal(worldLargeLim.maxNations, 75);
+  assert.ok(getMapParticipantLimits('world-large', 100).maxBots < worldLargeLim.maxBots);
+  assert.ok(getMapParticipantLimits('oceania', 30, 12).maxBots < getMapParticipantLimits('oceania', 30, 0).maxBots);
   assert.equal(worldSmallLim.minNations, 0);
 
   assert.equal(getMinBotCountForMap('world-large'), worldLargeLim.minBots);
@@ -532,7 +539,8 @@ test('LobbyManager dynamically enforces per-map bot/nation limits from land area
   assert.equal(lobby.settings.nationCount, lobby.maxNationsForMap);
 
   mgr.setMapId('oceania');
-  assert.ok(lobby.maxNationsForMap <= 18, `Oceania must cap Nations realistically, got ${lobby.maxNationsForMap}`);
+  assert.equal(lobby.maxNationsForMap, 12);
+  assert.equal(lobby.settings.nationCount, 12);
   assert.ok(lobby.maxBotsForMap <= 190, `Oceania must cap Bots realistically, got ${lobby.maxBotsForMap}`);
 
   mgr.setMapId('world-large');
@@ -2002,7 +2010,7 @@ test('Pre-Brick-6 Patch: Tiny surrounded enemy enclaves (<15 px, no buildings) a
   );
 });
 
-test('Pre-Brick-6 Patch: Real Geography for Nations (lat/lon -> true countries + regional fallback) & Real-Location Garrisons + Cloud Status', () => {
+test('Nations use unique countries within map bounds, with real-location Garrisons and Cloud Status', () => {
   // 1. unprojectGridToLatLon jest dokładną odwrotnością projectLatLonToGrid
   const euWest = getMapConfigById('europe-west');
   const parisGrid = projectLatLonToGrid(48.8566, 2.3522, euWest);
@@ -2028,23 +2036,17 @@ test('Pre-Brick-6 Patch: Real Geography for Nations (lat/lon -> true countries +
   const au = pickRealCountryForLocation(-33.86, 151.2, null, usedIds, usedNames);
   assert.equal(au.name, 'Australia');
 
-  // Gdy pula regionu jest pełna, wybiera najbliższe wolne prawdziwe państwo bez numerowanych/kierunkowych klonów (Patch 5.6)
-  const euRegional = new Set(
-    REAL_COUNTRIES.filter(
-      (c) =>
-        c.lon >= euWest.bounds.minLon - 5 &&
-        c.lon <= euWest.bounds.maxLon + 5 &&
-        c.lat >= euWest.bounds.minLat - 5 &&
-        c.lat <= euWest.bounds.maxLat + 5
-    ).map((c) => c.id)
-  );
-  const euRegionalNames = new Set(
-    REAL_COUNTRIES.filter((c) => euRegional.has(c.id)).map((c) => c.name)
-  );
-  const neighborFallback = pickRealCountryForLocation(49.5, 2.5, euWest.bounds, euRegional, euRegionalNames);
-  assert.ok(neighborFallback.name.length > 0);
-  assert.ok(!/\d+$/.test(neighborFallback.name), `Fallback country must not have numeric suffix: "${neighborFallback.name}"`);
-  assert.ok(!neighborFallback.name.startsWith('Północna '), `Fallback country must not have directional clone prefix: "${neighborFallback.name}"`);
+  // Wyczerpanie puli Oceanii kończy przydział państw.
+  const oceaniaBounds = getMapConfigById('oceania').bounds;
+  const oceaniaCountries = getRegionalCountriesForMap(oceaniaBounds);
+  const oceaniaIds = new Set();
+  const oceaniaNames = new Set();
+  for (let i = 0; i < oceaniaCountries.length; i += 1) {
+    const country = pickRealCountryForLocation(-33.86, 151.2, oceaniaBounds, oceaniaIds, oceaniaNames);
+    assert.ok(oceaniaCountries.some(({ id, name }) => country.countryId === id && country.name === name));
+  }
+  assert.equal(oceaniaNames.size, oceaniaCountries.length);
+  assert.equal(pickRealCountryForLocation(-33.86, 151.2, oceaniaBounds, oceaniaIds, oceaniaNames), null);
 
   // 3. Losowane Garnizony stoją na prawdziwych współrzędnych geograficznych (bez rozrzucania Warszawy na środek Hiszpanii)
   const euWestMap = {

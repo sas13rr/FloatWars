@@ -10,6 +10,10 @@ export const DEFAULT_BOT_COUNT = 60;
 export const MAX_BOT_COUNT = 400;
 export const DEFAULT_NATION_COUNT = 16;
 export const MAX_NATION_COUNT = 75;
+const BOT_MINIMUMS = [20, 40, 80];
+const LAND_PER_PLAYER_SLOT = 950;
+const LAND_PER_NATION = 1100;
+const LAND_PER_BOT = 560;
 
 export const AI_DIFFICULTIES = Object.freeze({
   peaceful: {
@@ -48,11 +52,12 @@ export function getDifficultyConfig(diffId) {
 
 /**
  * Zwraca minimalną liczbę Zwykłych Botów dopasowaną do wybranej mapy
- * (nigdy 0 — zawsze >= 15–60 zależnie od mapy).
+ * (20, 40 lub 80 zależnie od skali mapy).
  */
 export function getMinBotCountForMap(mapId) {
   const cfg = getMapConfigById(mapId);
-  return Math.max(15, Number(cfg?.minBots) || 20);
+  const mapMinimum = Number(cfg.minBots) || BOT_MINIMUMS[0];
+  return BOT_MINIMUMS.find((minimum) => minimum >= mapMinimum) ?? BOT_MINIMUMS.at(-1);
 }
 
 /**
@@ -60,27 +65,25 @@ export function getMinBotCountForMap(mapId) {
  */
 export function getRegionalCountriesForMap(mapBounds) {
   if (!mapBounds) return REAL_COUNTRIES;
-  const lonSpan = Math.max(1, mapBounds.maxLon - mapBounds.minLon);
-  const latSpan = Math.max(1, mapBounds.maxLat - mapBounds.minLat);
-  const padLon = Math.min(8, Math.max(3, lonSpan * 0.08));
-  const padLat = Math.min(6, Math.max(2.5, latSpan * 0.08));
-  const filtered = REAL_COUNTRIES.filter(
-    (c) =>
-      c.lon >= mapBounds.minLon - padLon &&
-      c.lon <= mapBounds.maxLon + padLon &&
-      c.lat >= mapBounds.minLat - padLat &&
-      c.lat <= mapBounds.maxLat + padLat
-  );
-  return filtered.length > 0 ? filtered : REAL_COUNTRIES;
+  try {
+    const isInBounds = ({ lat, lon }) =>
+      lon >= mapBounds.minLon && lon <= mapBounds.maxLon &&
+      lat >= mapBounds.minLat && lat <= mapBounds.maxLat;
+    return REAL_COUNTRIES.filter(
+      (country) => isInBounds(country) || (country.regionalPoint && isInBounds(country.regionalPoint))
+    );
+  } catch (error) {
+    console.error('Nie udało się ustalić państw w granicach mapy.', error);
+    return [];
+  }
 }
 
 /**
  * Wylicza dynamiczne limity Botów i Nacji na podstawie powierzchni lądu mapy,
  * liczby slotów graczy oraz realnej puli państw w regionie (Patch 5.6).
  *
- * - Zwykłe Boty (szare): nie można ich wyłączyć (min >= 15–60), max z wolnego lądu.
- * - Nacje (prawdziwe państwa): można całkowicie wyłączyć (min: 0), max twardo ograniczony
- *   skalą mapy, slotami graczy i realną liczbą państw regionu.
+ * - Zwykłe Boty: minimum 20, 40 lub 80, maksimum z wolnego lądu.
+ * - Nacje: od 0 do liczby prawdziwych państw w granicach i limitu danej mapy.
  */
 export function getMapParticipantLimits(mapId, playerSlots = 1, activeNations = null) {
   const cfg = getMapConfigById(mapId);
@@ -92,16 +95,8 @@ export function getMapParticipantLimits(mapId, playerSlots = 1, activeNations = 
   const regionalPool = getRegionalCountriesForMap(cfg.bounds);
   const regionalCountryCount = regionalPool.length;
 
-  const minBots = Math.max(15, Math.min(60, Number(cfg.minBots) || 20));
-  const mapNationCap = Math.min(MAX_NATION_COUNT, Number(cfg.nationCap) || 30);
-
-  // Im więcej slotów graczy, tym mniej wolnego lądu na elitarne Nacje
-  const landForNations = Math.max(0, landArea - players * 1150 - minBots * 340);
-  const landNationCap = Math.max(0, Math.floor(landForNations / 1750));
-  const maxNations = Math.max(
-    0,
-    Math.min(MAX_NATION_COUNT, mapNationCap, regionalCountryCount, landNationCap)
-  );
+  const minBots = getMinBotCountForMap(cfg.id);
+  const maxNations = Math.min(MAX_NATION_COUNT, cfg.nationCap ?? MAX_NATION_COUNT, regionalCountryCount);
 
   const rawDefaultNations = Math.min(
     maxNations,
@@ -115,9 +110,9 @@ export function getMapParticipantLimits(mapId, playerSlots = 1, activeNations = 
       : defaultNations;
 
   // Wolny ląd na Boty po odliczeniu slotów graczy i aktywnych Nacji
-  const freeLandForBots = Math.max(0, landArea - players * 950 - effectiveNations * 1100);
+  const freeLandForBots = Math.max(0, landArea - players * LAND_PER_PLAYER_SLOT - effectiveNations * LAND_PER_NATION);
   const mapBotCap = Math.min(MAX_BOT_COUNT, Number(cfg.botCap) || MAX_BOT_COUNT);
-  const rawMaxBots = Math.floor(freeLandForBots / 560);
+  const rawMaxBots = Math.floor(freeLandForBots / LAND_PER_BOT);
   const maxBots = Math.max(minBots, Math.min(MAX_BOT_COUNT, mapBotCap, rawMaxBots));
 
   const defaultBots = Math.max(
@@ -262,7 +257,7 @@ export const TERRITORY_PALETTE = Object.freeze([
  */
 export const REAL_COUNTRIES = Object.freeze([
   // Europa Zachodnia i Środkowa
-  { id: 'pl', name: 'Polska', lat: 52.0, lon: 19.4, flag: ['#ffffff', '#ffffff', '#dc2626'], colorId: 'crimson' },
+  { id: 'pl', name: 'Polska', lat: 52.0, lon: 19.4, regionalPoint: { lat: 52.41, lon: 16.93 }, flag: ['#ffffff', '#ffffff', '#dc2626'], colorId: 'crimson' },
   { id: 'de', name: 'Niemcy', lat: 51.2, lon: 10.4, flag: ['#18181b', '#dc2626', '#eab308'], colorId: 'amber' },
   { id: 'fr', name: 'Francja', lat: 46.6, lon: 2.3, flag: ['#1d4ed8', '#f8fafc', '#dc2626'], colorId: 'cobalt' },
   { id: 'es', name: 'Hiszpania', lat: 40.3, lon: -3.7, flag: ['#dc2626', '#facc15', '#dc2626'], colorId: 'orange' },
@@ -275,13 +270,13 @@ export const REAL_COUNTRIES = Object.freeze([
   { id: 'ch', name: 'Szwajcaria', lat: 46.8, lon: 8.2, flag: ['#dc2626', '#f8fafc', '#dc2626'], colorId: 'scarlet' },
   { id: 'at', name: 'Austria', lat: 47.6, lon: 14.5, flag: ['#dc2626', '#f8fafc', '#dc2626'], colorId: 'coral' },
   { id: 'cz', name: 'Czechy', lat: 49.8, lon: 15.5, flag: ['#1d4ed8', '#f8fafc', '#dc2626'], colorId: 'indigo' },
-  { id: 'sk', name: 'Słowacja', lat: 48.7, lon: 19.7, flag: ['#f8fafc', '#2563eb', '#dc2626'], colorId: 'sky' },
-  { id: 'hu', name: 'Węgry', lat: 47.2, lon: 19.4, flag: ['#dc2626', '#f8fafc', '#16a34a'], colorId: 'rose' },
+  { id: 'sk', name: 'Słowacja', lat: 48.7, lon: 19.7, regionalPoint: { lat: 48.15, lon: 17.11 }, flag: ['#f8fafc', '#2563eb', '#dc2626'], colorId: 'sky' },
+  { id: 'hu', name: 'Węgry', lat: 47.2, lon: 19.4, regionalPoint: { lat: 47.68, lon: 17.64 }, flag: ['#dc2626', '#f8fafc', '#16a34a'], colorId: 'rose' },
   { id: 'dk', name: 'Dania', lat: 56.1, lon: 10.0, flag: ['#dc2626', '#f8fafc', '#dc2626'], colorId: 'burgundy' },
 
   // Skandynawia i Europa Wschodnia / Bałkany
-  { id: 'se', name: 'Szwecja', lat: 62.0, lon: 15.5, flag: ['#1d4ed8', '#facc15', '#1d4ed8'], colorId: 'blue-steel' },
-  { id: 'no', name: 'Norwegia', lat: 61.5, lon: 8.8, flag: ['#dc2626', '#1e3a8a', '#dc2626'], colorId: 'violet' },
+  { id: 'se', name: 'Szwecja', lat: 62.0, lon: 15.5, regionalPoint: { lat: 57.71, lon: 11.97 }, flag: ['#1d4ed8', '#facc15', '#1d4ed8'], colorId: 'blue-steel' },
+  { id: 'no', name: 'Norwegia', lat: 61.5, lon: 8.8, regionalPoint: { lat: 59.91, lon: 10.75 }, flag: ['#dc2626', '#1e3a8a', '#dc2626'], colorId: 'violet' },
   { id: 'fi', name: 'Finlandia', lat: 63.0, lon: 26.0, flag: ['#f8fafc', '#1d4ed8', '#f8fafc'], colorId: 'cyan' },
   { id: 'ee', name: 'Estonia', lat: 58.7, lon: 25.5, flag: ['#2563eb', '#18181b', '#f8fafc'], colorId: 'cerulean' },
   { id: 'lv', name: 'Łotwa', lat: 56.9, lon: 24.8, flag: ['#991b1b', '#f8fafc', '#991b1b'], colorId: 'burgundy' },
@@ -385,8 +380,8 @@ export const REAL_COUNTRIES = Object.freeze([
   { id: 'nr', name: 'Nauru', lat: -0.5, lon: 166.9, flag: ['#1d4ed8', '#facc15', '#1d4ed8'], colorId: 'cerulean' },
   { id: 'ki', name: 'Kiribati', lat: 1.4, lon: 173.0, flag: ['#dc2626', '#f8fafc', '#2563eb'], colorId: 'coral' },
   { id: 'tv', name: 'Tuvalu', lat: -8.5, lon: 179.2, flag: ['#38bdf8', '#facc15', '#1d4ed8'], colorId: 'turquoise' },
-  { id: 'to', name: 'Tonga', lat: -21.2, lon: 175.2, flag: ['#dc2626', '#f8fafc', '#dc2626'], colorId: 'rose' },
-  { id: 'ws', name: 'Samoa', lat: -13.8, lon: 172.1, flag: ['#dc2626', '#1e3a8a', '#f8fafc'], colorId: 'indigo' },
+  { id: 'to', name: 'Tonga', lat: -21.2, lon: -175.2, flag: ['#dc2626', '#f8fafc', '#dc2626'], colorId: 'rose' },
+  { id: 'ws', name: 'Samoa', lat: -13.8, lon: -171.8, flag: ['#dc2626', '#1e3a8a', '#f8fafc'], colorId: 'indigo' },
   { id: 'pw', name: 'Palau', lat: 7.5, lon: 134.5, flag: ['#0ea5e9', '#facc15', '#0ea5e9'], colorId: 'cyan' },
   { id: 'bn', name: 'Brunei', lat: 4.5, lon: 114.7, flag: ['#facc15', '#f8fafc', '#18181b'], colorId: 'gold' },
 
@@ -483,19 +478,6 @@ const BOT_NAME_ROOTS = [
   'Srebra',
 ];
 
-const DIRECTIONAL_PREFIXES = [
-  'Północna',
-  'Południowa',
-  'Zachodnia',
-  'Wschodnia',
-  'Środkowa',
-  'Górna',
-  'Dolna',
-  'Nadbrzeżna',
-  'Nowa',
-  'Stara',
-];
-
 export function generateBotTribalName(index) {
   const prefix = BOT_NAME_PREFIXES[index % BOT_NAME_PREFIXES.length];
   const root = BOT_NAME_ROOTS[Math.floor(index / BOT_NAME_PREFIXES.length) % BOT_NAME_ROOTS.length];
@@ -507,14 +489,13 @@ function geoDistanceSq(lat1, lon1, lat2, lon2) {
   const avgLatRad = ((lat1 + lat2) * 0.5 * Math.PI) / 180;
   const cosLat = Math.max(0.25, Math.cos(avgLatRad));
   const dLat = lat1 - lat2;
-  const dLon = (lon1 - lon2) * cosLat;
+  const lonDifference = Math.abs(lon1 - lon2);
+  const dLon = Math.min(lonDifference, 360 - lonDifference) * cosLat;
   return dLat * dLat + dLon * dLon;
 }
 
 /**
- * Przypisuje Nacji najbliższe wolne PRAWDZIWE państwo z regionu punktu (lat, lon).
- * Jeśli wszystkie państwa w danym regionie mapy zostały już wykorzystane, wybiera najbliższe
- * państwo z regionu z geograficznym prefiksem (np. „Północna Francja”) — NIGDY z drugiego końca świata.
+ * Przypisuje Nacji najbliższe wolne państwo z mapy lub zwraca null po wyczerpaniu puli.
  */
 export function pickRealCountryForLocation(
   lat,
@@ -525,74 +506,44 @@ export function pickRealCountryForLocation(
   nationIndex = 0,
   playerColorId = 'cobalt'
 ) {
-  const regionalPool = getRegionalCountriesForMap(mapBounds);
-
-  // 1. Szukaj najbliższego wolnego PRAWDZIWEGO państwa w regionie mapy
-  let bestUnused = null;
-  let bestUnusedDist = Infinity;
-  for (let i = 0; i < regionalPool.length; i += 1) {
-    const c = regionalPool[i];
-    if (usedCountryIds.has(c.id) || usedNames.has(c.name)) continue;
-    const dSq = geoDistanceSq(lat, lon, c.lat, c.lon);
-    if (dSq < bestUnusedDist) {
-      bestUnusedDist = dSq;
-      bestUnused = c;
-    }
-  }
-
-  // 2. Jeśli pula regionu jest pełna, wybierz najbliższe geograficznie wolne prawdziwe państwo z sąsiedztwa
-  //    (eliminuje brzydkie klony typu „Australia 5” czy „Południowo Timor Wschodni”)
-  if (!bestUnused) {
-    for (let i = 0; i < REAL_COUNTRIES.length; i += 1) {
-      const c = REAL_COUNTRIES[i];
-      if (usedCountryIds.has(c.id) || usedNames.has(c.name)) continue;
-      const dSq = geoDistanceSq(lat, lon, c.lat, c.lon);
-      if (dSq < bestUnusedDist) {
-        bestUnusedDist = dSq;
-        bestUnused = c;
+  try {
+    let chosenCountry = null;
+    let bestDistance = Infinity;
+    for (const country of getRegionalCountriesForMap(mapBounds)) {
+      if (usedCountryIds.has(country.id) || usedNames.has(country.name)) continue;
+      let distance = geoDistanceSq(lat, lon, country.lat, country.lon);
+      if (country.regionalPoint) {
+        const point = country.regionalPoint;
+        distance = Math.min(distance, geoDistanceSq(lat, lon, point.lat, point.lon));
+      }
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        chosenCountry = country;
       }
     }
-  }
+    if (!chosenCountry) return null;
 
-  let chosenCountry = bestUnused;
-  let resolvedName = '';
-
-  if (chosenCountry) {
+    const preferredPalette = TERRITORY_PALETTE.find(
+      (color) => color.id === chosenCountry.colorId && color.id !== playerColorId
+    );
+    const color = preferredPalette || pickNationColor(nationIndex, playerColorId);
     usedCountryIds.add(chosenCountry.id);
-    resolvedName = chosenCountry.name;
-    usedNames.add(resolvedName);
-  } else {
-    // Ostateczny fallback wyłącznie gdyby przekroczono całą światową bazę >140 państw
-    chosenCountry = regionalPool[nationIndex % regionalPool.length] || REAL_COUNTRIES[0];
-    resolvedName = generateBotTribalName(nationIndex + 50);
-    usedNames.add(resolvedName);
+    usedNames.add(chosenCountry.name);
+    return {
+      countryId: chosenCountry.id,
+      name: chosenCountry.name,
+      color: { ...color, flag: chosenCountry.flag },
+    };
+  } catch (error) {
+    console.error('Nie udało się przypisać państwa Nacji.', error);
+    return null;
   }
-
-  const fallbackColor = pickNationColor(nationIndex, playerColorId);
-  const preferredPalette = TERRITORY_PALETTE.find(
-    (c) => c.id === chosenCountry.colorId && c.id !== playerColorId
-  );
-  const baseColor = bestUnused && preferredPalette ? preferredPalette : fallbackColor;
-
-  return {
-    countryId: chosenCountry.id,
-    name: resolvedName,
-    color: {
-      ...baseColor,
-      flag: chosenCountry.flag,
-    },
-  };
 }
 
 /**
  * Kompatybilny helper (zwraca unikalne prawdziwe państwo bez fikcyjnych nazw).
  */
 export function generateExtraNationName(index, usedNames = new Set()) {
-  const c = REAL_COUNTRIES[index % REAL_COUNTRIES.length];
-  if (!usedNames.has(c.name)) {
-    usedNames.add(c.name);
-    return c.name;
-  }
   for (let i = 0; i < REAL_COUNTRIES.length; i += 1) {
     const alt = REAL_COUNTRIES[(index + i) % REAL_COUNTRIES.length];
     if (!usedNames.has(alt.name)) {
@@ -600,16 +551,7 @@ export function generateExtraNationName(index, usedNames = new Set()) {
       return alt.name;
     }
   }
-  for (let p = 0; p < DIRECTIONAL_PREFIXES.length; p += 1) {
-    const cand = `${DIRECTIONAL_PREFIXES[p]} ${c.name}`;
-    if (!usedNames.has(cand)) {
-      usedNames.add(cand);
-      return cand;
-    }
-  }
-  const fallback = `${c.name} #${index + 1}`;
-  usedNames.add(fallback);
-  return fallback;
+  return null;
 }
 
 export function pickBotMutedColor(botIndex) {

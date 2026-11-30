@@ -41,6 +41,8 @@
 
 export const SUPABASE_URL = '';
 export const SUPABASE_ANON_KEY = '';
+export const ONLINE_SOON_LABEL = 'Online – w przyszłym patchu';
+export const LOCAL_LOBBY_LABEL = 'Tryb lokalny (gra w jednej przeglądarce)';
 
 export const CLOUD_TABLES = Object.freeze({
   accounts: 'fw_accounts',

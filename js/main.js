@@ -26,7 +26,7 @@ import { GameHud } from './hud.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager } from './accountManager.js';
-import { getCloudStatusInfo } from './cloudConfig.js';
+import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
   SaveManager,
   exportSaveToJsonString,
@@ -385,6 +385,7 @@ class FloatWarsApp {
       this.playerNickInput.value = this.lobbyManager.profile.nick;
     }
     this.renderAccountState();
+    this.renderLobbyAvailability();
     this.buildLobbyMapGrid();
     this.bindEvents();
     this.syncCanvasSize();
@@ -720,6 +721,33 @@ class FloatWarsApp {
     await this.loadMap(mapId, true);
   }
 
+  renderLobbyAvailability() {
+    try {
+      const local = !isCloudConfigured();
+      const joinButton = document.getElementById('join-code-btn');
+      const joinHint = document.getElementById('join-code-hint');
+      const createHint = document.getElementById('mode-create-hint');
+      if (this.joinCodeInput) {
+        this.joinCodeInput.disabled = local;
+        if (local) {
+          this.joinCodeInput.title = ONLINE_SOON_LABEL;
+          this.joinCodeInput.placeholder = ONLINE_SOON_LABEL;
+        }
+      }
+      if (joinButton) {
+        joinButton.disabled = local;
+        if (local) joinButton.title = ONLINE_SOON_LABEL;
+      }
+      if (local && joinHint) {
+        joinHint.textContent = ONLINE_SOON_LABEL;
+        joinHint.hidden = false;
+      }
+      if (local && createHint) createHint.textContent = LOCAL_LOBBY_LABEL;
+    } catch (error) {
+      console.error('Nie udało się ustawić dostępności lobby.', error);
+    }
+  }
+
   enterLobby(options) {
     this.cancelPublicSearch();
     this.cancelSaveVote();
@@ -780,13 +808,21 @@ class FloatWarsApp {
     }
 
     if (this.lobbySubtitle) {
-      this.lobbySubtitle.textContent = isSaved
-        ? 'Zapisany mecz gotowy do wznowienia — mapa i kod pokoju zostały zachowane'
-        : isSolo
-          ? 'Wybierz mapę, liczbę Botów/Nacji i trudność AI przed startem'
-          : lobby.visibility === 'public'
-            ? 'Otwarty pokój publiczny — gotowy pod przyszły multiplayer'
-            : 'Pokój prywatny — udostępnij 8-literowy kod znajomym';
+      try {
+        if (isSaved) {
+          this.lobbySubtitle.textContent = 'Zapisany mecz gotowy do wznowienia — mapa i kod pokoju zostały zachowane';
+        } else if (isSolo) {
+          this.lobbySubtitle.textContent = 'Wybierz mapę, liczbę Botów/Nacji i trudność AI przed startem';
+        } else if (!isCloudConfigured()) {
+          this.lobbySubtitle.textContent = LOCAL_LOBBY_LABEL;
+        } else if (lobby.visibility === 'public') {
+          this.lobbySubtitle.textContent = 'Otwarty pokój publiczny — gotowy pod przyszły multiplayer';
+        } else {
+          this.lobbySubtitle.textContent = 'Pokój prywatny — udostępnij 8-literowy kod znajomym';
+        }
+      } catch (error) {
+        console.error('Nie udało się ustawić opisu lobby.', error);
+      }
     }
 
     if (this.lobbyRoomBar) {
@@ -876,29 +912,25 @@ class FloatWarsApp {
       this.botTickMax.textContent = String(maxBots);
     }
 
-    const maxNations = lobby.maxNationsForMap ?? 75;
-    const nationsEnabled = lobby.settings.nationsEnabled !== false;
-    if (this.disableNationsToggle) {
-      this.disableNationsToggle.checked = !nationsEnabled;
-      this.disableNationsToggle.disabled = isSaved;
-    }
-    if (this.nationCountSlider) {
-      this.nationCountSlider.max = String(maxNations);
-      this.nationCountSlider.value = String(
-        nationsEnabled ? Math.min(maxNations, lobby.settings.nationCount) : 0
-      );
-      this.nationCountSlider.disabled = isSaved || !nationsEnabled;
-    }
-    if (this.nationCountValue) {
-      this.nationCountValue.textContent = nationsEnabled
-        ? String(lobby.settings.nationCount)
-        : 'Wył.';
-    }
-    if (this.nationTickMid) {
-      this.nationTickMid.textContent = String(Math.round(maxNations * 0.5));
-    }
-    if (this.nationTickMax) {
-      this.nationTickMax.textContent = String(maxNations);
+    try {
+      const maxNations = lobby.maxNationsForMap;
+      const nationsDisabled = lobby.settings.nationsDisabled === true;
+      const nationCount = nationsDisabled ? 0 : lobby.settings.nationCount;
+      if (this.disableNationsToggle) {
+        this.disableNationsToggle.checked = nationsDisabled;
+        this.disableNationsToggle.disabled = isSaved || maxNations === 0;
+      }
+      if (this.nationCountSlider) {
+        this.nationCountSlider.min = '0';
+        this.nationCountSlider.max = String(maxNations);
+        this.nationCountSlider.value = String(nationCount);
+        this.nationCountSlider.disabled = isSaved || nationsDisabled || maxNations === 0;
+      }
+      if (this.nationCountValue) this.nationCountValue.textContent = String(nationCount);
+      if (this.nationTickMid) this.nationTickMid.textContent = String(Math.round(maxNations * 0.5));
+      if (this.nationTickMax) this.nationTickMax.textContent = String(maxNations);
+    } catch (error) {
+      console.error('Nie udało się zaktualizować suwaka Nacji.', error);
     }
 
     for (const btn of this.difficultyButtons) {
@@ -2409,7 +2441,7 @@ class FloatWarsApp {
 
     this.joinCodeForm?.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (!this.joinCodeInput) return;
+      if (!isCloudConfigured() || !this.joinCodeInput) return;
       const code = sanitizeRoomCode(this.joinCodeInput.value);
       this.joinCodeInput.value = code;
 

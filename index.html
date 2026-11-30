@@ -114,7 +114,7 @@
               <div class="menu-modes-row">
                 <button id="mode-create-btn" type="button" class="secondary-cta mode-btn-half">
                   <span>Stwórz Lobby</span>
-                  <span class="mode-btn-sub">Pokój z kodem 8 liter</span>
+                  <span id="mode-create-hint" class="mode-btn-sub">Pokój z kodem 8 liter</span>
                 </button>
 
                 <button id="mode-public-btn" type="button" class="secondary-cta mode-btn-half">
@@ -141,12 +141,14 @@
                     spellcheck="false"
                     inputmode="text"
                     placeholder="NP. KLMNPQRT"
-                    aria-describedby="join-code-error"
+                    aria-describedby="join-code-hint join-code-error"
+                    disabled
                   />
-                  <button id="join-code-btn" type="submit" class="join-submit-btn">
+                  <button id="join-code-btn" type="submit" class="join-submit-btn" aria-describedby="join-code-hint" disabled>
                     Dołącz
                   </button>
                 </div>
+                <p id="join-code-hint" class="setting-hint" hidden></p>
                 <p id="join-code-error" class="form-error" role="alert" hidden></p>
               </form>
             </div>
@@ -299,7 +301,7 @@
                     <span id="bot-tick-max">400</span>
                   </div>
                   <p class="setting-hint">
-                    Stonowane, aktywne frakcje AI (do 400, min. zależne od mapy): 4–7 nadmorskich startuje z Portem.
+                    Minimum to 20, 40 lub 80, zależnie od mapy. Maksimum zależy też od slotów graczy i liczby Nacji. 4–7 nadmorskich Botów startuje z Portem.
                   </p>
                 </div>
 
@@ -329,7 +331,7 @@
                     <span id="nation-tick-max">75</span>
                   </div>
                   <p class="setting-hint">
-                    Prawdziwe państwa dopasowane do mapy i slotów graczy (można wyłączyć). Liczba Garnizonów losowana dynamicznie.
+                    Każda Nacja to inne państwo w granicach mapy. Nacje można całkowicie wyłączyć. Liczba Garnizonów jest losowana dynamicznie.
                   </p>
                 </div>
 

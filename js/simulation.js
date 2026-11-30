@@ -791,7 +791,6 @@ export class GameSimulation {
       }
       if (tooClose) continue;
 
-      const nationId = nextId++;
       const colorIdx = colorOffset + spawned;
       const { lat, lon } = unprojectGridToLatLon(gx, gy, mapConfig);
       const countryChoice = pickRealCountryForLocation(
@@ -803,6 +802,8 @@ export class GameSimulation {
         colorIdx,
         playerColorId
       );
+      if (!countryChoice) break;
+      const nationId = nextId++;
       const nColor = countryChoice.color;
       const nName = countryChoice.name;
 
@@ -852,9 +853,7 @@ export class GameSimulation {
         this.clearFactionPixels(nationId);
         this.factions.delete(nationId);
         usedNames.delete(nName);
-        if (!countryChoice.isFallback && countryChoice.countryId) {
-          usedCountryIds.delete(countryChoice.countryId);
-        }
+        usedCountryIds.delete(countryChoice.countryId);
         if (landmarkAdded && landmark) {
           this.usedLandmarkIds.delete(landmark.id);
         }
