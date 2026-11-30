@@ -16,7 +16,7 @@ import {
 } from './techTree.js';
 import { formatAllianceTimer } from './diplomacy.js';
 
-const DOCK_VISIBILITY_CHECK_MS = 1000;
+const DOCK_WATCHDOG_MS = 1000;
 
 /**
  * Kontroler HUD-u rozgrywki FloatWars (Cegła 3.5):
@@ -629,7 +629,7 @@ export class GameHud {
   setVisible(isRunning) {
     if (isRunning) {
       if (this.dockVisibilityTimer === null) {
-        this.dockVisibilityTimer = window.setInterval(() => this.ensureDockVisible(), DOCK_VISIBILITY_CHECK_MS);
+        this.dockVisibilityTimer = window.setInterval(() => this.ensureDockVisible(), DOCK_WATCHDOG_MS);
       }
     } else {
       window.clearInterval(this.dockVisibilityTimer);
@@ -1558,7 +1558,7 @@ export class GameHud {
       this.lastPlacementMode = placementMode;
       const modeTexts = {
         city: 'Miasto — kliknij własne terytorium',
-        fort: 'Fort (odstęp 7 px) — kliknij własne terytorium',
+        fort: 'Fort — kliknij własne terytorium',
         factory: 'Fabryka — kliknij własne terytorium',
         farm: 'Fabryka — kliknij własne terytorium',
         port: 'Port — kliknij własne wybrzeże',

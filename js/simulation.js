@@ -51,7 +51,7 @@ export const SPAWN_SHIELD_SECONDS = 30;
 
 // Cegła 5.5: Wyraźnie wyższe ceny bazowe pod szybszą ekonomię + skalowanie ×2.1
 export const BUILDING_COST_SCALING = 2.1;
-const BUILDING_COST_MAX_MULT = 6;
+const MAX_BUILDING_COST_MULT = 6;
 export const BUILDING_BASE_COSTS = Object.freeze({
   city: 2400,
   fort: 1850,
@@ -77,6 +77,19 @@ export const FARM_GOLD_STEP = FACTORY_GOLD_STEP;
 export const BUILDING_MIN_SPACING = 15;
 export const FORT_MIN_SPACING_OTHER = 7;
 export const FORT_MIN_SPACING_FORT = 12;
+export const BUILD_SNAP_RADIUS = 5;
+export const BUILD_RELAXED_DIST = 8;
+export const FORT_RELAXED_DIST = 6;
+const BUILD_SNAP_OFFSETS = [];
+for (let y = -BUILD_SNAP_RADIUS; y <= BUILD_SNAP_RADIUS; y += 1) {
+  for (let x = -BUILD_SNAP_RADIUS; x <= BUILD_SNAP_RADIUS; x += 1) {
+    const distanceSq = x * x + y * y;
+    if (distanceSq > 0 && distanceSq <= BUILD_SNAP_RADIUS ** 2) {
+      BUILD_SNAP_OFFSETS.push({ x, y, distanceSq });
+    }
+  }
+}
+BUILD_SNAP_OFFSETS.sort((a, b) => a.distanceSq - b.distanceSq);
 export const TINY_FACTION_COLLAPSE_TILES = 30;
 export const RETREAT_TROOP_LOSS_RATIO = 0.25;
 export const TRAITOR_DEFENSE_MULT = 0.5;
@@ -152,7 +165,7 @@ export function formatMatchTime(seconds) {
 export function computeBuildingCost(type, existingCount, costMult = 1.0) {
   const normType = type === 'farm' ? 'factory' : type;
   const base = BUILDING_BASE_COSTS[normType] || 950;
-  const multiplier = Math.min(BUILDING_COST_MAX_MULT, BUILDING_COST_SCALING ** Math.max(0, existingCount));
+  const multiplier = Math.min(MAX_BUILDING_COST_MULT, BUILDING_COST_SCALING ** Math.max(0, existingCount));
   const raw = base * multiplier;
   return Math.round((raw * costMult) / 10) * 10;
 }
@@ -3057,10 +3070,12 @@ export class GameSimulation {
 
   // --- Budynki: Miasto, Fort, Gospodarstwo, Stolica ---
 
-  isSpotClearOfFactionBuildings(faction, gx, gy, buildingType = 'city') {
+  isSpotClearOfFactionBuildings(faction, gx, gy, buildingType = 'city', relaxed = false) {
     const isFort = buildingType === 'fort';
-    const otherDist = isFort ? FORT_MIN_SPACING_OTHER : BUILDING_MIN_SPACING;
-    const fortDist = isFort ? FORT_MIN_SPACING_FORT : FORT_MIN_SPACING_OTHER;
+    const otherDist = isFort
+      ? (relaxed ? FORT_RELAXED_DIST : FORT_MIN_SPACING_OTHER)
+      : (relaxed ? BUILD_RELAXED_DIST : BUILDING_MIN_SPACING);
+    const fortDist = relaxed ? FORT_RELAXED_DIST : (isFort ? FORT_MIN_SPACING_FORT : FORT_MIN_SPACING_OTHER);
     const otherDistSq = otherDist ** 2;
     const fortDistSq = fortDist ** 2;
 
@@ -3099,62 +3114,82 @@ export class GameSimulation {
     return { ok: true };
   }
 
-  buildStructureForFaction(factionId, rawType, gridX, gridY) {
-    if (!this.active || !this.ownerGrid) {
-      return { ok: false, message: 'Mecz nie jest aktywny' };
-    }
-    const faction = this.factions.get(factionId);
-    if (!faction) return { ok: false, message: 'Nieznana frakcja' };
+  canBuildStructure(factionId, rawType, gridX, gridY, { snap = false } = {}) {
+    try {
+      if (!this.active || !this.ownerGrid) {
+        return { ok: false, message: 'Mecz nie jest aktywny' };
+      }
+      const faction = this.factions.get(factionId);
+      if (!faction) return { ok: false, message: 'Nieznana frakcja' };
 
-    const type = rawType === 'farm' ? 'factory' : rawType;
-
-    // Porty wymagają odblokowania technologii „Żegluga i Porty” w Badaniach [T]
-    if (type === 'port' && !faction.techs.has('naval_ports')) {
-      return {
-        ok: false,
-        reason: 'tech-locked',
-        message: 'Odblokuj w Badaniach [T] („Żegluga i Porty”) lub podbij startowy port szarego bota',
-      };
-    }
-
-    const currentCount = this.getBuildingCountForFaction(faction, type);
-    const limit = this.getBuildingLimitForFaction(faction, type);
-    if (currentCount >= limit) {
-      const typeLabel =
-        type === 'city' ? 'Miast' : type === 'fort' ? 'Fortów' : type === 'port' ? 'Portów' : 'Fabryk';
-      return {
-        ok: false,
-        reason: 'limit',
-        message: `Osiągnięto limit ${typeLabel} (${currentCount}/${limit}) — podbij więcej terenu`,
-      };
-    }
-
-    const cost = this.getBuildingCostForFaction(faction, type);
-    if (faction.gold < cost) {
-      return { ok: false, message: `Za mało złota (wymagane ${formatGold(cost)})` };
-    }
-
-    const gx = Math.floor(gridX);
-    const gy = Math.floor(gridY);
-    if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) {
-      return { ok: false, message: 'Wybierz pole na własnym terytorium' };
-    }
-    if (this.ownerGrid[gy * this.width + gx] !== factionId) {
-      return { ok: false, message: 'Budować można wyłącznie na własnym terytorium' };
-    }
-
-    if (type === 'port') {
-      if (!isCoastalLandCell(this.mapData.grid, this.width, this.height, gx, gy, 2)) {
+      const type = rawType === 'farm' ? 'factory' : rawType;
+      const isCapital = type === 'capital';
+      if (!isCapital && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
+        return { ok: false, message: 'Nieznany typ budynku' };
+      }
+      if (type === 'port' && !faction.techs.has('naval_ports')) {
         return {
           ok: false,
-          reason: 'requires-coast',
-          message: 'Port wymaga wybrzeża',
+          reason: 'tech-locked',
+          message: 'Odblokuj w Badaniach [T] („Żegluga i Porty”) lub podbij startowy port szarego bota',
         };
       }
-    }
+      const atLimit = isCapital
+        ? Boolean(faction.capital)
+        : this.getBuildingCountForFaction(faction, type) >= this.getBuildingLimitForFaction(faction, type);
+      if (atLimit) return { ok: false, reason: 'limit', message: 'Limit budynków' };
 
-    const spacing = this.isSpotClearOfFactionBuildings(faction, gx, gy, type);
-    if (!spacing.ok) return spacing;
+      const cost = isCapital ? CAPITAL_REQ_GOLD : this.getBuildingCostForFaction(faction, type);
+      if (faction.gold < cost) return { ok: false, reason: 'gold', message: 'Za mało złota' };
+      if (isCapital && !this.canFactionFoundCapital(faction)) {
+        return {
+          ok: false,
+          message: `Wymagane: ${this.capitalReqTiles} pól, ${formatGold(CAPITAL_REQ_GOLD)} złota i min. ${CAPITAL_REQ_MIN_CITIES} Miasta`,
+        };
+      }
+
+      const gx = Math.floor(gridX);
+      const gy = Math.floor(gridY);
+      const { width, height, ownerGrid } = this;
+      const checkSpot = (x, y, relaxed) => {
+        if (x < 0 || x >= width || y < 0 || y >= height || ownerGrid[y * width + x] !== factionId) {
+          return { ok: false, reason: 'territory', message: 'Poza terytorium' };
+        }
+        if (type === 'port' && !isCoastalLandCell(this.mapData.grid, width, height, x, y)) {
+          return { ok: false, reason: 'requires-coast', message: 'Port wymaga wybrzeża' };
+        }
+        const spacing = this.isSpotClearOfFactionBuildings(faction, x, y, type, relaxed);
+        return spacing.ok
+          ? { ok: true, x, y, cost, relaxed }
+          : { ok: false, reason: 'spacing', message: 'Za blisko budynku', requiredDist: spacing.requiredDist };
+      };
+
+      const exact = checkSpot(gx, gy, false);
+      if (exact.ok || !snap || !Number.isFinite(gx) || !Number.isFinite(gy)) return exact;
+      for (const offset of BUILD_SNAP_OFFSETS) {
+        const candidate = checkSpot(gx + offset.x, gy + offset.y, false);
+        if (candidate.ok) return candidate;
+      }
+      const relaxedExact = checkSpot(gx, gy, true);
+      if (relaxedExact.ok) return relaxedExact;
+      for (const offset of BUILD_SNAP_OFFSETS) {
+        const candidate = checkSpot(gx + offset.x, gy + offset.y, true);
+        if (candidate.ok) return candidate;
+      }
+      return relaxedExact;
+    } catch (error) {
+      console.error('Nie udało się sprawdzić miejsca budowy.', error);
+      return { ok: false, message: 'Nie udało się sprawdzić miejsca budowy' };
+    }
+  }
+
+  buildStructureForFaction(factionId, rawType, gridX, gridY, options) {
+    if (rawType === 'capital') return this.foundCapitalForFaction(factionId, gridX, gridY, options);
+    const placement = this.canBuildStructure(factionId, rawType, gridX, gridY, options);
+    if (!placement.ok) return placement;
+    const { x: gx, y: gy, cost } = placement;
+    const faction = this.factions.get(factionId);
+    const type = rawType === 'farm' ? 'factory' : rawType;
 
     faction.gold -= cost;
     const record = {
@@ -3244,39 +3279,12 @@ export class GameSimulation {
    * Zakłada Stolicę dla dowolnej frakcji (Gracza lub Nacji AI) na równych, wysokich zasadach:
    * min. `capitalReqTiles` pól (2800–4500), 4200 złota oraz co najmniej 2 Zwykłe Miasta.
    */
-  foundCapitalForFaction(factionId, gridX, gridY) {
-    if (!this.active || !this.ownerGrid || !this.mapData) {
-      return { ok: false, message: 'Mecz nie jest aktywny' };
-    }
+  foundCapitalForFaction(factionId, gridX, gridY, options) {
+    if (!this.mapData) return { ok: false, message: 'Mecz nie jest aktywny' };
+    const placement = this.canBuildStructure(factionId, 'capital', gridX, gridY, options);
+    if (!placement.ok) return placement;
+    const { x: gx, y: gy } = placement;
     const faction = this.factions.get(factionId);
-    if (!faction) return { ok: false, message: 'Nieznana frakcja' };
-    if (faction.capital) {
-      return { ok: false, message: 'Stolica została już założona' };
-    }
-
-    if (!this.canFactionFoundCapital(faction)) {
-      return {
-        ok: false,
-        message: `Wymagane: ${this.capitalReqTiles} pól, ${formatGold(CAPITAL_REQ_GOLD)} złota i min. ${CAPITAL_REQ_MIN_CITIES} Miasta`,
-      };
-    }
-
-    const gx = Math.floor(gridX);
-    const gy = Math.floor(gridY);
-    if (
-      Number.isNaN(gx) ||
-      Number.isNaN(gy) ||
-      gx < 0 ||
-      gx >= this.width ||
-      gy < 0 ||
-      gy >= this.height ||
-      this.ownerGrid[gy * this.width + gx] !== factionId
-    ) {
-      return { ok: false, message: 'Wskaż punkt na własnym terytorium' };
-    }
-
-    const spacing = this.isSpotClearOfFactionBuildings(faction, gx, gy, 'capital');
-    if (!spacing.ok) return spacing;
 
     faction.gold = Math.max(0, faction.gold - CAPITAL_REQ_GOLD);
 

@@ -1070,7 +1070,7 @@ body[data-state='searching'] .searching-spinner {
 }
 
 /* 4. Active Map HUD */
-.hud-layer {
+#game-hud {
   position: fixed;
   inset: 0;
   height: 100dvh;
@@ -1080,8 +1080,8 @@ body[data-state='searching'] .searching-spinner {
   transition: opacity 180ms ease;
 }
 
-body[data-state='countdown'] .hud-layer,
-body[data-state='running'] .hud-layer {
+body[data-state='countdown'] #game-hud,
+body[data-state='running'] #game-hud {
   opacity: 1;
 }
 
@@ -4280,9 +4280,53 @@ body[data-state='running'] .hud-bottom-left {
   color: #f3e8c6;
 }
 
+@media (max-width: 760px) {
+  .menu-topbar,
+  .menu-modes .mode-btn-sub,
+  .match-top-bar,
+  .esc-speed-section {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .menu-modes .mode-btn-sub {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .match-top-bar,
+  .match-speed-group,
+  .esc-speed-head,
+  #esc-speed-vote-group {
+    flex-wrap: wrap;
+  }
+
+  #escape-modal,
+  #endgame-modal {
+    padding: 8px;
+  }
+
+  #escape-modal .escape-modal-panel,
+  .endgame-modal-panel {
+    max-width: 100%;
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .endgame-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .endgame-actions > button {
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .screen-overlay,
-  .hud-layer,
+  #game-hud,
   .map-card-btn,
   .primary-cta,
   .secondary-cta {

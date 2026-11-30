@@ -34,7 +34,7 @@ import {
   serializeMatchState,
 } from './saveManager.js';
 
-const VIEWPORT_RESIZE_DEBOUNCE_MS = 150;
+const RESIZE_DEBOUNCE_MS = 150;
 
 /**
  * Główny koordynator aplikacji FloatWars (Cegła 3):
@@ -566,36 +566,12 @@ class FloatWarsApp {
       const count = this.simulation.getBuildingCountForFaction(player, normMode);
       const limit = this.simulation.getBuildingLimitForFaction(player, normMode);
       if (count >= limit) {
-        const plural =
-          normMode === 'city'
-            ? 'Miast'
-            : normMode === 'fort'
-              ? 'Fortów'
-              : normMode === 'port'
-                ? 'Portów'
-                : 'Fabryk';
-        this.showSpawnError(
-          `Limit ${plural} (${count}/${limit}) — zdobądź więcej terenu`,
-          window.innerWidth * 0.5,
-          window.innerHeight - 150
-        );
+        this.showSpawnError('Limit budynków', window.innerWidth * 0.5, window.innerHeight - 150);
         return;
       }
       const cost = this.simulation.getNextBuildingCost(normMode);
       if (player.gold < cost) {
-        const label =
-          normMode === 'city'
-            ? 'Miasto'
-            : normMode === 'fort'
-              ? 'Fort'
-              : normMode === 'port'
-                ? 'Port'
-                : 'Fabrykę';
-        this.showSpawnError(
-          `Za mało złota na ${label} (${formatGold(cost)} zł)`,
-          window.innerWidth * 0.5,
-          window.innerHeight - 150
-        );
+        this.showSpawnError('Za mało złota', window.innerWidth * 0.5, window.innerHeight - 150);
         return;
       }
       this.setPlacementMode(normMode);
@@ -2146,43 +2122,21 @@ class FloatWarsApp {
 
     const worldPos = this.camera.screenToWorld(screenX, screenY);
 
-    if (
-      this.placementMode === 'city' ||
-      this.placementMode === 'fort' ||
-      this.placementMode === 'factory' ||
-      this.placementMode === 'farm' ||
-      this.placementMode === 'port'
-    ) {
-      const res =
-        this.placementMode === 'city'
-          ? this.simulation.buildPlayerCity(worldPos.x, worldPos.y)
-          : this.placementMode === 'fort'
-            ? this.simulation.buildPlayerFort(worldPos.x, worldPos.y)
-            : this.placementMode === 'port'
-              ? this.simulation.buildPlayerPort(worldPos.x, worldPos.y)
-              : this.simulation.buildPlayerFactory(worldPos.x, worldPos.y);
-
-      if (!res.ok) {
-        this.showSpawnError(res.message, screenX, screenY);
-        return;
+    if (this.placementMode !== 'none') {
+      try {
+        const result = this.simulation.buildStructureForFaction(
+          PLAYER_ID, this.placementMode, worldPos.x, worldPos.y, { snap: true }
+        );
+        if (!result.ok) {
+          this.showSpawnError(result.message, screenX, screenY);
+          return;
+        }
+        this.hideSpawnError();
+        this.setPlacementMode('none');
+      } catch (error) {
+        console.error('Nie udało się wykonać budowy.', error);
+        this.showSpawnError('Nie udało się wykonać budowy', screenX, screenY);
       }
-      this.hideSpawnError();
-      this.setPlacementMode('none');
-      this.hud.sync(this.simulation, this.placementMode, true);
-      this.needsRender = true;
-      return;
-    }
-
-    if (this.placementMode === 'capital') {
-      const res = this.simulation.foundPlayerCapital(worldPos.x, worldPos.y);
-      if (!res.ok) {
-        this.showSpawnError(res.message, screenX, screenY);
-        return;
-      }
-      this.hideSpawnError();
-      this.setPlacementMode('none');
-      this.hud.sync(this.simulation, this.placementMode, true);
-      this.needsRender = true;
       return;
     }
 
@@ -2336,12 +2290,11 @@ class FloatWarsApp {
           console.error('Nie udało się dopasować mapy do rozmiaru widoku.', error);
         }
         this.hud.ensureDockVisible();
-      }, VIEWPORT_RESIZE_DEBOUNCE_MS);
+      }, RESIZE_DEBOUNCE_MS);
     };
     const resizeObserver = new ResizeObserver(scheduleResize);
     resizeObserver.observe(this.canvas);
-    window.addEventListener('resize', scheduleResize);
-    window.visualViewport?.addEventListener('resize', scheduleResize);
+    (window.visualViewport ?? window).addEventListener('resize', scheduleResize);
 
     // Profil gracza
     this.playerNickInput?.addEventListener('input', () => {
