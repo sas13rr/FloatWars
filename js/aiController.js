@@ -11,6 +11,11 @@ import { PLAYER_ID } from './simulation.js';
  */
 
 const AI_BATCH_SIZE = 36;
+export const AI_TRIGGER_MIN = 0.50;
+export const AI_TRIGGER_MAX = 0.60;
+export const AI_RESERVE_MIN = 0.30;
+export const AI_RESERVE_MAX = 0.40;
+const AI_BUILD_CAUTION_CAP = 5;
 const QUICKCHAT_MAX_SEND_PCT = 0.46;
 const CARDINAL_DX = [1, -1, 0, 0];
 const CARDINAL_DY = [0, 0, 1, -1];
@@ -230,7 +235,9 @@ export class AIController {
     if (nation.activeAttackCount >= 2) return;
 
     const fillRatio = nation.maxSoldiers > 0 ? nation.soldiers / nation.maxSoldiers : 0;
-    const triggerRatio = Number.isFinite(nation.triggerRatio) ? nation.triggerRatio : 0.55;
+    const triggerRatio = Number.isFinite(nation.triggerRatio)
+      ? nation.triggerRatio
+      : (AI_TRIGGER_MIN + AI_TRIGGER_MAX) / 2;
     const disposableSoldiers = this.getNationDisposableSoldiers(nation);
     const maxSafeSendPct =
       nation.soldiers > 0 ? Math.max(0, Math.min(0.5, disposableSoldiers / nation.soldiers)) : 0;
@@ -248,7 +255,11 @@ export class AIController {
     }
     if (nation.soldiers < 110) return;
 
-    // 3. Ekspansja na wolny ląd (wczesna ekspansja może startować nieco niżej, z zachowaniem rezerwy)
+    // 3. Najpierw atakuj sąsiedniego Bota o najniższej gęstości wojsk.
+    const canAttackEnemies = fillRatio >= triggerRatio && maxSafeSendPct >= 0.16;
+    if (canAttackEnemies && this.attackWeakestNeighborBot(sim, nation, maxSafeSendPct)) return;
+
+    // 4. Ekspansja na wolny ląd (wczesna ekspansja może startować nieco niżej, z zachowaniem rezerwy)
     const neutralTrigger = nation.tileCount < 220 ? Math.min(0.44, triggerRatio) : triggerRatio * 0.85;
     if (neutralTarget && fillRatio >= neutralTrigger && maxSafeSendPct >= 0.14) {
       const pct = Math.min(maxSafeSendPct, fillRatio > 0.72 ? 0.34 : 0.26);
@@ -257,29 +268,7 @@ export class AIController {
     }
 
     // Wymagaj osiągnięcia progu `triggerRatio` (50–60%) oraz zapasu ponad `reserveRatio` (30–40%)
-    if (fillRatio < triggerRatio || maxSafeSendPct < 0.16) return;
-
-    // 4. Priorytetowe czyszczenie sąsiednich Zwykłych Botów o NAJNIŻSZEJ gęstości (`troops / tiles`)
-    let bestBotContact = null;
-    let lowestBotDensity = Infinity;
-    for (const [targetId, contact] of neighbors.entries()) {
-      const target = sim.factions.get(targetId);
-      if (!target || target.type !== 'bot' || target.tileCount <= 0) continue;
-      if (sim.diplomacy.isAllied(nation.id, targetId, sim.elapsedSeconds)) continue;
-      const ratio = disposableSoldiers / Math.max(45, target.soldiers);
-      if (ratio < 1.05) continue;
-      const density = target.soldiers / Math.max(1, target.tileCount);
-      if (density < lowestBotDensity) {
-        lowestBotDensity = density;
-        bestBotContact = contact;
-      }
-    }
-
-    if (bestBotContact) {
-      const sendPct = Math.min(maxSafeSendPct, 0.38);
-      sim.launchAttackForFaction(nation.id, bestBotContact.x, bestBotContact.y, sendPct);
-      return;
-    }
+    if (!canAttackEnemies) return;
 
     // 5. Realne wojny między Nacjami (z uwzględnieniem Zdrajców i wskazanego celu QuickChatu sojusznika)
     const personality = nation.personality || 'expansionist';
@@ -338,8 +327,35 @@ export class AIController {
     this.considerNationNavalLanding(sim, nation, fillRatio, neutralTarget, maxSafeSendPct);
   }
 
+  attackWeakestNeighborBot(sim, nation, maxSafeSendPct) {
+    try {
+      // Mały kontakt z Botem może nie trafić do próbki używanej przez zwykłe decyzje AI.
+      const { neighbors } = this.sampleBorderTargets(sim, nation, nation.borderList.length);
+      let bestContact = null;
+      let lowestDensity = Infinity;
+      for (const [targetId, contact] of neighbors) {
+        const target = sim.factions.get(targetId);
+        if (target?.type !== 'bot' || target.tileCount <= 0) continue;
+        if (sim.diplomacy.isAllied(nation.id, targetId, sim.elapsedSeconds)) continue;
+        const density = target.soldiers / target.tileCount;
+        if (density < lowestDensity) {
+          lowestDensity = density;
+          bestContact = contact;
+        }
+      }
+      if (!bestContact) return false;
+      const sendPct = Math.min(maxSafeSendPct, 0.38);
+      return sim.launchAttackForFaction(nation.id, bestContact.x, bestContact.y, sendPct).ok;
+    } catch (error) {
+      console.error('Nie udało się wybrać sąsiedniego Bota do ataku.', error);
+      return false;
+    }
+  }
+
   getNationDisposableSoldiers(nation) {
-    const reserveRatio = Number.isFinite(nation.reserveRatio) ? nation.reserveRatio : 0.35;
+    const reserveRatio = Number.isFinite(nation.reserveRatio)
+      ? nation.reserveRatio
+      : (AI_RESERVE_MIN + AI_RESERVE_MAX) / 2;
     return Math.max(0, nation.soldiers - nation.maxSoldiers * reserveRatio);
   }
 
@@ -442,7 +458,7 @@ export class AIController {
    * Ocena opłacalności budynku AI (FrontWars): `gold >= cost * Math.min(owned + 1, 5)`.
    */
   canNationAffordBuilding(gold, cost, ownedCount) {
-    const mult = Math.min(Math.max(0, ownedCount) + 1, 5);
+    const mult = Math.min(Math.max(0, ownedCount) + 1, AI_BUILD_CAUTION_CAP);
     return gold >= cost * mult;
   }
 

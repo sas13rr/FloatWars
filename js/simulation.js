@@ -25,7 +25,7 @@ import {
 } from './lobbyManager.js';
 import { canUnlockTech, getTechModifiers } from './techTree.js';
 import { DiplomacyManager, TRAITOR_DURATION_SEC } from './diplomacy.js';
-import { AIController } from './aiController.js';
+import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
 import { NavalManager, isCoastalLandCell } from './naval.js';
 import { decodeOwnerGridRLE, readConstructedCounts } from './saveManager.js';
@@ -222,12 +222,12 @@ export function computeMaxPop(
 }
 
 /**
- * Krzywa wzrostu populacji „Sweet Spot” (FrontWars):
- * `(base + troops^0.73 * k) * (1 - troops / maxPop)` — szczyt przyrostu przy ok. 41–42% zapełnienia.
+ * Krzywa przyrostu `(base + population^0.73 * k) * (1 - population / maxPop)`
+ * ze szczytem przy ok. 41% zapełnienia limitu danej grupy.
  */
-export function computeTroopGrowthPerSec(totalPop, maxPop, hasCapital, growthMult = 1.0) {
-  if (maxPop <= 0 || totalPop >= maxPop) return 0;
-  const pop = Math.max(0, Math.min(maxPop, totalPop));
+export function computeTroopGrowthPerSec(population, maxPop, hasCapital, growthMult = 1.0) {
+  if (maxPop <= 0 || population >= maxPop) return 0;
+  const pop = Math.max(0, Math.min(maxPop, population));
   const base = maxPop * 0.0012;
   const k = 0.07 * Math.pow(maxPop, 0.27);
   const rawRate = (base + Math.pow(pop, 0.73) * k) * (1 - pop / maxPop);
@@ -746,12 +746,12 @@ export class GameSimulation {
       personality: base.personality || 'expansionist',
       triggerRatio:
         Number.isFinite(base.triggerRatio)
-          ? base.triggerRatio
-          : 0.5 + this.rng() * 0.1,
+          ? Math.max(AI_TRIGGER_MIN, Math.min(AI_TRIGGER_MAX, base.triggerRatio))
+          : AI_TRIGGER_MIN + this.rng() * (AI_TRIGGER_MAX - AI_TRIGGER_MIN),
       reserveRatio:
         Number.isFinite(base.reserveRatio)
-          ? base.reserveRatio
-          : 0.3 + this.rng() * 0.1,
+          ? Math.max(AI_RESERVE_MIN, Math.min(AI_RESERVE_MAX, base.reserveRatio))
+          : AI_RESERVE_MIN + this.rng() * (AI_RESERVE_MAX - AI_RESERVE_MIN),
       allyTargetId: null,
       allyTargetUntil: 0,
       lastHelpSentAt: -999,
@@ -2053,14 +2053,15 @@ export class GameSimulation {
     faction.maxSoldiers = Math.max(100, Math.round(faction.maxPop * faction.soldierRatio));
     faction.maxWorkers = Math.max(0, faction.maxPop - faction.maxSoldiers);
 
-    const totalPop = faction.soldiers + faction.workers;
-    faction.growthPerSec = computeTroopGrowthPerSec(
-      totalPop,
-      faction.maxPop,
-      hasCap,
-      mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult
-    );
-    faction.soldierGrowthPerSec = faction.growthPerSec * faction.soldierRatio;
+    // Przy równym zapełnieniu obu grup ich przyrosty sumują się do tempa całej populacji.
+    const growthMult = mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult;
+    faction.soldierGrowthPerSec = 0;
+    faction.growthPerSec = 0;
+    if (faction.soldiers + faction.workers < faction.maxPop) {
+      faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, growthMult);
+      faction.growthPerSec = faction.soldierGrowthPerSec +
+        computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult);
+    }
     faction.goldPerSec =
       faction.type === 'garrison'
         ? 0
@@ -3807,19 +3808,23 @@ export class GameSimulation {
 
     const totalPop = faction.soldiers + faction.workers;
     if (totalPop < faction.maxPop && faction.growthPerSec > 0) {
-      const gained = Math.min(faction.maxPop - totalPop, faction.growthPerSec * tickDt);
-      const soldierDeficit = Math.max(0, faction.maxSoldiers - faction.soldiers);
-      const workerDeficit = Math.max(0, faction.maxWorkers - faction.workers);
-      const totalDeficit = soldierDeficit + workerDeficit;
-
-      if (totalDeficit > 0) {
-        const sShare = gained * (soldierDeficit / totalDeficit);
-        const wShare = gained - sShare;
-        faction.soldiers += sShare;
-        faction.workers += wShare;
-      } else {
-        faction.soldiers += gained * faction.soldierRatio;
-        faction.workers += gained * (1 - faction.soldierRatio);
+      try {
+        const soldierGain = Math.min(
+          Math.max(0, faction.maxSoldiers - faction.soldiers),
+          faction.soldierGrowthPerSec * tickDt
+        );
+        const workerGain = Math.min(
+          Math.max(0, faction.maxWorkers - faction.workers),
+          (faction.growthPerSec - faction.soldierGrowthPerSec) * tickDt
+        );
+        const totalGain = soldierGain + workerGain;
+        if (totalGain > 0) {
+          const scale = Math.min(1, (faction.maxPop - totalPop) / totalGain);
+          faction.soldiers += soldierGain * scale;
+          faction.workers += workerGain * scale;
+        }
+      } catch (error) {
+        console.error('Nie udało się naliczyć przyrostu populacji.', error);
       }
     }
 
