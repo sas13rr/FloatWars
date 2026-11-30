@@ -584,8 +584,10 @@ test('validateSpawnPoint rejects water and nation capital zones and accepts free
 
 test('Tech Tree charges Gold + % pop and computes modifiers accurately', () => {
   assert.equal(TECH_BRANCHES.length, 3);
-  assert.equal(Object.keys(TECH_NODES_BY_ID).length, 11);
+  assert.equal(Object.keys(TECH_NODES_BY_ID).length, 12);
   assert.equal(TECH_NODES_BY_ID.militarization.name, 'Militaryzacja');
+  assert.equal(TECH_NODES_BY_ID.sappers.name, 'Saperzy');
+  assert.equal(getTechModifiers(new Set(['sappers'])).canDisarmMines, true);
   assert.equal(PORT_TECH_NODE.id, 'naval_ports');
   assert.equal(PORT_TECH_NODE.cost, 3500);
   assert.equal(PORT_TECH_NODE.popCostPct, 0.12);

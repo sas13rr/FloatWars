@@ -451,6 +451,37 @@ export function drawAirbase25D(ctx, cx, cy, u, ownerColor, animTimeSec) {
   }
 }
 
+export function drawRadar25D(ctx, cx, cy, u, ownerColor) {
+  ctx.save();
+  try {
+    drawStonePlinth(ctx, cx, cy, u, 5, false);
+    ctx.translate(cx, cy);
+    ctx.scale(u, u);
+    ctx.fillStyle = '#273744';
+    ctx.fillRect(-3, -4, 6, 4);
+    ctx.fillStyle = ownerColor;
+    ctx.fillRect(-2, -3, 4, 1);
+    ctx.fillStyle = '#9bafbf';
+    ctx.fillRect(-1, -9, 2, 6);
+    ctx.beginPath();
+    ctx.ellipse(0, -9, 6, 3.2, -0.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#31495a';
+    ctx.strokeStyle = '#b7d1df';
+    ctx.lineWidth = 1.1;
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-2, -8);
+    ctx.lineTo(3, -12);
+    ctx.strokeStyle = '#67e8f9';
+    ctx.stroke();
+  } catch (error) {
+    console.error('Nie udało się narysować Radaru.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
 /**
  * Fabryka 2.5D FloatWars (hala przemysłowa z dachem szedowym, rozświetlonymi oknami,
  * dwoma kominami i subtelnym animowanym dymkiem).

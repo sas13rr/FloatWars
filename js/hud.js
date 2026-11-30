@@ -36,7 +36,7 @@ export class GameHud {
    * @param {{
    *   onPauseToggle: () => void,
    *   onOpenMenu: () => void,
-   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase') => void,
+   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar') => void,
    *   onDispatchAirPatrol: (x: number, y: number) => { ok: boolean, message?: string },
    *   onBuildDefenseShip: (portId: string) => { ok: boolean, message?: string },
    *   onDeployDefenseShip: (x: number, y: number) => { ok: boolean, message?: string },
@@ -133,6 +133,8 @@ export class GameHud {
     this.buildMilitaryBaseMetaEl = document.getElementById('hud-build-military-base-meta');
     this.buildAirbaseBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-airbase-btn'));
     this.buildAirbaseMetaEl = document.getElementById('hud-build-airbase-meta');
+    this.buildRadarBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-radar-btn'));
+    this.buildRadarMetaEl = document.getElementById('hud-build-radar-meta');
 
     // Zwijana Tabela Liderów (Top 5) i premie Dużych Miast w lewym górnym rogu
     this.leaderboardEl = document.getElementById('hud-leaderboard');
@@ -506,6 +508,17 @@ export class GameHud {
         this.buildAirbaseBtn.blur();
       } catch (error) {
         console.error('Nie udało się włączyć trybu budowy Lotniska.', error);
+      }
+    });
+
+    this.buildRadarBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        this.setMobileBuildDrawerOpen(false);
+        this.callbacks.onTogglePlacement('radar');
+        this.buildRadarBtn.blur();
+      } catch (error) {
+        console.error('Nie udało się włączyć trybu budowy Radaru.', error);
       }
     });
 
@@ -1540,7 +1553,7 @@ export class GameHud {
   /**
    * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
    * @param {import('./simulation.js').GameSimulation} sim
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase'} placementMode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar'} placementMode
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
@@ -1765,6 +1778,17 @@ export class GameHud {
       this.buildAirbaseBtn.title = unlocked ? 'Do 3 samolotów patrolowych na Lotnisko' : 'Wymaga Bazy wojskowej';
       this.buildAirbaseMetaEl.textContent = unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa';
     }
+    if (this.buildRadarBtn && this.buildRadarMetaEl) {
+      const cost = sim.getBuildingCostForFaction(player, 'radar');
+      const limit = sim.getBuildingLimitForFaction(player, 'radar');
+      const count = sim.getBuildingCountForFaction(player, 'radar');
+      const canBuild = player.gold >= cost && count < limit;
+      const isActive = placementMode === 'radar';
+      this.buildRadarBtn.classList.toggle('is-affordable', canBuild);
+      this.buildRadarBtn.classList.toggle('is-active-mode', isActive);
+      this.buildRadarBtn.disabled = !canBuild && !isActive;
+      this.buildRadarMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
+    }
     this.syncAirPatrolPopover(sim);
     this.syncDefenseShipOrder(sim);
 
@@ -1819,6 +1843,7 @@ export class GameHud {
         mine: 'Mina — kliknij własne pole',
         militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',
         airbase: 'Lotnisko — wskaż miejsce na swoim terenie',
+        radar: 'Radar — wskaż miejsce na swoim terenie',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {
@@ -1957,7 +1982,7 @@ export class GameHud {
   syncIncomingNavalAlerts(sim) {
     try {
       if (!this.navalAlertsEl) return;
-      const incoming = sim.naval?.getIncomingTransportsForFaction?.(PLAYER_ID) ?? [];
+      const incoming = sim.naval?.getIncomingTransportsForFaction?.(PLAYER_ID, sim) ?? [];
       const activeIds = new Set();
 
       for (const tr of incoming) {
@@ -1986,7 +2011,8 @@ export class GameHud {
           this.navalAlertNodes.set(tr.id, entry);
         }
 
-        const nextText = `⚠ Nadpływa desant! ${attackerName} (${formatTroops(tr.troops)})`;
+        const label = tr.radarDetected ? 'Nadpływa desant! (Radar)' : 'Nadpływa desant!';
+        const nextText = `⚠ ${label} ${attackerName} (${formatTroops(tr.troops)})`;
         if (entry.btn.textContent !== nextText) {
           entry.btn.textContent = nextText;
         }

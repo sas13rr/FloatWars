@@ -48,6 +48,11 @@ export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
 const MINE_COST = 600;
+const MINE_DISARM_COST = 150;
+const SAPPER_REVEAL_RANGE = 20;
+const RADAR_COST = 3500;
+const RADAR_LIMIT = 4;
+export const RADAR_RANGE = 60;
 const MAX_MINES_PER_FACTION = 20;
 export const MINE_BLAST_RADIUS = 3;
 const MINE_TROOP_LOSS_RATIO = 0.03;
@@ -877,6 +882,7 @@ export class GameSimulation {
       forts: [],
       militaryBases: [],
       airbases: [],
+      radars: [],
       factories,
       farms: factories, // alias kompatybilności
       ports: [],
@@ -1729,6 +1735,7 @@ export class GameSimulation {
       faction.forts,
       faction.militaryBases,
       faction.airbases,
+      faction.radars,
       faction.factories,
       faction.ports,
     ];
@@ -1929,6 +1936,7 @@ export class GameSimulation {
 
   getBuildingCostForFaction(faction, type) {
     if (type === 'mine') return MINE_COST;
+    if (type === 'radar') return RADAR_COST;
     if (type === 'airbase') return AIRBASE_COST;
     if (type === 'militaryBase') return MILITARY_BASE_COST;
     const normType = type === 'farm' ? 'factory' : type;
@@ -1940,7 +1948,8 @@ export class GameSimulation {
   }
 
   getBuildingLimitForFaction(faction, type) {
-    if (type === 'mine') return faction?.id === PLAYER_ID ? MAX_MINES_PER_FACTION : 0;
+    if (type === 'mine') return faction?.type === 'player' ? MAX_MINES_PER_FACTION : 0;
+    if (type === 'radar') return RADAR_LIMIT;
     if (type === 'airbase') return AIRBASE_LIMIT;
     if (type === 'militaryBase') return MILITARY_BASE_LIMIT;
     if (!faction) return 1;
@@ -1949,6 +1958,7 @@ export class GameSimulation {
 
   getBuildingCountForFaction(faction, type) {
     if (!faction) return 0;
+    if (type === 'radar') return faction.radars.length;
     if (type === 'airbase') return faction.airbases.length;
     if (type === 'militaryBase') return faction.militaryBases.length;
     if (type === 'mine') {
@@ -3310,6 +3320,13 @@ export class GameSimulation {
     return { canBuildAirfield: hasBase, canBuildDefenseShips: hasBase };
   }
 
+  isShipDetectedByRadar(observerId, shipOwnerId, x, y) {
+    const observer = this.factions.get(observerId);
+    return Boolean(observer?.radars.some((radar) => this.ownerGrid[radar.y * this.width + radar.x] === observerId &&
+      (x - radar.x) ** 2 + (y - radar.y) ** 2 <= RADAR_RANGE ** 2)) &&
+      this.naval.isHostileShipForPatrol(this, observerId, shipOwnerId);
+  }
+
   getPatrolDispatch(factionId, gridX, gridY) {
     const x = Math.floor(gridX);
     const y = Math.floor(gridY);
@@ -3509,6 +3526,9 @@ export class GameSimulation {
       if (owner.airbases.some(isTooClose)) {
         return { ok: false, message: 'Zbyt blisko Lotniska', requiredDist: otherDist };
       }
+      if (owner.radars.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko Radaru', requiredDist: otherDist };
+      }
       return null;
     };
 
@@ -3520,6 +3540,41 @@ export class GameSimulation {
       if (conflict) return conflict;
     }
     return { ok: true };
+  }
+
+  isEnemyMineRevealed(factionId, idx) {
+    const mineOwnerId = this.mines.get(idx);
+    const faction = this.factions.get(factionId);
+    if (!mineOwnerId || mineOwnerId === factionId || this.ownerGrid?.[idx] !== mineOwnerId ||
+        !faction || !getTechModifiers(faction.techs).canDisarmMines ||
+        this.diplomacy.isAllied(factionId, mineOwnerId, this.elapsedSeconds)) return false;
+
+    const x = idx % this.width;
+    const y = Math.floor(idx / this.width);
+    const r = SAPPER_REVEAL_RANGE;
+    for (let gy = Math.max(0, y - r); gy <= Math.min(this.height - 1, y + r); gy += 1) {
+      for (let gx = Math.max(0, x - r); gx <= Math.min(this.width - 1, x + r); gx += 1) {
+        if (this.ownerGrid[gy * this.width + gx] === factionId && (gx - x) ** 2 + (gy - y) ** 2 <= r ** 2) return true;
+      }
+    }
+    return false;
+  }
+
+  disarmMine(factionId, idx) {
+    try {
+      if (!this.active || this.matchResult !== 'none' || !this.isEnemyMineRevealed(factionId, idx)) {
+        return { ok: false, message: 'Mina jest poza zasięgiem Saperów' };
+      }
+      const faction = this.factions.get(factionId);
+      if (faction.gold < MINE_DISARM_COST) return { ok: false, message: 'Rozbrojenie miny kosztuje 150 zł' };
+      this.mines.delete(idx);
+      faction.gold -= MINE_DISARM_COST;
+      if (factionId === PLAYER_ID) this.pushEvent('Saperzy rozbroili minę.', 'info');
+      return { ok: true };
+    } catch (error) {
+      console.error('Nie udało się rozbroić miny.', error);
+      return { ok: false, message: 'Nie udało się rozbroić miny' };
+    }
   }
 
   detonateMineAt(idx, attackerId) {
@@ -3561,7 +3616,7 @@ export class GameSimulation {
 
       const type = rawType === 'farm' ? 'factory' : rawType;
       if (type === 'mine') {
-        if (factionId !== PLAYER_ID) return { ok: false, message: 'Miny może stawiać tylko gracz' };
+        if (faction.type !== 'player') return { ok: false, message: 'Miny może stawiać tylko gracz' };
         const x = Math.floor(gridX);
         const y = Math.floor(gridY);
         const idx = y * this.width + x;
@@ -3579,7 +3634,7 @@ export class GameSimulation {
       const isCapital = type === 'capital';
       const isMilitaryBase = type === 'militaryBase';
       const isAirbase = type === 'airbase';
-      if (!isCapital && !isMilitaryBase && !isAirbase && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
+      if (!isCapital && !isMilitaryBase && !isAirbase && type !== 'radar' && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
         return { ok: false, message: 'Nieznany typ budynku' };
       }
       if (isMilitaryBase && !getTechModifiers(faction.techs).canBuildMilitaryBase) {
@@ -3704,6 +3759,13 @@ export class GameSimulation {
       if (factionId === PLAYER_ID) {
         this.stats.buildingsBuilt += 1;
         this.pushEvent('Zbudowano Lotnisko. Wybierz „Patrol tutaj” na własnym terenie.', 'city');
+      }
+    } else if (type === 'radar') {
+      record.name = 'Radar';
+      faction.radars.push(record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        this.pushEvent('Zbudowano Radar.', 'city');
       }
     } else if (type === 'factory') {
       record.name = `Fabryka #${faction.factories.length + 1}`;
@@ -3994,6 +4056,13 @@ export class GameSimulation {
    */
   handleBuildingCaptureAt(x, y, attacker, defender) {
     let statsChanged = false;
+
+    const radarIndex = defender.radars.findIndex((radar) => radar.x === x && radar.y === y);
+    if (radarIndex !== -1) {
+      defender.radars.splice(radarIndex, 1);
+      statsChanged = true;
+      if (defender.id === PLAYER_ID) this.pushEvent('Utracono Radar.', 'warning');
+    }
 
     const airbaseIndex = defender.airbases.findIndex((airbase) => airbase.x === x && airbase.y === y);
     if (airbaseIndex !== -1) {
@@ -4768,6 +4837,7 @@ export class GameSimulation {
     }
     victim.militaryBases.length = 0;
     victim.airbases.length = 0;
+    victim.radars.length = 0;
     if (this.airPatrols.length > 0) this.airPatrols = this.airPatrols.filter((plane) => plane.ownerId !== victim.id);
     if (victim.ports && victim.ports.length > 0) {
       for (let i = 0; i < victim.ports.length; i += 1) {
@@ -4855,6 +4925,7 @@ export class GameSimulation {
         factories: f.factories.map((fa) => ({ ...fa })),
         militaryBases: f.militaryBases.map((base) => ({ ...base })),
         airbases: f.airbases.map((airbase) => ({ ...airbase })),
+        radars: f.radars.map((radar) => ({ ...radar })),
         ports: (f.ports || []).map((p) => ({ ...p })),
         constructed: readConstructedCounts(f),
         capitalId: f.capitalId,
@@ -4966,13 +5037,19 @@ export class GameSimulation {
     this.mines.clear();
     this.mineBlasts = [];
     if (Array.isArray(payload.mines)) {
+      const mineCounts = new Map();
+      const savedFactions = Array.isArray(payload.factions) ? payload.factions : [];
+      const savedFactionIds = new Set(savedFactions.map((faction) => faction?.id));
       for (const entry of payload.mines) {
         if (!Array.isArray(entry)) continue;
         const [idx, ownerId] = entry;
-        if (ownerId !== PLAYER_ID || !Number.isInteger(idx) || idx < 0 || idx >= expectedLen ||
+        if (!Number.isInteger(ownerId) || ownerId <= 0 || !savedFactionIds.has(ownerId) ||
+            !Number.isInteger(idx) || idx < 0 || idx >= expectedLen ||
             grid[idx] === TERRAIN.WATER || restoredOwnerGrid[idx] !== ownerId) continue;
+        const count = mineCounts.get(ownerId) ?? 0;
+        if (count >= MAX_MINES_PER_FACTION || this.mines.has(idx)) continue;
         this.mines.set(idx, ownerId);
-        if (this.mines.size >= MAX_MINES_PER_FACTION) break;
+        mineCounts.set(ownerId, count + 1);
       }
     }
     this.resourceDeposits = [];
@@ -5101,6 +5178,13 @@ export class GameSimulation {
           .slice(0, AIRBASE_LIMIT).map((base) => ({ ...base }));
       }
       rec.ports = Array.isArray(raw.ports) ? raw.ports.map((p) => ({ ...p })) : [];
+      if (Array.isArray(raw.radars)) {
+        rec.radars = raw.radars.filter((radar) => typeof radar?.id === 'string' &&
+          Number.isInteger(radar.x) && radar.x >= 0 && radar.x < this.width &&
+          Number.isInteger(radar.y) && radar.y >= 0 && radar.y < this.height &&
+          grid[radar.y * this.width + radar.x] !== TERRAIN.WATER)
+          .slice(0, RADAR_LIMIT).map((radar) => ({ ...radar }));
+      }
       rec.constructed = readConstructedCounts(raw);
       rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
       rec.allyTargetId = Number.isInteger(raw.allyTargetId) && raw.allyTargetId > 0 ? raw.allyTargetId : null;

@@ -5,6 +5,7 @@ import {
   drawFort25D,
   drawMilitaryBase25D,
   drawAirbase25D,
+  drawRadar25D,
   drawGrandCity25D,
   drawHandshakeBadge25D,
   drawLandmark25D,
@@ -22,6 +23,7 @@ import {
   MILITARY_BASE_RADIUS,
   MINE_BLAST_RADIUS,
   PATROL_RADIUS,
+  RADAR_RANGE,
   PLAYER_ID,
   formatTroops,
 } from './simulation.js';
@@ -409,7 +411,7 @@ export class MapRenderer {
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
    *   animTimeSec?: number,
-   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase',
+   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar',
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
    */
@@ -503,7 +505,7 @@ export class MapRenderer {
       this.drawTrainsLayer(ctx, simulation, camera, viewBounds);
       this.drawNavalLayer(ctx, simulation, camera, animTimeSec, viewBounds);
       this.drawDefenseShipsLayer(ctx, simulation, camera, viewBounds);
-      this.drawAirPatrolsLayer(ctx, simulation, camera, viewBounds);
+      this.drawAirPatrolsAndShipContacts(ctx, simulation, camera, viewBounds);
     }
 
     // 6. Warstwa historycznych lokacji mapy + stref ochronnych (w COUNTDOWN) + obiekty 2.5D
@@ -1339,11 +1341,13 @@ export class MapRenderer {
       let statusMsg = placement.ok ? null : placement.message;
       let statusTone = 'error';
 
-      if (isMilitaryBase && placement.ok) {
+      const isRadar = mode === 'radar';
+      if ((isMilitaryBase || isRadar) && placement.ok) {
+        const range = isRadar ? RADAR_RANGE : MILITARY_BASE_RADIUS;
         ctx.beginPath();
-        ctx.arc(screenX, screenY, MILITARY_BASE_RADIUS * camera.zoom, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(163, 230, 53, 0.10)';
-        ctx.strokeStyle = '#a3e635';
+        ctx.arc(screenX, screenY, range * camera.zoom, 0, Math.PI * 2);
+        ctx.fillStyle = isRadar ? 'rgba(103, 232, 249, 0.10)' : 'rgba(163, 230, 53, 0.10)';
+        ctx.strokeStyle = isRadar ? '#67e8f9' : '#a3e635';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([6, 4]);
         ctx.fill();
@@ -1583,6 +1587,12 @@ export class MapRenderer {
         if (!inView(base.x, base.y)) continue;
         const pos = camera.worldToScreen(base.x, base.y);
         drawAirbase25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec);
+      }
+
+      for (const radar of faction.radars) {
+        if (!inView(radar.x, radar.y)) continue;
+        const pos = camera.worldToScreen(radar.x, radar.y);
+        drawRadar25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex);
       }
 
       // Fabryki 2.5D (z animowanym dymem z kominów)
@@ -1955,8 +1965,8 @@ export class MapRenderer {
     }
   }
 
-  drawAirPatrolsLayer(ctx, simulation, camera, viewBounds) {
-    if (simulation.airPatrols.length === 0) return;
+  drawAirPatrolsAndShipContacts(ctx, simulation, camera, viewBounds) {
+    if (simulation.airPatrols.length === 0 && !simulation.getPlayerFaction()?.radars.length) return;
     ctx.save();
     try {
       const { minX, maxX, minY, maxY } = viewBounds;
@@ -2002,18 +2012,20 @@ export class MapRenderer {
         ctx.restore();
       }
 
-      ctx.strokeStyle = '#ffb55e';
       const naval = simulation.naval;
-      for (const ship of [...naval.transports, ...naval.tradeShips]) {
+      for (const ship of [...naval.transports, ...naval.tradeShips, ...naval.defenseShips]) {
+        if (ship.mode === 'docked' || !inView(ship.x, ship.y)) continue;
         const ownerId = ship.ownerId ?? ship.ownerFactionId;
-        if (!inView(ship.x, ship.y) || !simulation.isShipDetectedByPatrol(PLAYER_ID, ownerId, ship.x, ship.y)) continue;
+        const radar = simulation.isShipDetectedByRadar(PLAYER_ID, ownerId, ship.x, ship.y);
+        if (!radar && (ship.portId != null || !simulation.isShipDetectedByPatrol(PLAYER_ID, ownerId, ship.x, ship.y))) continue;
         const pos = camera.worldToScreen(ship.x, ship.y);
         ctx.beginPath();
         ctx.arc(pos.x, pos.y, 13, 0, 2 * Math.PI);
+        ctx.strokeStyle = radar ? '#67e8f9' : '#ffb55e';
         ctx.stroke();
       }
     } catch (error) {
-      console.error('Nie udało się narysować patroli lotniczych.', error);
+      console.error('Nie udało się narysować patroli lub wykrytych statków.', error);
     } finally {
       ctx.restore();
     }
@@ -2026,16 +2038,17 @@ export class MapRenderer {
     try {
       const { minX, maxX, minY, maxY } = viewBounds;
       for (const [idx, ownerId] of simulation.mines) {
-        if (ownerId !== PLAYER_ID) continue;
         const x = idx % simulation.width + 0.5;
         const y = Math.floor(idx / simulation.width) + 0.5;
         if (x < minX || x > maxX || y < minY || y > maxY) continue;
+        const isOwn = ownerId === PLAYER_ID;
+        if (!isOwn && !simulation.isEnemyMineRevealed(PLAYER_ID, idx)) continue;
 
         const pos = camera.worldToScreen(x, y);
         ctx.beginPath();
         ctx.arc(pos.x, pos.y, 4, 0, Math.PI * 2);
         ctx.fillStyle = '#25241d';
-        ctx.strokeStyle = '#ffd26f';
+        ctx.strokeStyle = isOwn ? '#ffd26f' : '#fb7185';
         ctx.lineWidth = 1.5;
         ctx.fill();
         ctx.stroke();

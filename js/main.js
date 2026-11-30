@@ -346,7 +346,7 @@ class FloatWarsApp {
     /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
     this.state = 'menu';
     this.matchState = 'MENU';
-    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase'} */
+    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar'} */
     this.placementMode = 'none';
     this.isEscapeModalOpen = false;
     this.selectedMapId = DEFAULT_MAP_ID;
@@ -550,7 +550,7 @@ class FloatWarsApp {
   }
 
   /**
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase'} mode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar'} mode
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
@@ -592,7 +592,8 @@ class FloatWarsApp {
       targetMode === 'port' ||
       targetMode === 'mine' ||
       targetMode === 'militaryBase' ||
-      targetMode === 'airbase'
+      targetMode === 'airbase' ||
+      targetMode === 'radar'
     ) {
       const normMode = targetMode === 'farm' ? 'factory' : targetMode;
       if (normMode === 'port' && !canBuildPort(player.techs)) {
@@ -2068,6 +2069,7 @@ class FloatWarsApp {
           mine: 'Minę',
           militaryBase: 'Bazę wojskową',
           airbase: 'Lotnisko',
+          radar: 'Radar',
           capital: 'Stolicę',
         };
         this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;
@@ -2197,6 +2199,38 @@ class FloatWarsApp {
     return null;
   }
 
+  tryDisarmMineAtScreen(screenX, screenY) {
+    const sim = this.simulation;
+    if (sim.mines.size === 0) return false;
+    try {
+      let closest = null;
+      let distanceSq = 6 ** 2;
+      for (const [idx, ownerId] of sim.mines) {
+        if (ownerId === PLAYER_ID) continue;
+        const x = idx % sim.width + 0.5;
+        const y = Math.floor(idx / sim.width) + 0.5;
+        const pos = this.camera.worldToScreen(x, y);
+        const hitSq = (screenX - pos.x) ** 2 + (screenY - pos.y) ** 2;
+        if (hitSq > distanceSq || !sim.isEnemyMineRevealed(PLAYER_ID, idx)) continue;
+        closest = idx;
+        distanceSq = hitSq;
+      }
+      if (closest === null) return false;
+      const result = sim.disarmMine(PLAYER_ID, closest);
+      if (result.ok) {
+        this.hideSpawnError();
+        this.hud.sync(sim, this.placementMode, true);
+        this.needsRender = true;
+      } else {
+        this.showSpawnError(result.message, screenX, screenY);
+      }
+      return true;
+    } catch (error) {
+      console.error('Nie udało się obsłużyć rozbrajania miny.', error);
+      return true;
+    }
+  }
+
   handleRunningMapClick(screenX, screenY) {
     if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
       return;
@@ -2231,6 +2265,8 @@ class FloatWarsApp {
       }
       return;
     }
+
+    if (this.tryDisarmMineAtScreen(screenX, screenY)) return;
 
     // Kliknięcie na własne zwykłe Miasto otwiera panel ulepszenia do Dużego Miasta
     const clickedCity = this.findOwnRegularCityAtScreen(screenX, screenY);

@@ -26,6 +26,7 @@ export const DEFENSE_SHIP_RADIUS = 25;
 const DEFENSE_SHIP_SINK_CHANCE = 0.20;
 export const DEFENSE_SHIP_UPKEEP = 1;
 const TRADE_SHIP_DISPATCH_DELAY = 18;
+const INCOMING_TRANSPORT_ALERT_SEC = 3;
 
 function isTransportRetreating(transport) {
   return Boolean(transport.retreating || transport.returning);
@@ -656,14 +657,18 @@ export class NavalManager {
   /**
    * Zwraca aktywne, nieodwrócone wrogie desanty płynące w stronę terytorium frakcji `factionId`.
    */
-  getIncomingTransportsForFaction(factionId) {
+  getIncomingTransportsForFaction(factionId, sim) {
     if (!factionId || factionId <= 0) return [];
     const list = [];
     for (let i = 0; i < this.transports.length; i += 1) {
       const tr = this.transports[i];
       if (isTransportRetreating(tr)) continue;
       if (tr.targetOwnerId !== factionId || tr.ownerId === factionId) continue;
-      const etaSec = Math.max(1, Math.ceil((tr.totalLen - tr.distance) / Math.max(1, tr.speed)));
+      if (sim && !this.isHostileShipForPatrol(sim, factionId, tr.ownerId)) continue;
+      const speed = tr.speed * (sim?.season?.shipSpeed ?? 1);
+      const etaSec = Math.max(1, Math.ceil((tr.totalLen - tr.distance) / Math.max(1, speed)));
+      const radarDetected = Boolean(sim?.isShipDetectedByRadar(factionId, tr.ownerId, tr.x, tr.y));
+      if (sim && etaSec > INCOMING_TRANSPORT_ALERT_SEC && !radarDetected) continue;
       list.push({
         id: tr.id,
         ownerId: tr.ownerId,
@@ -673,6 +678,7 @@ export class NavalManager {
         targetLandX: tr.targetLandX,
         targetLandY: tr.targetLandY,
         etaSec,
+        radarDetected,
         colorHex: tr.colorHex,
       });
     }

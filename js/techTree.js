@@ -128,6 +128,18 @@ export const TECH_BRANCHES = Object.freeze([
         requiresCapital: true,
         summary: 'Odblokowuje Bazę wojskową',
       },
+      {
+        id: 'sappers',
+        branch: 'defense',
+        tier: 5,
+        roman: 'V',
+        name: 'Saperzy',
+        cost: 3000,
+        popCostPct: 0.1,
+        requires: null,
+        requiresCapital: true,
+        summary: 'Ujawnia wrogie miny do 20 px od własnej granicy. Kliknij wykrytą minę, aby rozbroić ją za 150 zł.',
+      },
     ],
   },
   {
@@ -226,6 +238,7 @@ export function getTechModifiers(unlockedSet) {
     buildingCostMult,
     canBuildPort: portsUnlocked,
     canBuildMilitaryBase: canBuildMilitaryBase(unlockedSet),
+    canDisarmMines: has('sappers'),
     portsUnlocked,
   };
 }
