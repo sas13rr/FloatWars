@@ -1,10 +1,17 @@
 import { MOUNTAIN_RANGES, TERRAIN } from './mapsConfig.js';
 
 const KM_PER_LATITUDE_DEGREE = 111.2;
+const MOUNTAIN_WIDTH_SCALE = 0.67;
 const MOUNTAIN_EDGE_NOISE_SCALE = 3.6;
 const MOUNTAIN_EDGE_SEED = 119;
 const MOUNTAIN_MIN_EDGE = 0.70;
 const MOUNTAIN_MAX_EDGE = 1.18;
+const MOUNTAIN_RIDGE_NOISE_SCALE = 1.15;
+const MOUNTAIN_RIDGE_SEED = 271;
+const FOOTHILL_ELEVATION = 0.07;
+const MOUNTAIN_ELEVATION = 0.34;
+const PEAK_ELEVATION = 0.57;
+const RELIEF_SCALE = 210;
 
 /**
  * Przelicza współrzędne geograficzne (lat, lon) na pozycję (x, y) w siatce mapy.
@@ -209,13 +216,14 @@ export function decodeTopoJsonLand(topology) {
   return polygons;
 }
 
-function rasterizeMountainRanges(grid, width, height, mapConfig) {
+function rasterizeMountainRanges(grid, width, height, mapConfig, relief) {
   const { minLon, maxLon, minLat, maxLat } = mapConfig.bounds;
   const pxPerLonDegree = width / (maxLon - minLon);
   const pxPerLatDegree = height / (maxLat - minLat);
 
-  for (const { ridge, halfWidthKm } of MOUNTAIN_RANGES) {
-    const radiusY = (halfWidthKm / KM_PER_LATITUDE_DEGREE) * pxPerLatDegree;
+  for (const { ridge, halfWidthKm, hasSummits } of MOUNTAIN_RANGES) {
+    const radiusKm = halfWidthKm * MOUNTAIN_WIDTH_SCALE;
+    const radiusY = (radiusKm / KM_PER_LATITUDE_DEGREE) * pxPerLatDegree;
     for (let i = 1; i < ridge.length; i += 1) {
       const [fromLat, fromLon] = ridge[i - 1];
       const [toLat, toLon] = ridge[i];
@@ -223,7 +231,7 @@ function rasterizeMountainRanges(grid, width, height, mapConfig) {
       const to = projectLatLonToGrid(toLat, toLon, mapConfig);
       const meanLatitude = ((fromLat + toLat) / 2) * (Math.PI / 180);
       const kmPerLonDegree = KM_PER_LATITUDE_DEGREE * Math.cos(meanLatitude);
-      const radiusX = (halfWidthKm / kmPerLonDegree) * pxPerLonDegree;
+      const radiusX = (radiusKm / kmPerLonDegree) * pxPerLonDegree;
 
       const marginX = radiusX * MOUNTAIN_MAX_EDGE;
       const marginY = radiusY * MOUNTAIN_MAX_EDGE;
@@ -243,7 +251,7 @@ function rasterizeMountainRanges(grid, width, height, mapConfig) {
         for (let x = left; x <= right; x += 1) {
           const idx = y * width + x;
           const cell = grid[idx];
-          if (cell === TERRAIN.WATER || cell === TERRAIN.COAST || cell === TERRAIN.MOUNTAIN) continue;
+          if (cell === TERRAIN.WATER || cell === TERRAIN.COAST) continue;
 
           const px = (x + 0.5 - from.x) / radiusX;
           const along = Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSquared));
@@ -255,15 +263,23 @@ function rasterizeMountainRanges(grid, width, height, mapConfig) {
           if (i === ridge.length - 1) taper = 1 - 0.42 * along;
           const distanceSquared = (offX * offX + offY * offY) / (taper * taper);
           if (distanceSquared > MOUNTAIN_MAX_EDGE ** 2) continue;
-          if (distanceSquared <= MOUNTAIN_MIN_EDGE ** 2) {
-            grid[idx] = TERRAIN.MOUNTAIN;
-            continue;
-          }
 
           const lon = minLon + (x + 0.5) / pxPerLonDegree;
           const noise = fbm2D(lon * MOUNTAIN_EDGE_NOISE_SCALE, lat * MOUNTAIN_EDGE_NOISE_SCALE, MOUNTAIN_EDGE_SEED, 2);
           const edge = MOUNTAIN_MIN_EDGE + (MOUNTAIN_MAX_EDGE - MOUNTAIN_MIN_EDGE) * noise;
-          if (distanceSquared <= edge * edge) grid[idx] = TERRAIN.MOUNTAIN;
+          if (distanceSquared > edge * edge) continue;
+
+          const ridgeNoise = fbm2D(
+            lon * MOUNTAIN_RIDGE_NOISE_SCALE, lat * MOUNTAIN_RIDGE_NOISE_SCALE, MOUNTAIN_RIDGE_SEED, 2
+          );
+          const elevation = (1 - Math.sqrt(distanceSquared) / edge) * (0.15 + 1.05 * ridgeNoise);
+          if (elevation < FOOTHILL_ELEVATION) continue;
+
+          let terrain = TERRAIN.HIGHLAND;
+          if (hasSummits && elevation >= PEAK_ELEVATION) terrain = TERRAIN.PEAK;
+          else if (elevation >= MOUNTAIN_ELEVATION) terrain = TERRAIN.MOUNTAIN;
+          if (terrain > cell) grid[idx] = terrain;
+          if (relief) relief[idx] = Math.max(relief[idx], Math.round(elevation * RELIEF_SCALE));
         }
       }
     }
@@ -277,6 +293,7 @@ export function classifyTerrainGrid(landMask, width, height, options = {}) {
   const seed = options.noiseSeed ?? 101;
   const scale = options.highlandScale ?? 0.04;
   const threshold = options.highlandThreshold ?? 0.6;
+  const relief = options.relief;
 
   const grid = new Uint8Array(width * height);
 
@@ -311,13 +328,14 @@ export function classifyTerrainGrid(landMask, width, height, options = {}) {
       } else {
         const elevation = fbm2D(x * scale, y * scale, seed, 3);
         grid[idx] = elevation >= threshold ? TERRAIN.HIGHLAND : TERRAIN.LAND;
+        if (relief && grid[idx] === TERRAIN.HIGHLAND) relief[idx] = Math.round(elevation * 40);
       }
     }
   }
 
   if (options.mapConfig?.bounds) {
     try {
-      rasterizeMountainRanges(grid, width, height, options.mapConfig);
+      rasterizeMountainRanges(grid, width, height, options.mapConfig, relief);
     } catch (error) {
       console.error('Nie udało się nanieść pasm górskich.', error);
     }

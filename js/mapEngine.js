@@ -71,14 +71,16 @@ export class MapEngine {
 
     const { width, height } = mapConfig;
     const landMask = this.rasterizeLandMask(mapConfig);
+    const relief = new Uint8Array(width * height);
     const grid = classifyTerrainGrid(landMask, width, height, {
       mapConfig,
+      relief,
       noiseSeed: mapConfig.noiseSeed,
       highlandScale: mapConfig.highlandScale,
       highlandThreshold: mapConfig.highlandThreshold,
     });
 
-    const bufferCanvas = this.renderTerrainToCanvas(grid, width, height, mapConfig.noiseSeed);
+    const bufferCanvas = this.renderTerrainToCanvas(grid, width, height, mapConfig.noiseSeed, relief);
     const visibleCapitals = getCapitalsInMap(WORLD_CAPITALS, mapConfig).map((cap) => {
       const snapped = snapCapitalToNearestLand(grid, width, height, cap.gridX, cap.gridY, 12);
       return {
@@ -166,7 +168,7 @@ export class MapEngine {
    * Tworzy raz ostry pikselowy bufor ImageData na ukrytym canvasie w palecie inspirowanej FrontWars.
    * Zoptymalizowane pod wielkie mapy (nawet 2400x1200) — bez alokacji tablic wewnątrz pętli.
    */
-  renderTerrainToCanvas(grid, width, height, noiseSeed) {
+  renderTerrainToCanvas(grid, width, height, noiseSeed, relief) {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -219,7 +221,9 @@ export class MapEngine {
     const [hlR, hlG, hlB] = PALETTE.highlandLow;
     const [hpR, hpG, hpB] = PALETTE.highlandPeak;
     const [mlR, mlG, mlB] = PALETTE.mountainLow;
-    const [mpR, mpG, mpB] = PALETTE.mountainPeak;
+    const [mrR, mrG, mrB] = PALETTE.mountainRidge;
+    const [prR, prG, prB] = PALETTE.peakRock;
+    const [psR, psG, psB] = PALETTE.peakSnow;
 
     const shadeScale = width >= 1800 ? 0.025 : 0.038;
     const ridgeScale = width >= 1800 ? 0.036 : 0.055;
@@ -255,22 +259,34 @@ export class MapEngine {
           data[px] = coR;
           data[px + 1] = coG;
           data[px + 2] = coB;
-        } else if (cell === TERRAIN.MOUNTAIN) {
-          const ridge = fbm2D(x * ridgeScale * 1.8, yr * 1.8, seedRidge, 3);
-          const rock = Math.max(0, Math.min(1, (ridge - 0.32) * 2.7));
-          data[px] = mlR + (mpR - mlR) * rock;
-          data[px + 1] = mlG + (mpG - mlG) * rock;
-          data[px + 2] = mlB + (mpB - mlB) * rock;
-        } else if (cell === TERRAIN.HIGHLAND) {
-          const ridge = fbm2D(x * ridgeScale, yr, seedRidge, 2);
-          if (ridge > 0.62) {
-            data[px] = hpR;
-            data[px + 1] = hpG;
-            data[px + 2] = hpB;
+        } else if (cell >= TERRAIN.HIGHLAND) {
+          let light = 0;
+          if (relief) {
+            const west = relief[x > 0 ? idx - 1 : idx];
+            const east = relief[x + 1 < width ? idx + 1 : idx];
+            const north = relief[y > 0 ? idx - width : idx];
+            const south = relief[y + 1 < height ? idx + width : idx];
+            // Światło z północnego zachodu rozjaśnia zwrócone ku niemu stoki.
+            light = Math.max(-21, Math.min(21, (east - west + south - north) * 0.46));
+          }
+
+          if (cell === TERRAIN.PEAK) {
+            const ridge = fbm2D(x * ridgeScale * 1.8, yr * 1.8, seedRidge, 3);
+            const snow = 0.4 + 0.6 * ridge;
+            data[px] = prR + (psR - prR) * snow + light;
+            data[px + 1] = prG + (psG - prG) * snow + light;
+            data[px + 2] = prB + (psB - prB) * snow + light;
+          } else if (cell === TERRAIN.MOUNTAIN) {
+            const ridge = fbm2D(x * ridgeScale * 1.8, yr * 1.8, seedRidge, 3);
+            const rock = 0.20 + 0.8 * ridge;
+            data[px] = mlR + (mrR - mlR) * rock + light;
+            data[px + 1] = mlG + (mrG - mlG) * rock + light;
+            data[px + 2] = mlB + (mrB - mlB) * rock + light;
           } else {
-            data[px] = hlR;
-            data[px + 1] = hlG;
-            data[px + 2] = hlB;
+            const ridge = fbm2D(x * ridgeScale, yr, seedRidge, 2);
+            data[px] = (ridge > 0.62 ? hpR : hlR) + light;
+            data[px + 1] = (ridge > 0.62 ? hpG : hlG) + light;
+            data[px + 2] = (ridge > 0.62 ? hpB : hlB) + light;
           }
         } else {
           const shade = fbm2D(x * shadeScale, ys, seedShade, 2);

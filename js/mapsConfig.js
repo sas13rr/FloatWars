@@ -8,6 +8,7 @@
  *   2 = wybrzeże (linia brzegowa)
  *   3 = wyżyny (urozmaicenie terenu)
  *   4 = góry (rzeczywiste pasma)
+ *   5 = mega szczyty (najwyższe partie pasm)
  */
 
 export const TERRAIN = Object.freeze({
@@ -16,6 +17,7 @@ export const TERRAIN = Object.freeze({
   COAST: 2,
   HIGHLAND: 3,
   MOUNTAIN: 4,
+  PEAK: 5,
 });
 
 export const PALETTE = Object.freeze({
@@ -27,13 +29,15 @@ export const PALETTE = Object.freeze({
   landWarm: [164, 187, 144],
   highlandLow: [128, 152, 113],
   highlandPeak: [108, 130, 96],
-  mountainLow: [103, 107, 113],
-  mountainPeak: [58, 62, 70],
+  mountainLow: [121, 107, 87],
+  mountainRidge: [177, 163, 141],
+  peakRock: [186, 176, 155],
+  peakSnow: [234, 232, 220],
 });
 
 // Przybliżone osie pasm (szerokość i długość geograficzna) oraz ich półszerokości w kilometrach.
 export const MOUNTAIN_RANGES = [
-  { name: 'Alpy', halfWidthKm: 105, ridge: [
+  { name: 'Alpy', halfWidthKm: 105, hasSummits: true, ridge: [
     [44.1, 7.2], [45.1, 7.0], [45.9, 7.7], [46.5, 9.2],
     [46.7, 10.7], [47.1, 12.2], [47.5, 14.1], [47.6, 15.7],
   ] },
@@ -44,7 +48,7 @@ export const MOUNTAIN_RANGES = [
   { name: 'Pireneje', halfWidthKm: 70, ridge: [
     [43.1, -1.5], [42.9, -0.5], [42.8, 0.5], [42.6, 1.5], [42.5, 2.7],
   ] },
-  { name: 'Kaukaz', halfWidthKm: 100, ridge: [
+  { name: 'Kaukaz', halfWidthKm: 100, hasSummits: true, ridge: [
     [44.6, 38.7], [44.0, 40.2], [43.5, 42.4], [42.9, 44.5],
     [42.2, 46.2], [41.4, 47.8], [40.9, 49.1],
   ] },
@@ -52,11 +56,11 @@ export const MOUNTAIN_RANGES = [
     [68.0, 65.6], [66.1, 64.5], [64.3, 60.5], [61.5, 59.0], [58.6, 59.3],
     [56.9, 60.0], [54.6, 58.9], [52.4, 58.4], [51.2, 58.2],
   ] },
-  { name: 'Himalaje', halfWidthKm: 160, ridge: [
+  { name: 'Himalaje', halfWidthKm: 160, hasSummits: true, ridge: [
     [35.3, 74.6], [34.2, 76.2], [32.4, 77.4], [30.9, 79.3], [30.2, 81.0],
     [28.3, 84.1], [28.0, 86.9], [27.9, 88.4], [28.0, 90.4], [27.7, 92.7], [29.6, 95.1],
   ] },
-  { name: 'Andy', halfWidthKm: 185, ridge: [
+  { name: 'Andy', halfWidthKm: 185, hasSummits: true, ridge: [
     [9.4, -70.5], [8.1, -71.1], [5.0, -73.2], [1.4, -77.1], [-1.5, -78.7],
     [-5.4, -78.4], [-9.1, -77.6], [-13.0, -72.0], [-16.3, -68.3], [-19.0, -68.9],
     [-22.0, -67.3], [-26.0, -68.4], [-30.0, -70.2], [-34.0, -69.9],
