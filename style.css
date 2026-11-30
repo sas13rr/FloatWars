@@ -3597,13 +3597,51 @@ body[data-state='running'] .hud-bottom-left {
     width: min(296px, calc(100vw - 16px));
   }
 
+  .hud-top-left:has(.hud-leaderboard:not(.is-collapsed):not([hidden])) {
+    z-index: 1;
+  }
+
+  .world-control-bar {
+    left: 56px;
+    right: 8px;
+    width: auto;
+    transform: none;
+  }
+
   .hud-leaderboard.is-collapsed {
     width: auto;
   }
 
   .hud-leaderboard.is-collapsed .lb-header {
-    padding: 5px 9px;
-    font-size: 0.78rem;
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 4px;
+    font-size: 1rem;
+  }
+
+  .hud-leaderboard.is-collapsed .lb-header::before {
+    content: "🏆";
+  }
+
+  .hud-leaderboard.is-collapsed .lb-title,
+  .hud-leaderboard.is-collapsed .lb-chevron {
+    display: none;
+  }
+
+  .placement-banner {
+    gap: 5px;
+    padding-block: 2px;
+  }
+
+  .placement-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.7rem;
+  }
+
+  .placement-cancel-btn {
+    flex-shrink: 0;
   }
 
   .hud-bottom-center {
@@ -3626,6 +3664,10 @@ body[data-state='running'] .hud-bottom-left {
 
   .fw-mobile-build-btn {
     display: flex;
+  }
+
+  .fw-mobile-build-btn .hud-action-meta {
+    display: none;
   }
 
   .fw-build-drawer {

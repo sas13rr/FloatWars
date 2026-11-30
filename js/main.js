@@ -36,6 +36,7 @@ import {
 
 const RESIZE_DEBOUNCE_MS = 150;
 const ARMY_WHEEL_STEP = 0.10;
+const LONG_PRESS_MS = 450;
 
 /**
  * Główny koordynator aplikacji FloatWars (Cegła 3):
@@ -2674,9 +2675,13 @@ class FloatWarsApp {
 
     // Prawy przycisk myszy: anuluje tryb budowy lub otwiera panel Dyplomacji na terytorium Nacji
     this.canvas.addEventListener('contextmenu', (e) => {
-      if (this.state === 'running' || this.placementMode !== 'none') {
+      try {
+        if (this.state !== 'running' && this.placementMode === 'none') return;
         e.preventDefault();
+        if (e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents || this.touchMode !== 'none') return;
         this.handleRunningRightClick(e.clientX, e.clientY);
+      } catch (error) {
+        console.error('Nie udało się otworzyć menu mapy.', error);
       }
     });
 
@@ -2830,6 +2835,7 @@ class FloatWarsApp {
       'touchstart',
       (e) => {
         if (!this.isMapInteractive()) return;
+        e.preventDefault();
         if (e.touches.length === 1) {
           const t = e.touches[0];
           const local = this.getCanvasLocalCoords(t.clientX, t.clientY);
@@ -2851,17 +2857,22 @@ class FloatWarsApp {
             const lpClientY = t.clientY;
             this.longPressTimerId = window.setTimeout(() => {
               this.longPressTimerId = null;
-              if (this.touchMovedEnough || this.touchMode !== 'pan' || this.state !== 'running') {
-                return;
-              }
-              this.longPressTriggered = true;
-              const ownCity = this.findOwnRegularCityAtScreen(lpLocalX, lpLocalY);
-              if (ownCity) {
-                this.hud.openCityUpgradePopover(ownCity, lpClientX, lpClientY, this.simulation);
-              } else {
+              try {
+                if (this.touchMovedEnough || this.touchMode !== 'pan' ||
+                    this.state !== 'running' || !this.isMapInteractive()) return;
+                this.longPressTriggered = true;
+                if (this.placementMode === 'none') {
+                  const ownCity = this.findOwnRegularCityAtScreen(lpLocalX, lpLocalY);
+                  if (ownCity) {
+                    this.hud.openCityUpgradePopover(ownCity, lpClientX, lpClientY, this.simulation);
+                    return;
+                  }
+                }
                 this.handleRunningRightClick(lpClientX, lpClientY);
+              } catch (error) {
+                console.error('Nie udało się obsłużyć długiego przytrzymania mapy.', error);
               }
-            }, 450);
+            }, LONG_PRESS_MS);
           }
         } else if (e.touches.length >= 2) {
           this.clearLongPressTimer();
@@ -2874,7 +2885,7 @@ class FloatWarsApp {
           this.touchPinchDist = Math.hypot(p0.x - p1.x, p0.y - p1.y);
         }
       },
-      { passive: true }
+      { passive: false }
     );
 
     this.canvas.addEventListener(

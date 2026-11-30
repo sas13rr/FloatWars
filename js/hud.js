@@ -17,6 +17,8 @@ import {
 import { formatAllianceTimer } from './diplomacy.js';
 
 const DOCK_WATCHDOG_MS = 1000;
+const MOBILE_BP = 768;
+const TOAST_TTL_MS = 3500;
 
 /**
  * Kontroler HUD-u rozgrywki FloatWars (Cegła 3.5):
@@ -126,6 +128,7 @@ export class GameHud {
     this.cityBonusesEl = document.getElementById('hud-city-bonuses');
     this.cityBonusesTextEl = document.getElementById('hud-city-bonuses-text');
     this.leaderboardCollapsed = false;
+    this.mobileViewport = window.matchMedia(`(max-width: ${MOBILE_BP}px)`);
     this.lastLeaderboardSyncSec = -1;
 
     this.techBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-tech-btn'));
@@ -237,6 +240,7 @@ export class GameHud {
     this.navalAlertNodes = new Map();
     this.lastTimerText = '';
     this.lastEventKey = '';
+    this.eventToastTimer = null;
     this.lastPaused = null;
     this.lastPlacementMode = null;
     this.lastSim = null;
@@ -424,6 +428,16 @@ export class GameHud {
       e.stopPropagation();
       this.toggleLeaderboard();
       /** @type {HTMLElement} */ (e.currentTarget).blur();
+    });
+    this.mobileViewport.addEventListener('change', ({ matches }) => {
+      try {
+        if (document.body.dataset.state !== 'running') return;
+        this.setLeaderboardCollapsed(matches);
+        this.setMobileBuildDrawerOpen(false);
+        if (this.lastSim) this.syncEventLog(this.lastSim);
+      } catch (error) {
+        console.error('Nie udało się dopasować HUD-u do szerokości ekranu.', error);
+      }
     });
 
     this.foundCapitalBtn?.addEventListener('click', (e) => {
@@ -651,9 +665,16 @@ export class GameHud {
       if (this.frontHud) this.frontHud.hidden = !isRunning;
       if (this.leaderboardEl) this.leaderboardEl.hidden = !isRunning;
       if (isRunning) {
-        this.setLeaderboardCollapsed(window.innerWidth <= 768);
+        this.setLeaderboardCollapsed(this.mobileViewport.matches);
         this.setMobileBuildDrawerOpen(false);
       } else {
+        window.clearTimeout(this.eventToastTimer);
+        this.eventToastTimer = null;
+        this.lastEventKey = '';
+        if (this.eventLogEl) {
+          this.eventLogEl.replaceChildren();
+          this.eventLogEl.hidden = true;
+        }
         if (this.cityBonusesEl) this.cityBonusesEl.hidden = true;
         if (this.placementBannerEl) this.placementBannerEl.hidden = true;
         if (this.navalAlertsEl) {
@@ -710,6 +731,7 @@ export class GameHud {
       this.leaderboardContentEl.hidden = this.leaderboardCollapsed;
     }
     if (this.leaderboardToggleBtn) {
+      this.leaderboardToggleBtn.setAttribute('aria-label', 'Top 5 państw');
       this.leaderboardToggleBtn.setAttribute(
         'aria-expanded',
         this.leaderboardCollapsed ? 'false' : 'true'
@@ -1879,24 +1901,38 @@ export class GameHud {
   }
 
   syncEventLog(sim) {
-    if (!this.eventLogEl) return;
-    const nowWall = Date.now();
-    const maxToasts = typeof window !== 'undefined' && window.innerWidth <= 768 ? 1 : 2;
-    const latest = sim.events
-      .filter((ev) => !ev.createdAtMs || nowWall - ev.createdAtMs <= 3500)
-      .slice(0, maxToasts);
-    const key = latest.map((ev) => `${ev.id}:${ev.text}`).join('|');
-    if (key === this.lastEventKey) return;
-    this.lastEventKey = key;
+    try {
+      if (!this.eventLogEl) return;
+      const nowWall = Date.now();
+      const maxToasts = this.mobileViewport.matches ? 1 : 2;
+      const latest = sim.events
+        .filter((ev) => nowWall - ev.createdAtMs < TOAST_TTL_MS)
+        .slice(0, maxToasts);
+      const key = latest.map((ev) => `${ev.id}:${ev.createdAtMs}:${ev.text}`).join('|');
+      if (key === this.lastEventKey) return;
 
-    this.eventLogEl.innerHTML = '';
-    this.eventLogEl.hidden = latest.length === 0;
+      const items = document.createDocumentFragment();
+      for (const ev of latest) {
+        const line = document.createElement('div');
+        line.className = `event-log-item is-${ev.tone || 'info'}`;
+        line.textContent = ev.text;
+        items.appendChild(line);
+      }
+      this.eventLogEl.replaceChildren(items);
+      this.eventLogEl.hidden = latest.length === 0;
+      this.lastEventKey = key;
 
-    for (const ev of latest) {
-      const line = document.createElement('div');
-      line.className = `event-log-item is-${ev.tone || 'info'}`;
-      line.textContent = ev.text;
-      this.eventLogEl.appendChild(line);
+      window.clearTimeout(this.eventToastTimer);
+      this.eventToastTimer = null;
+      if (latest.length > 0) {
+        const expiresAt = Math.min(...latest.map((ev) => ev.createdAtMs)) + TOAST_TTL_MS;
+        this.eventToastTimer = window.setTimeout(() => {
+          this.eventToastTimer = null;
+          this.syncEventLog(sim);
+        }, Math.max(1, expiresAt - Date.now()));
+      }
+    } catch (error) {
+      console.error('Nie udało się zaktualizować powiadomień.', error);
     }
   }
 }
