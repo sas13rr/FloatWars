@@ -98,7 +98,7 @@ export class AIController {
         if (dx * dx + dy * dy > homeRSq) continue;
         const nIdx = ny * w + nx;
         if (grid[nIdx] === TERRAIN.WATER) continue;
-        if (owner[nIdx] !== garrison.id) {
+        if (owner[nIdx] !== garrison.id && !sim.diplomacy.isAllied(garrison.id, owner[nIdx], sim.elapsedSeconds)) {
           reclaimTarget = { x: nx, y: ny };
           break;
         }
@@ -164,6 +164,7 @@ export class AIController {
    * Logika Zwykłego Bota: aktywniejsza lokalna ekspansja, realny opór i kontrataki na sąsiadów.
    */
   thinkBot(sim, bot) {
+    this.clearAlliedTarget(sim, bot);
     if (sim.elapsedSeconds < bot.nextThinkAt) return;
     const aggression = sim.difficultyConfig.aggression;
     bot.nextThinkAt = sim.elapsedSeconds + (2.0 + sim.rng() * 2.0) / Math.max(0.7, aggression);
@@ -212,6 +213,7 @@ export class AIController {
    * - Unika sojuszy ze Zdrajcami, chętniej ich atakuje i reaguje na pingi celu z QuickChatu sojusznika.
    */
   thinkNation(sim, nation) {
+    this.clearAlliedTarget(sim, nation);
     if (sim.elapsedSeconds < nation.nextThinkAt) return;
     const aggression = sim.difficultyConfig.aggression;
     nation.nextThinkAt = sim.elapsedSeconds + (2.0 + sim.rng() * 1.7) / Math.max(0.75, aggression);
@@ -253,6 +255,7 @@ export class AIController {
     for (const [targetId, contact] of neighbors.entries()) {
       const target = sim.factions.get(targetId);
       if (!target || target.type !== 'bot' || target.tileCount <= 0) continue;
+      if (sim.diplomacy.isAllied(nation.id, targetId, sim.elapsedSeconds)) continue;
       const ratio = disposableSoldiers / Math.max(45, target.soldiers);
       if (ratio < 1.05) continue;
       const density = target.soldiers / Math.max(1, target.tileCount);
@@ -326,6 +329,17 @@ export class AIController {
 
     // 6. Desanty morskie AI (nadmorskie Nacje potrafią przepływać cieśniny na pobliskie wyspy i brzegi!)
     this.considerNationNavalLanding(sim, nation, fillRatio, neutralTarget, maxSafeSendPct);
+  }
+
+  clearAlliedTarget(sim, faction) {
+    try {
+      const targetId = faction?.allyTargetId;
+      if (!targetId || !sim.diplomacy.isAllied(faction.id, targetId, sim.elapsedSeconds)) return;
+      faction.allyTargetId = null;
+      faction.allyTargetUntil = 0;
+    } catch (error) {
+      console.error('Nie udało się wyczyścić celu AI.', error);
+    }
   }
 
   considerNationNavalLanding(sim, nation, fillRatio, hasNeutralBorder, maxSafeSendPct = 0.35) {
@@ -531,7 +545,6 @@ export class AIController {
         const powerRatio = nation.soldiers / Math.max(80, other.soldiers);
         if (powerRatio >= 0.65 && powerRatio <= 1.55) {
           sim.diplomacy.formAlliance(nation.id, other.id, nowSec);
-          sim.cancelMutualAttacks(nation.id, other.id);
           break;
         }
       }

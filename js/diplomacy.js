@@ -25,7 +25,8 @@ export function formatAllianceTimer(seconds) {
 }
 
 export class DiplomacyManager {
-  constructor() {
+  constructor(onAllianceFormed = null) {
+    this.onAllianceFormed = onAllianceFormed;
     /** @type {Map<string, { status: 'neutral' | 'ally' | 'war', attitude: number, allianceEndsAt: number, lastGiftAt: number, lastProposalAt: number, rejectedUntil: number }>} */
     this.relations = new Map();
     /** @type {Array<{ id: number, fromId: number, toId: number, expiresAt: number }>} */
@@ -137,6 +138,7 @@ export class DiplomacyManager {
   }
 
   markWar(idA, idB, nowSec) {
+    if (this.isAllied(idA, idB, nowSec)) return;
     const rel = this.getRelation(idA, idB);
     rel.status = 'war';
     rel.allianceEndsAt = 0;
@@ -164,6 +166,11 @@ export class DiplomacyManager {
     this.pendingOffers = this.pendingOffers.filter(
       (o) => !((o.fromId === idA && o.toId === idB) || (o.fromId === idB && o.toId === idA))
     );
+    try {
+      this.onAllianceFormed?.(idA, idB);
+    } catch (error) {
+      console.error('Nie udało się wycofać wojsk po zawarciu sojuszu.', error);
+    }
     return rel;
   }
 

@@ -675,6 +675,9 @@ export class NavalManager {
     if (!sim || !sim.mapData || !attacker) {
       return { ok: false, reason: 'invalid', message: 'Nie można wysłać desantu' };
     }
+    if (targetOwnerId > 0 && sim.diplomacy?.isAllied(attacker.id, targetOwnerId, sim.elapsedSeconds)) {
+      return { ok: false, reason: 'allied', message: 'Nie możesz wysłać desantu na terytorium sojusznika' };
+    }
     if (this.countActiveTransportsForFaction(attacker.id) >= MAX_TRANSPORTS_PER_FACTION) {
       return {
         ok: false,
@@ -782,6 +785,39 @@ export class NavalManager {
     tr.refundRatio = fullRefund ? 1.0 : NAVAL_CANCEL_REFUND_RATIO;
     tr.angle += Math.PI;
     return { ok: true, returning: true, refunded: 0, transport: tr };
+  }
+
+  getTransportLandingOwner(sim, transport) {
+    const x = Math.max(0, Math.min(sim.width - 1, Math.round(transport.targetLandX)));
+    const y = Math.max(0, Math.min(sim.height - 1, Math.round(transport.targetLandY)));
+    return sim.ownerGrid?.[y * sim.width + x];
+  }
+
+  hasAlliedTransportTarget(sim, transport) {
+    const isAllied = (targetId) => targetId > 0 && targetId !== transport.ownerId &&
+      sim.diplomacy.isAllied(transport.ownerId, targetId, sim.elapsedSeconds);
+    return isAllied(transport.targetOwnerId) || isAllied(this.getTransportLandingOwner(sim, transport));
+  }
+
+  returnTransportIfAllied(sim, transport) {
+    if (transport.returning || !this.hasAlliedTransportTarget(sim, transport)) return false;
+    try {
+      this.cancelTransport(sim, transport.id, { fullRefund: true });
+    } catch (error) {
+      console.error('Nie udało się zawrócić desantu na sojusznika.', error);
+    }
+    return true;
+  }
+
+  returnMutualTransports(sim, idA, idB) {
+    for (const transport of this.transports) {
+      const allyId = transport.ownerId === idA ? idB : transport.ownerId === idB ? idA : null;
+      if (allyId !== null && !transport.returning && (
+        transport.targetOwnerId === allyId || this.getTransportLandingOwner(sim, transport) === allyId
+      )) {
+        this.returnTransportIfAllied(sim, transport);
+      }
+    }
   }
 
   completeTransportReturn(sim, tr) {
@@ -1052,14 +1088,7 @@ export class NavalManager {
         continue;
       }
 
-      // Jeśli w międzyczasie zawarto sojusz z celem, zawróć statek bezpiecznie z pełnym zwrotem
-      if (
-        !tr.returning &&
-        tr.targetOwnerId > 0 &&
-        sim.diplomacy.isAllied(tr.ownerId, tr.targetOwnerId, sim.elapsedSeconds)
-      ) {
-        this.cancelTransport(sim, tr.id, { fullRefund: true });
-      }
+      if (this.returnTransportIfAllied(sim, tr)) continue;
 
       if (tr.returning) {
         tr.distance -= tr.speed * tickDt;

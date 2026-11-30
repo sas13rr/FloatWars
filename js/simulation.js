@@ -336,7 +336,16 @@ export class GameSimulation {
     this.capturedLandmarks = [];
     this.usedLandmarkIds = new Set();
 
-    this.diplomacy = new DiplomacyManager();
+    this.diplomacy = new DiplomacyManager((idA, idB) => {
+      this.fullOverlayDirty = true;
+      this.aiController.clearAlliedTarget(this, this.factions.get(idA));
+      this.aiController.clearAlliedTarget(this, this.factions.get(idB));
+      try {
+        this.cancelMutualAttacks(idA, idB);
+      } finally {
+        this.naval.returnMutualTransports(this, idA, idB);
+      }
+    });
     this.aiController = new AIController();
     this.railways = new RailwayManager();
     this.naval = new NavalManager();
@@ -1642,6 +1651,7 @@ export class GameSimulation {
         }
 
         if (!tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length < MAX_ENCLAVE_SIZE) {
+          if (this.diplomacy.isAllied(surrounderId, victimId, this.elapsedSeconds)) continue;
           const conqueror = this.factions.get(surrounderId);
           if (!conqueror || conqueror.tileCount <= 0) continue;
           const compSet = new Set(queue);
@@ -2135,9 +2145,6 @@ export class GameSimulation {
 
     if (evalRes.accepted) {
       this.diplomacy.formAlliance(PLAYER_ID, targetId, this.elapsedSeconds);
-      // Anuluj ewentualne ataki pomiędzy nowymi sojusznikami i odśwież zielony akcent wspólnej granicy
-      this.cancelMutualAttacks(PLAYER_ID, targetId);
-      this.fullOverlayDirty = true;
       this.pushEvent(`Zawarto 5-minutowy sojusz z: ${target.name}!`, 'diplomacy');
       return { ok: true, accepted: true, message: `${target.name} zaakceptowała sojusz!` };
     }
@@ -2403,8 +2410,6 @@ export class GameSimulation {
     const nation = this.factions.get(res.offer.fromId);
     const name = nation ? nation.name : 'Nacja';
     if (accept) {
-      this.cancelMutualAttacks(PLAYER_ID, res.offer.fromId);
-      this.fullOverlayDirty = true;
       this.pushEvent(`Zaakceptowano 5-minutowy sojusz z: ${name}!`, 'diplomacy');
     } else {
       this.pushEvent(`Odrzucono propozycję sojuszu od: ${name}.`, 'info');
@@ -2858,7 +2863,7 @@ export class GameSimulation {
    * w zwykłą, aktywną falę ataku lądowego na cel.
    */
   executeNavalBeachhead(transport) {
-    if (!this.active || !this.mapData || !this.ownerGrid || !transport) return false;
+    if (!this.active || !this.mapData || !this.ownerGrid || !transport || transport.returning) return false;
     const attacker = this.factions.get(transport.ownerId);
     if (!attacker || attacker.tileCount <= 0) return false;
 
@@ -2873,12 +2878,8 @@ export class GameSimulation {
     if (grid[startIdx] === TERRAIN.WATER) return false;
 
     const currentTargetOwner = owner[startIdx];
-    // Jeśli w międzyczasie pole należy do sojusznika, zwróć wojsko
-    if (
-      currentTargetOwner > 0 &&
-      currentTargetOwner !== attacker.id &&
-      this.diplomacy.isAllied(attacker.id, currentTargetOwner, this.elapsedSeconds)
-    ) {
+    // Zabezpieczenie lądowania, gdy zmienił się właściciel wybrzeża lub zawarto sojusz.
+    if (this.naval.hasAlliedTransportTarget(this, transport)) {
       attacker.soldiers = Math.min(
         Math.max(attacker.maxSoldiers, attacker.soldiers + transport.troops),
         attacker.soldiers + transport.troops
@@ -3852,6 +3853,14 @@ export class GameSimulation {
         this.attacks.splice(a, 1);
         continue;
       }
+      if (attack.targetOwnerId > 0 && this.diplomacy.isAllied(attack.attackerId, attack.targetOwnerId, this.elapsedSeconds)) {
+        try {
+          this.cancelAttack(attack.id, { noPenalty: true });
+        } catch (error) {
+          console.error('Nie udało się wycofać ataku na sojusznika.', error);
+        }
+        continue;
+      }
 
       const atkMods = getTechModifiers(attacker.techs);
       const atkCityBonuses = this.getFactionCityBonuses(attacker);
@@ -3904,10 +3913,6 @@ export class GameSimulation {
         } else {
           const defender = this.factions.get(attack.targetOwnerId);
           if (!defender || defender.tileCount <= 0) continue;
-          if (this.diplomacy.isAllied(attack.attackerId, attack.targetOwnerId, this.elapsedSeconds)) {
-            attack.troopsRemaining = 0;
-            break;
-          }
 
           const defMods = getTechModifiers(defender.techs);
           const defCityBonuses = this.getFactionCityBonuses(defender);
@@ -4125,7 +4130,7 @@ export class GameSimulation {
   collapseTinyFaction(victim, primaryAttacker) {
     if (!victim || !primaryAttacker || victim._collapsing) return false;
     if (victim.tileCount <= 0 || victim.tileCount >= TINY_FACTION_COLLAPSE_TILES) return false;
-    if (victim.id === primaryAttacker.id) return false;
+    if (this.diplomacy.isAllied(victim.id, primaryAttacker.id, this.elapsedSeconds)) return false;
 
     victim._collapsing = true;
     const w = this.width;
@@ -4179,7 +4184,7 @@ export class GameSimulation {
       if (!nIds.includes(primaryAttacker.id)) {
         for (let k = 0; k < nIds.length; k += 1) {
           const nid = nIds[k];
-          if (nid > 0 && nid !== victim.id) {
+          if (nid > 0 && !this.diplomacy.isAllied(victim.id, nid, this.elapsedSeconds)) {
             const alt = this.factions.get(nid);
             if (alt && alt.tileCount > 0 && alt.type !== 'garrison') {
               conqueror = alt;
@@ -4550,6 +4555,7 @@ export class GameSimulation {
     this.diplomacy.importState(payload.diplomacy);
     this.railways.importState(payload.railways);
     this.naval.importState(payload.naval);
+    for (const transport of this.naval.transports) this.naval.returnTransportIfAllied(this, transport);
 
     // 4. Odbuduj aktywne fale ataków na bazie bieżącej granicy
     if (Array.isArray(payload.attacks)) {
@@ -4557,12 +4563,8 @@ export class GameSimulation {
         const rawA = payload.attacks[i];
         const attacker = this.factions.get(rawA.attackerId);
         if (!attacker || attacker.tileCount <= 0 || rawA.troopsRemaining < 10) continue;
-        const seeds = this.collectTargetBorderSeeds(
-          attacker,
-          rawA.targetOwnerId,
-          rawA.originX,
-          rawA.originY
-        );
+        const isAllied = rawA.targetOwnerId > 0 && this.diplomacy.isAllied(rawA.attackerId, rawA.targetOwnerId, this.elapsedSeconds);
+        const seeds = isAllied ? [] : this.collectTargetBorderSeeds(attacker, rawA.targetOwnerId, rawA.originX, rawA.originY);
         if (seeds.length === 0) {
           attacker.soldiers += rawA.troopsRemaining;
           attacker.troops = attacker.soldiers;
