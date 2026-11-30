@@ -10,6 +10,7 @@ import { getGameSpeedConfig } from './lobbyManager.js';
 import {
   PORT_TECH_NODE,
   TECH_BRANCHES,
+  canBuildMilitaryBase,
   canBuildPort,
   canUnlockTech,
   hasAffordableTech,
@@ -34,7 +35,7 @@ export class GameHud {
    * @param {{
    *   onPauseToggle: () => void,
    *   onOpenMenu: () => void,
-   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine') => void,
+   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase') => void,
    *   onCancelPlacement: () => void,
    *   onArmyPercentChange: (pct: number) => void,
    *   onSoldierRatioChange: (ratio: number) => void,
@@ -124,6 +125,8 @@ export class GameHud {
     this.buildPortMetaEl = document.getElementById('hud-build-port-meta');
     this.buildMineBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-mine-btn'));
     this.buildMineMetaEl = document.getElementById('hud-build-mine-meta');
+    this.buildMilitaryBaseBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-military-base-btn'));
+    this.buildMilitaryBaseMetaEl = document.getElementById('hud-build-military-base-meta');
 
     // Zwijana Tabela Liderów (Top 5) i premie Dużych Miast w lewym górnym rogu
     this.leaderboardEl = document.getElementById('hud-leaderboard');
@@ -468,6 +471,17 @@ export class GameHud {
         this.buildMineBtn.blur();
       } catch (error) {
         console.error('Nie udało się włączyć trybu stawiania miny.', error);
+      }
+    });
+
+    this.buildMilitaryBaseBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        this.setMobileBuildDrawerOpen(false);
+        this.callbacks.onTogglePlacement('militaryBase');
+        this.buildMilitaryBaseBtn.blur();
+      } catch (error) {
+        console.error('Nie udało się włączyć trybu budowy Bazy wojskowej.', error);
       }
     });
 
@@ -1404,7 +1418,7 @@ export class GameHud {
   /**
    * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
    * @param {import('./simulation.js').GameSimulation} sim
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine'} placementMode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase'} placementMode
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
@@ -1595,6 +1609,25 @@ export class GameHud {
       this.buildMineMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
     }
 
+    if (this.buildMilitaryBaseBtn && this.buildMilitaryBaseMetaEl) {
+      const type = 'militaryBase';
+      const cost = sim.getBuildingCostForFaction(player, type);
+      const limit = sim.getBuildingLimitForFaction(player, type);
+      const count = sim.getBuildingCountForFaction(player, type);
+      const hasTech = canBuildMilitaryBase(player.techs);
+      const canBuild = hasTech && player.gold >= cost && count < limit;
+      const isActive = placementMode === type;
+      const unlocks = sim.getMilitaryBaseUnlocks(player);
+      this.buildMilitaryBaseBtn.classList.toggle('is-affordable', canBuild);
+      this.buildMilitaryBaseBtn.classList.toggle('is-active-mode', isActive);
+      this.buildMilitaryBaseBtn.disabled = !canBuild && !isActive;
+      this.buildMilitaryBaseBtn.title = !hasTech ? 'Odblokuj „Militaryzację” w Badaniach [T]'
+        : unlocks.canBuildAirfield && unlocks.canBuildDefenseShips
+          ? '+10% regeneracji i tempa ataku w promieniu 40 px. Spełniono warunek Lotniska i okrętów obronnych.'
+          : '+10% regeneracji i tempa ataku w promieniu 40 px. Baza jest wymagana do odblokowania Lotniska i okrętów obronnych.';
+      this.buildMilitaryBaseMetaEl.textContent = hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Militaryzacja';
+    }
+
     // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
     const hasCapital = Boolean(player.capital);
     const totalPop = player.soldiers + player.workers;
@@ -1644,6 +1677,7 @@ export class GameHud {
         farm: 'Fabryka — kliknij własne terytorium',
         port: 'Port — kliknij własne wybrzeże',
         mine: 'Mina — kliknij własne pole',
+        militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {

@@ -52,6 +52,12 @@ const MAX_MINES_PER_FACTION = 20;
 export const MINE_BLAST_RADIUS = 3;
 const MINE_TROOP_LOSS_RATIO = 0.03;
 const MINE_FLASH_DURATION_SEC = 0.55;
+const MILITARY_BASE_COST = 18000;
+const MILITARY_BASE_LIMIT = 3;
+export const MILITARY_BASE_MIN_DIST = 15;
+export const MILITARY_BASE_RADIUS = 40;
+const MILITARY_BASE_BONUS = 0.10;
+const MILITARY_BASE_MAX_STACK = 2;
 const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
   {
@@ -860,6 +866,7 @@ export class GameSimulation {
       cities: [],
       grandCities: [],
       forts: [],
+      militaryBases: [],
       factories,
       farms: factories, // alias kompatybilności
       ports: [],
@@ -1710,6 +1717,7 @@ export class GameSimulation {
       faction.cities,
       faction.grandCities,
       faction.forts,
+      faction.militaryBases,
       faction.factories,
       faction.ports,
     ];
@@ -1910,6 +1918,7 @@ export class GameSimulation {
 
   getBuildingCostForFaction(faction, type) {
     if (type === 'mine') return MINE_COST;
+    if (type === 'militaryBase') return MILITARY_BASE_COST;
     const normType = type === 'farm' ? 'factory' : type;
     if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
     const mods = getTechModifiers(faction.techs);
@@ -1920,12 +1929,14 @@ export class GameSimulation {
 
   getBuildingLimitForFaction(faction, type) {
     if (type === 'mine') return faction?.id === PLAYER_ID ? MAX_MINES_PER_FACTION : 0;
+    if (type === 'militaryBase') return MILITARY_BASE_LIMIT;
     if (!faction) return 1;
     return computeBuildingLimit(type, faction.tileCount);
   }
 
   getBuildingCountForFaction(faction, type) {
     if (!faction) return 0;
+    if (type === 'militaryBase') return faction.militaryBases.length;
     if (type === 'mine') {
       let count = 0;
       for (const ownerId of this.mines.values()) {
@@ -2235,10 +2246,11 @@ export class GameSimulation {
 
     // Przy równym zapełnieniu obu grup ich przyrosty sumują się do tempa całej populacji.
     const season = this.season;
-    const growthMult = mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult * (season?.regen ?? 1);
     faction.soldierGrowthPerSec = 0;
     faction.growthPerSec = 0;
     if (faction.soldiers + faction.workers < faction.maxPop) {
+      const growthMult = mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
+        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction));
       faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, growthMult);
       faction.growthPerSec = faction.soldierGrowthPerSec +
         computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult);
@@ -3275,12 +3287,59 @@ export class GameSimulation {
 
   // --- Budynki: Miasto, Fort, Gospodarstwo, Stolica ---
 
+  getActiveMilitaryBases(faction) {
+    return faction.militaryBases.filter(({ x, y }) => this.ownerGrid[y * this.width + x] === faction.id);
+  }
+
+  getMilitaryBaseUnlocks(faction) {
+    const hasBase = this.getActiveMilitaryBases(faction).length > 0;
+    return { canBuildAirfield: hasBase, canBuildDefenseShips: hasBase };
+  }
+
+  getMilitaryBaseFrontBonus(faction, { x, y }) {
+    const radiusSq = MILITARY_BASE_RADIUS ** 2;
+    const count = this.getActiveMilitaryBases(faction).filter((base) =>
+      (x - base.x) ** 2 + (y - base.y) ** 2 <= radiusSq
+    ).length;
+    return Math.min(count, MILITARY_BASE_MAX_STACK) * MILITARY_BASE_BONUS;
+  }
+
+  getMilitaryBaseRegenBonus(faction) {
+    if (faction.militaryBases.length === 0 || faction.tileCount === 0) return 0;
+    const bases = this.getActiveMilitaryBases(faction);
+    const radiusSq = MILITARY_BASE_RADIUS ** 2;
+    let coveredTiles = 0;
+
+    // Ludność jest wspólna dla frakcji. Ważymy premię udziałem jej pól objętych zasięgiem.
+    for (const [i, base] of bases.entries()) {
+      const minX = Math.max(0, base.x - MILITARY_BASE_RADIUS);
+      const maxX = Math.min(this.width - 1, base.x + MILITARY_BASE_RADIUS);
+      const minY = Math.max(0, base.y - MILITARY_BASE_RADIUS);
+      const maxY = Math.min(this.height - 1, base.y + MILITARY_BASE_RADIUS);
+      for (let y = minY; y <= maxY; y += 1) {
+        const heightSq = (y - base.y) ** 2;
+        for (let x = minX; x <= maxX; x += 1) {
+          if (this.ownerGrid[y * this.width + x] !== faction.id ||
+              (x - base.x) ** 2 + heightSq > radiusSq) continue;
+          let previousCoverage = 0;
+          for (let j = 0; j < i; j += 1) {
+            if ((x - bases[j].x) ** 2 + (y - bases[j].y) ** 2 <= radiusSq) previousCoverage += 1;
+          }
+          if (previousCoverage < MILITARY_BASE_MAX_STACK) coveredTiles += 1;
+        }
+      }
+    }
+    return MILITARY_BASE_BONUS * coveredTiles / faction.tileCount;
+  }
+
   isSpotClearOfFactionBuildings(faction, gx, gy, buildingType = 'city', relaxed = false) {
     const isFort = buildingType === 'fort';
-    const otherDist = isFort
+    const isMilitaryBase = buildingType === 'militaryBase';
+    const otherDist = isMilitaryBase ? MILITARY_BASE_MIN_DIST : isFort
       ? (relaxed ? FORT_RELAXED_DIST : FORT_MIN_SPACING_OTHER)
       : (relaxed ? BUILD_RELAXED_DIST : BUILDING_MIN_SPACING);
-    const fortDist = relaxed ? FORT_RELAXED_DIST : (isFort ? FORT_MIN_SPACING_FORT : FORT_MIN_SPACING_OTHER);
+    const fortDist = isMilitaryBase ? MILITARY_BASE_MIN_DIST
+      : relaxed ? FORT_RELAXED_DIST : (isFort ? FORT_MIN_SPACING_FORT : FORT_MIN_SPACING_OTHER);
     const otherDistSq = otherDist ** 2;
     const fortDistSq = fortDist ** 2;
 
@@ -3305,6 +3364,9 @@ export class GameSimulation {
       }
       if (owner.ports?.some(isTooClose)) {
         return { ok: false, message: 'Zbyt blisko innego Portu', requiredDist: otherDist };
+      }
+      if (owner.militaryBases.some((base) => (gx - base.x) ** 2 + (gy - base.y) ** 2 < MILITARY_BASE_MIN_DIST ** 2)) {
+        return { ok: false, message: 'Zbyt blisko Bazy wojskowej', requiredDist: MILITARY_BASE_MIN_DIST };
       }
       return null;
     };
@@ -3374,8 +3436,12 @@ export class GameSimulation {
         return { ok: true, x, y, cost: MINE_COST };
       }
       const isCapital = type === 'capital';
-      if (!isCapital && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
+      const isMilitaryBase = type === 'militaryBase';
+      if (!isCapital && !isMilitaryBase && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
         return { ok: false, message: 'Nieznany typ budynku' };
+      }
+      if (isMilitaryBase && !getTechModifiers(faction.techs).canBuildMilitaryBase) {
+        return { ok: false, reason: 'tech-locked', message: 'Odblokuj „Militaryzację” w Badaniach [T]' };
       }
       if (type === 'port' && !faction.techs.has('naval_ports')) {
         return {
@@ -3420,6 +3486,7 @@ export class GameSimulation {
         const candidate = checkSpot(gx + offset.x, gy + offset.y, false);
         if (candidate.ok) return candidate;
       }
+      if (isMilitaryBase) return exact;
       const relaxedExact = checkSpot(gx, gy, true);
       if (relaxedExact.ok) return relaxedExact;
       for (const offset of BUILD_SNAP_OFFSETS) {
@@ -3478,6 +3545,13 @@ export class GameSimulation {
           `Wzniesiono ${record.name} (-50% tempa i 2.3× straty wroga w zasięgu).`,
           'city'
         );
+      }
+    } else if (type === 'militaryBase') {
+      record.name = 'Baza wojskowa';
+      faction.militaryBases.push(record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        this.pushEvent('Zbudowano Bazę wojskową.', 'city');
       }
     } else if (type === 'factory') {
       record.name = `Fabryka #${faction.factories.length + 1}`;
@@ -3768,6 +3842,14 @@ export class GameSimulation {
    */
   handleBuildingCaptureAt(x, y, attacker, defender) {
     let statsChanged = false;
+
+    const baseIndex = defender.militaryBases.findIndex((base) => base.x === x && base.y === y);
+    if (baseIndex !== -1) {
+      defender.militaryBases.splice(baseIndex, 1);
+      statsChanged = true;
+      if (attacker.id === PLAYER_ID) this.pushEvent('Zniszczono wrogą Bazę wojskową.', 'info');
+      if (defender.id === PLAYER_ID) this.pushEvent(`Utracono Bazę wojskową (${attacker.name}).`, 'warning');
+    }
 
     // 1. Zniszcz wrogie Forty w punkcie przejęcia
     for (let i = defender.forts.length - 1; i >= 0; i -= 1) {
@@ -4163,8 +4245,10 @@ export class GameSimulation {
       );
       const defenderIsTraitor = attack.targetOwnerId > 0 &&
         this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
+      const militaryBaseBonus = attacker.militaryBases.length > 0
+        ? this.getMilitaryBaseFrontBonus(attacker, this.getAttackFrontCenter(attack)) : 0;
       const pixelsPerSec = basePixelsPerSec * atkMods.frontSpeedMult *
-        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1);
+        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1) * (1 + militaryBaseBonus);
       attack.stepCarry += pixelsPerSec * tickDt;
       let budget = Math.floor(attack.stepCarry);
       attack.stepCarry -= budget;
@@ -4520,6 +4604,7 @@ export class GameSimulation {
       }
       victim.factories.length = 0;
     }
+    victim.militaryBases.length = 0;
     if (victim.ports && victim.ports.length > 0) {
       for (let i = 0; i < victim.ports.length; i += 1) {
         // Jeśli pokonany bot miał startowy Port, a jeszcze nie trafił w ręce zdobywcy — przekaż go!
@@ -4604,6 +4689,7 @@ export class GameSimulation {
           enemiesStopped: Math.round(ft.enemiesStopped || 0),
         })),
         factories: f.factories.map((fa) => ({ ...fa })),
+        militaryBases: f.militaryBases.map((base) => ({ ...base })),
         ports: (f.ports || []).map((p) => ({ ...p })),
         constructed: readConstructedCounts(f),
         capitalId: f.capitalId,
@@ -4833,6 +4919,13 @@ export class GameSimulation {
           }))
         : [];
       rec.factories = Array.isArray(raw.factories) ? raw.factories.map((fa) => ({ ...fa })) : [];
+      if (Array.isArray(raw.militaryBases)) {
+        rec.militaryBases = raw.militaryBases.slice(0, MILITARY_BASE_LIMIT)
+          .filter((base) => Number.isInteger(base?.x) && Number.isInteger(base?.y) &&
+            base.x >= 0 && base.x < this.width && base.y >= 0 && base.y < this.height &&
+            grid[base.y * this.width + base.x] !== TERRAIN.WATER)
+          .map((base) => ({ ...base }));
+      }
       rec.farms = rec.factories;
       rec.ports = Array.isArray(raw.ports) ? raw.ports.map((p) => ({ ...p })) : [];
       rec.constructed = readConstructedCounts(raw);

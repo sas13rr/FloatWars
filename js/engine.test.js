@@ -582,9 +582,10 @@ test('validateSpawnPoint rejects water and nation capital zones and accepts free
   assert.equal(validateSpawnPoint(15, 75, fakeMap).valid, true);
 });
 
-test('Tech Tree (Early Port Tech + 3x3 Capital-gated branches) charges Brick 5.5 Gold + % pop and computes modifiers accurately', () => {
+test('Tech Tree charges Gold + % pop and computes modifiers accurately', () => {
   assert.equal(TECH_BRANCHES.length, 3);
-  assert.equal(Object.keys(TECH_NODES_BY_ID).length, 10);
+  assert.equal(Object.keys(TECH_NODES_BY_ID).length, 11);
+  assert.equal(TECH_NODES_BY_ID.militarization.name, 'Militaryzacja');
   assert.equal(PORT_TECH_NODE.id, 'naval_ports');
   assert.equal(PORT_TECH_NODE.cost, 3500);
   assert.equal(PORT_TECH_NODE.popCostPct, 0.12);
@@ -604,6 +605,8 @@ test('Tech Tree (Early Port Tech + 3x3 Capital-gated branches) charges Brick 5.5
   assert.equal(TECH_NODES_BY_ID.eco_3.cost, 14000);
 
   const unlocked = new Set();
+  assert.equal(getTechModifiers(unlocked).canBuildMilitaryBase, false);
+  assert.equal(getTechModifiers(new Set(['militarization'])).canBuildMilitaryBase, true);
   // Przed założeniem Stolicy gałęzie 3×3 są zablokowane, ale „Żegluga i Porty” wymaga tylko 1 Miasta
   assert.equal(canUnlockTech('eco_1', unlocked, 99999, false, 5000, 0).reason, 'no-capital');
   assert.equal(canUnlockTech('naval_ports', unlocked, 99999, false, 5000, 0).reason, 'no-city');

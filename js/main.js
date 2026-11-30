@@ -328,7 +328,7 @@ class FloatWarsApp {
     /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
     this.state = 'menu';
     this.matchState = 'MENU';
-    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine'} */
+    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase'} */
     this.placementMode = 'none';
     this.isEscapeModalOpen = false;
     this.selectedMapId = DEFAULT_MAP_ID;
@@ -532,7 +532,7 @@ class FloatWarsApp {
   }
 
   /**
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine'} mode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase'} mode
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
@@ -572,7 +572,8 @@ class FloatWarsApp {
       targetMode === 'factory' ||
       targetMode === 'farm' ||
       targetMode === 'port' ||
-      targetMode === 'mine'
+      targetMode === 'mine' ||
+      targetMode === 'militaryBase'
     ) {
       const normMode = targetMode === 'farm' ? 'factory' : targetMode;
       if (normMode === 'port' && !canBuildPort(player.techs)) {
@@ -2046,6 +2047,7 @@ class FloatWarsApp {
           farm: 'Fabrykę',
           port: 'Port (na wybrzeżu)',
           mine: 'Minę',
+          militaryBase: 'Bazę wojskową',
           capital: 'Stolicę',
         };
         this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;

@@ -328,6 +328,38 @@ export function drawFort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec 
   return 11;
 }
 
+export function drawMilitaryBase25D(ctx, cx, cy, u, ownerColor, animTimeSec) {
+  ctx.save();
+  try {
+    const rect = (x, y, w, h, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(cx + x * u), Math.round(cy + y * u), Math.round(w * u), Math.round(h * u));
+    };
+
+    drawStonePlinth(ctx, cx, cy, u, 8, false);
+    rect(-8, -5, 16, 5, '#303729');
+    rect(-7, -4, 14, 3, '#62684f');
+
+    rect(-7, -9, 9, 8, '#202824');
+    rect(-6, -8, 5, 6, '#a2a77c');
+    rect(-1, -8, 2, 6, '#61664b');
+    rect(-6, -9, 7, 1, '#c4c79b');
+    rect(-5, -6, 2, 1, '#39454a');
+    rect(-3, -4, 2, 2, ownerColor);
+
+    rect(2, -12, 4, 9, '#222a27');
+    rect(3, -11, 2, 7, '#788171');
+    rect(1, -13, 6, 3, '#4c584c');
+    rect(2, -13, 4, 1, '#b6c0a5');
+    rect(3, -12, 2, 1, '#b8d8df');
+    drawAnimatedPennant(ctx, Math.round(cx + 6 * u), Math.round(cy - 5 * u), Math.max(1, u * 0.72), ownerColor, animTimeSec);
+  } catch (error) {
+    console.error('Nie udało się narysować Bazy wojskowej.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
 /**
  * Port morski 2.5D FloatWars (kamienno-drewniane nabrzeże, magazyn portowy z oknem,
  * dźwig przeładunkowy z wysięgnikiem, boja nawigacyjna oraz chorągiewka właściciela).

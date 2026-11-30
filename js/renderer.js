@@ -3,6 +3,7 @@ import {
   drawFactory25D,
   drawResourceBuilding25D,
   drawFort25D,
+  drawMilitaryBase25D,
   drawGrandCity25D,
   drawHandshakeBadge25D,
   drawLandmark25D,
@@ -16,6 +17,8 @@ import {
   BUILDING_MIN_SPACING,
   FORT_MIN_SPACING_OTHER,
   FORT_RELAXED_DIST,
+  MILITARY_BASE_MIN_DIST,
+  MILITARY_BASE_RADIUS,
   MINE_BLAST_RADIUS,
   PLAYER_ID,
   formatTroops,
@@ -403,7 +406,7 @@ export class MapRenderer {
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
    *   animTimeSec?: number,
-   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine',
+   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase',
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
    */
@@ -1324,11 +1327,23 @@ export class MapRenderer {
 
       const isFort = mode === 'fort';
       const isFactory = mode === 'factory' || mode === 'farm';
+      const isMilitaryBase = mode === 'militaryBase';
       const distance = isMine ? MINE_BLAST_RADIUS : placement.requiredDist ?? (placement.relaxed
         ? (isFort ? FORT_RELAXED_DIST : BUILD_RELAXED_DIST)
-        : (isFort ? FORT_MIN_SPACING_OTHER : BUILDING_MIN_SPACING));
+        : (isFort ? FORT_MIN_SPACING_OTHER : isMilitaryBase ? MILITARY_BASE_MIN_DIST : BUILDING_MIN_SPACING));
       let statusMsg = placement.ok ? null : placement.message;
       let statusTone = 'error';
+
+      if (isMilitaryBase && placement.ok) {
+        ctx.beginPath();
+        ctx.arc(screenX, screenY, MILITARY_BASE_RADIUS * camera.zoom, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(163, 230, 53, 0.10)';
+        ctx.strokeStyle = '#a3e635';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       if (isFort) {
         const fortR = simulation.getFortRadiusForFaction(simulation.getPlayerFaction()) * camera.zoom;
@@ -1551,6 +1566,12 @@ export class MapRenderer {
         if (!inView(fort.x, fort.y)) continue;
         const pos = camera.worldToScreen(fort.x, fort.y);
         drawFort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+      }
+
+      for (const base of faction.militaryBases) {
+        if (!inView(base.x, base.y)) continue;
+        const pos = camera.worldToScreen(base.x, base.y);
+        drawMilitaryBase25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec);
       }
 
       // Fabryki 2.5D (z animowanym dymem z kominów)

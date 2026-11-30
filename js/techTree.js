@@ -116,6 +116,18 @@ export const TECH_BRANCHES = Object.freeze([
         requiresCapital: true,
         summary: '+25% obrony granic i +15% regeneracji populacji',
       },
+      {
+        id: 'militarization',
+        branch: 'defense',
+        tier: 4,
+        roman: 'IV',
+        name: 'Militaryzacja',
+        cost: 12000,
+        popCostPct: 0.1,
+        requires: null,
+        requiresCapital: true,
+        summary: 'Odblokowuje Bazę wojskową',
+      },
     ],
   },
   {
@@ -213,6 +225,7 @@ export function getTechModifiers(unlockedSet) {
     maxPopMult,
     buildingCostMult,
     canBuildPort: portsUnlocked,
+    canBuildMilitaryBase: canBuildMilitaryBase(unlockedSet),
     portsUnlocked,
   };
 }
@@ -223,6 +236,10 @@ export function getTechModifiers(unlockedSet) {
  */
 export function canBuildPort(unlockedSet) {
   return Boolean(unlockedSet && unlockedSet.has('naval_ports'));
+}
+
+export function canBuildMilitaryBase(unlockedSet) {
+  return unlockedSet?.has('militarization') ?? false;
 }
 
 /**
