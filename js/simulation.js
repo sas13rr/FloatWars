@@ -80,6 +80,23 @@ export const PATROL_RADIUS = 30;
 const PATROL_SINK_CHANCE = 0.20;
 export const PLANE_UPKEEP_PER_SEC = 10;
 const PLANE_SPEED = 55;
+const SILO_COST = 60000;
+const SILO_COOLDOWN_SEC = 10;
+const SAM_COST = 95000;
+const SAM_COST_CAP = 190000;
+export const SAM_RANGE = 70;
+const SAM_COOLDOWN_SEC = 10;
+const SAM_HIT_CHANCE = 0.80;
+const SAM_MIRV_HIT_CHANCE = 0.50;
+export const NUKE_COSTS = Object.freeze({ atom: 85000, hydro: 290000, mirv: 950000 });
+const NUKE_RADIUS = { atom: 18, hydro: 45, mirv: 14 };
+export const NUKE_NAMES = { atom: 'Atomowa', hydro: 'Wodorowa', mirv: 'MIRV' };
+const MISSILE_SPEED = 70;
+const INTERCEPT_FLIGHT_SEC = 0.45;
+const MISSILE_FLASH_SEC = 0.8;
+const MISSILE_BUILDING_GROUPS = [
+  'cities', 'grandCities', 'forts', 'farms', 'factories', 'ports', 'militaryBases', 'airbases', 'radars', 'silos', 'samSites',
+];
 const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
   {
@@ -491,6 +508,9 @@ export class GameSimulation {
     this.factions = new Map();
     this.attacks = [];
     this.airPatrols = [];
+    this.missiles = [];
+    this.missileFlashes = [];
+    this.nextMissileId = 1;
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
@@ -657,6 +677,9 @@ export class GameSimulation {
     this.factions.clear();
     this.attacks = [];
     this.airPatrols = [];
+    this.missiles = [];
+    this.missileFlashes = [];
+    this.nextMissileId = 1;
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
@@ -975,6 +998,8 @@ export class GameSimulation {
       militaryBases: [],
       airbases: [],
       radars: [],
+      silos: [],
+      samSites: [],
       factories: [],
       farms: [],
       ports: [],
@@ -1836,6 +1861,8 @@ export class GameSimulation {
       faction.airbases,
       faction.radars,
       faction.factories,
+      faction.silos,
+      faction.samSites,
       faction.farms,
       faction.ports,
     ];
@@ -2035,6 +2062,8 @@ export class GameSimulation {
   }
 
   getBuildingCostForFaction(faction, type) {
+    if (type === 'silo') return SILO_COST;
+    if (type === 'sam') return Math.min(SAM_COST_CAP, SAM_COST * (1 + (faction?.samSites.length ?? 0)));
     if (Object.hasOwn(LINEAR_BUILDING_COSTS, type)) {
       const [base, max, limit] = LINEAR_BUILDING_COSTS[type];
       const owned = this.getBuildingCountForFaction(faction, type);
@@ -2058,6 +2087,8 @@ export class GameSimulation {
 
   getBuildingCountForFaction(faction, type) {
     if (!faction) return 0;
+    if (type === 'silo') return faction.silos.length;
+    if (type === 'sam') return faction.samSites.length;
     if (type === 'radar') return faction.radars.length;
     if (type === 'airbase') return faction.airbases.length;
     if (type === 'militaryBase') return faction.militaryBases.length;
@@ -3423,6 +3454,205 @@ export class GameSimulation {
     return { canBuildAirfield: hasBase, canBuildDefenseShips: hasBase };
   }
 
+  getStrategicBuildingLock(faction, type) {
+    if (this.getActiveMilitaryBases(faction).length === 0) return 'Wymagana Baza wojskowa';
+    const mods = getTechModifiers(faction.techs);
+    if (type === 'silo' && !mods.canBuildSilo) return 'Wymagany „Program rakietowy”';
+    if (type === 'sam' && !mods.canBuildSam) return 'Wymagana „Obrona przeciwlotnicza”';
+    return null;
+  }
+
+  getMissileLaunchInfo(factionId, siloId, type) {
+    if (!Object.hasOwn(NUKE_COSTS, type) || !this.active || this.matchResult !== 'none') {
+      return { ok: false, message: 'Nie można odpalić rakiety' };
+    }
+    const faction = this.factions.get(factionId);
+    const silo = faction?.silos.find((site) => site.id === siloId);
+    if (!silo || this.getFactionAt(silo.x, silo.y)?.id !== factionId) return { ok: false, message: 'Brak aktywnego Silosu' };
+    const cooldown = Math.max(0, Math.ceil(silo.readyAt - this.elapsedSeconds));
+    if (cooldown > 0) return { ok: false, message: `Silos będzie gotowy za ${cooldown} s` };
+    const cost = NUKE_COSTS[type];
+    if (faction.gold < cost) return { ok: false, message: 'Za mało złota' };
+    return { ok: true, cost, faction, silo };
+  }
+
+  launchMissile(factionId, siloId, type, gridX, gridY) {
+    try {
+      const check = this.getMissileLaunchInfo(factionId, siloId, type);
+      if (!check.ok) return check;
+      const x = Math.floor(gridX);
+      const y = Math.floor(gridY);
+      const target = this.getFactionAt(x, y);
+      if (!target || target.id === factionId || this.diplomacy.isAllied(factionId, target.id, this.elapsedSeconds)) {
+        return { ok: false, message: 'Wskaż wrogie terytorium' };
+      }
+      const { faction, silo, cost } = check;
+      const flight = Math.max(6, Math.hypot(silo.x - x, silo.y - y) / MISSILE_SPEED);
+      const missile = {
+        id: this.nextMissileId++, ownerId: factionId, targetOwnerId: target.id, type,
+        fromX: silo.x, fromY: silo.y, x, y, launchedAt: this.elapsedSeconds,
+        impactAt: this.elapsedSeconds + flight, intercepts: [],
+      };
+      faction.gold -= cost;
+      silo.readyAt = this.elapsedSeconds + SILO_COOLDOWN_SEC;
+      this.missiles.push(missile);
+      if (target.type !== 'resource_guard') this.diplomacy.markWar(factionId, target.id, this.elapsedSeconds);
+      return { ok: true, missile, cost };
+    } catch (error) {
+      console.error('Nie udało się odpalić rakiety.', error);
+      return { ok: false, message: 'Nie udało się odpalić rakiety' };
+    }
+  }
+
+  getMissilePosition(missile, at = this.elapsedSeconds) {
+    const progress = Math.max(0, Math.min(1, (at - missile.launchedAt) / (missile.impactAt - missile.launchedAt)));
+    return { x: missile.fromX + (missile.x - missile.fromX) * progress,
+      y: missile.fromY + (missile.y - missile.fromY) * progress, progress };
+  }
+
+  getIncomingMissilesForFaction(factionId) {
+    return this.missiles.filter((missile) => missile.targetOwnerId === factionId &&
+      !this.diplomacy.isAllied(missile.ownerId, factionId, this.elapsedSeconds));
+  }
+
+  stepMissiles() {
+    const now = this.elapsedSeconds;
+    this.missileFlashes = this.missileFlashes.filter((flash) => now < flash.expiresAt);
+    for (let i = this.missiles.length - 1; i >= 0; i -= 1) {
+      const missile = this.missiles[i];
+      if (this.diplomacy.isAllied(missile.ownerId, missile.targetOwnerId, now)) {
+        this.missiles.splice(i, 1);
+        continue;
+      }
+      const position = this.getMissilePosition(missile);
+      const hit = missile.intercepts.find((shot) => shot.hit && now >= shot.arrivalAt &&
+        !this.diplomacy.isAllied(missile.ownerId, shot.ownerId, now));
+      if (hit || now >= missile.impactAt) {
+        this.missiles.splice(i, 1);
+        this.missileFlashes.push({ x: position.x, y: position.y, radius: hit ? 8 : NUKE_RADIUS[missile.type],
+          startedAt: now, expiresAt: now + MISSILE_FLASH_SEC });
+        if (hit) {
+          if (hit.ownerId === PLAYER_ID || missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID) {
+            this.pushEvent('SAM przechwycił rakietę.', 'info');
+          }
+        } else {
+          this.resolveMissileImpact(missile);
+        }
+        continue;
+      }
+
+      for (const faction of this.factions.values()) {
+        if (faction.id === missile.ownerId || faction.tileCount <= 0 || !faction.samSites.length ||
+            this.diplomacy.isAllied(missile.ownerId, faction.id, now)) continue;
+        for (const site of faction.samSites) {
+          if (now < site.readyAt || (position.x - site.x) ** 2 + (position.y - site.y) ** 2 > SAM_RANGE ** 2 ||
+              this.getFactionAt(site.x, site.y)?.id !== faction.id ||
+              missile.intercepts.some((shot) => shot.siteId === site.id)) continue;
+          const chance = missile.type === 'mirv' ? SAM_MIRV_HIT_CHANCE : SAM_HIT_CHANCE;
+          site.readyAt = now + SAM_COOLDOWN_SEC;
+          missile.intercepts.push({ siteId: site.id, ownerId: faction.id, x: site.x, y: site.y,
+            launchedAt: now, arrivalAt: Math.min(now + INTERCEPT_FLIGHT_SEC, missile.impactAt), hit: this.rng() < chance });
+        }
+      }
+    }
+  }
+
+  resolveMissileImpact(missile) {
+    const radius = NUKE_RADIUS[missile.type];
+    const inside = (x, y) => (x - missile.x) ** 2 + (y - missile.y) ** 2 <= radius ** 2;
+    const hostile = new Set();
+    for (const faction of this.factions.values()) {
+      if (faction.id !== missile.ownerId && !this.diplomacy.isAllied(missile.ownerId, faction.id, this.elapsedSeconds)) {
+        hostile.add(faction.id);
+      }
+    }
+
+    // Oddziały w rezerwie mają wspólną pulę. Straty odpowiadają udziałowi trafionych pól.
+    const hitTiles = new Map();
+    for (let y = Math.max(0, missile.y - radius); y <= Math.min(this.height - 1, missile.y + radius); y += 1) {
+      for (let x = Math.max(0, missile.x - radius); x <= Math.min(this.width - 1, missile.x + radius); x += 1) {
+        if (!inside(x, y)) continue;
+        const owner = this.ownerGrid[y * this.width + x];
+        if (hostile.has(owner)) hitTiles.set(owner, (hitTiles.get(owner) ?? 0) + 1);
+      }
+    }
+    for (const id of hostile) {
+      const faction = this.factions.get(id);
+      const count = hitTiles.get(id) ?? 0;
+      if (count > 0) {
+        faction.soldiers *= Math.max(0, 1 - count / Math.max(1, faction.tileCount));
+        faction.troops = faction.soldiers;
+      }
+      const destroyed = this.destroyMissileBuildings(faction, inside);
+      if (count || destroyed) this.recomputeFactionStats(faction);
+    }
+
+    for (const attack of [...this.attacks]) {
+      if (!hostile.has(attack.attackerId)) continue;
+      const center = this.getAttackFrontCenter(attack);
+      if (inside(center.x, center.y)) {
+        attack.troopsRemaining = 0;
+        this.cancelAttack(attack.id, { noPenalty: true });
+      }
+    }
+    this.naval.transports = this.naval.transports.filter((ship) => !hostile.has(ship.ownerId) || !inside(ship.x, ship.y));
+    this.naval.defenseShips = this.naval.defenseShips.filter((ship) => !hostile.has(ship.ownerId) || !inside(ship.x, ship.y));
+    this.airPatrols = this.airPatrols.filter((plane) => !hostile.has(plane.ownerId) || !inside(plane.x, plane.y));
+    if (missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID || hitTiles.has(PLAYER_ID)) {
+      this.pushEvent(`Uderzenie rakiety · ${NUKE_NAMES[missile.type]}.`, 'warning');
+    }
+  }
+
+  destroyMissileBuildings(faction, inside) {
+    let destroyed = false;
+    for (const group of MISSILE_BUILDING_GROUPS) {
+      const buildings = faction[group];
+      for (let i = buildings.length - 1; i >= 0; i -= 1) {
+        const site = buildings[i];
+        if (!inside(site.x, site.y)) continue;
+        buildings.splice(i, 1);
+        destroyed = true;
+        if (group === 'ports') this.naval.removePort(site.id);
+        if (group === 'ports' || group === 'farms' || group === 'factories') this.railways.removeFactory(site.id);
+        if (group === 'cities' || group === 'grandCities') this.railways.removeStationAt(Math.round(site.x), Math.round(site.y));
+        if (group === 'airbases') this.airPatrols = this.airPatrols.filter((plane) => plane.airbaseId !== site.id);
+      }
+    }
+    for (const key of ['capital', 'historicalCap']) {
+      const capital = faction[key];
+      if (!capital || !inside(capital.x, capital.y)) continue;
+      this.railways.removeStationAt(Math.round(capital.x), Math.round(capital.y));
+      faction[key] = null;
+      if (key === 'capital') faction.capitalId = null;
+      destroyed = true;
+    }
+    if (destroyed) {
+      for (const port of faction.ports) this.railways.connectPort(this, faction, port);
+    }
+    return destroyed;
+  }
+
+  importMissileState(payload) {
+    this.missiles = [];
+    this.missileFlashes = [];
+    this.nextMissileId = Number.isSafeInteger(payload.nextMissileId) && payload.nextMissileId > 0 ? payload.nextMissileId : 1;
+    if (!Array.isArray(payload.missiles)) return;
+    for (const missile of payload.missiles) {
+      if (!Number.isSafeInteger(missile?.id) || missile.id < 1 || !Object.hasOwn(NUKE_COSTS, missile.type) ||
+          !this.factions.has(missile.ownerId) || !this.factions.has(missile.targetOwnerId) ||
+          ![missile.x, missile.y, missile.fromX, missile.fromY, missile.launchedAt, missile.impactAt].every(Number.isFinite) ||
+          missile.impactAt <= this.elapsedSeconds || missile.impactAt <= missile.launchedAt ||
+          !Number.isInteger(missile.x) || !Number.isInteger(missile.y) ||
+          missile.x < 0 || missile.y < 0 || missile.x >= this.width || missile.y >= this.height) continue;
+      const intercepts = Array.isArray(missile.intercepts) ? missile.intercepts.filter((shot) =>
+        typeof shot?.siteId === 'string' && this.factions.has(shot.ownerId) && typeof shot.hit === 'boolean' &&
+        [shot.x, shot.y, shot.launchedAt, shot.arrivalAt].every(Number.isFinite) &&
+        shot.arrivalAt > shot.launchedAt && shot.arrivalAt <= missile.impactAt).map((shot) => ({ ...shot })) : [];
+      this.missiles.push({ ...missile, intercepts });
+      this.nextMissileId = Math.max(this.nextMissileId, missile.id + 1);
+    }
+  }
+
   isShipDetectedByRadar(observerId, shipOwnerId, x, y) {
     const observer = this.factions.get(observerId);
     return Boolean(observer?.radars.some((radar) => this.ownerGrid[radar.y * this.width + radar.x] === observerId &&
@@ -3635,6 +3865,9 @@ export class GameSimulation {
       if (owner.radars.some(isTooClose)) {
         return { ok: false, message: 'Zbyt blisko Radaru', requiredDist: otherDist };
       }
+      if (owner.silos.some(isTooClose) || owner.samSites.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko Silosu lub SAM', requiredDist: otherDist };
+      }
       return null;
     };
 
@@ -3741,8 +3974,13 @@ export class GameSimulation {
       const isCapital = type === 'capital';
       const isMilitaryBase = type === 'militaryBase';
       const isAirbase = type === 'airbase';
-      if (!isCapital && !isMilitaryBase && !isAirbase && type !== 'radar' && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
+      const isStrategic = type === 'silo' || type === 'sam';
+      if (!isCapital && !isMilitaryBase && !isAirbase && !isStrategic && type !== 'radar' && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
         return { ok: false, message: 'Nieznany typ budynku' };
+      }
+      if (isStrategic) {
+        const message = this.getStrategicBuildingLock(faction, type);
+        if (message) return { ok: false, reason: 'tech-locked', message };
       }
       if (isMilitaryBase && !getTechModifiers(faction.techs).canBuildMilitaryBase) {
         return { ok: false, reason: 'tech-locked', message: 'Odblokuj „Militaryzację” w Badaniach [T]' };
@@ -3866,6 +4104,14 @@ export class GameSimulation {
       if (factionId === PLAYER_ID) {
         this.stats.buildingsBuilt += 1;
         this.pushEvent('Zbudowano Lotnisko. Wybierz „Patrol tutaj” na własnym terenie.', 'city');
+      }
+    } else if (type === 'silo' || type === 'sam') {
+      record.name = type === 'silo' ? 'Silos rakietowy' : 'SAM';
+      record.readyAt = 0;
+      (type === 'silo' ? faction.silos : faction.samSites).push(record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        this.pushEvent(`Ukończono budowę: ${record.name}.`, 'city');
       }
     } else if (type === 'radar') {
       record.name = 'Radar';
@@ -4220,6 +4466,14 @@ export class GameSimulation {
   handleBuildingCaptureAt(x, y, attacker, defender) {
     let statsChanged = false;
 
+    for (const sites of [defender.silos, defender.samSites]) {
+      const index = sites.findIndex((site) => site.x === x && site.y === y);
+      if (index < 0) continue;
+      const [site] = sites.splice(index, 1);
+      statsChanged = true;
+      if (defender.id === PLAYER_ID) this.pushEvent(`Utracono budynek: ${site.name}.`, 'warning');
+    }
+
     for (let i = defender.farms.length - 1; i >= 0; i -= 1) {
       const farm = defender.farms[i];
       if (Math.abs(farm.x - x) > 2 || Math.abs(farm.y - y) > 2) continue;
@@ -4527,6 +4781,7 @@ export class GameSimulation {
     });
 
     this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
+    if (this.missiles.length || this.missileFlashes.length) this.runTickSubsystem('Rakiety', () => this.stepMissiles());
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
     this.runTickSubsystem('Okręty obronne', () => this.naval.stepDefenseShips(this, tickDt, PLAYER_ID));
     this.runTickSubsystem('Domykanie enklaw', () => {
@@ -5016,6 +5271,8 @@ export class GameSimulation {
     victim.farms.length = 0;
     victim.airbases.length = 0;
     victim.radars.length = 0;
+    victim.silos.length = 0;
+    victim.samSites.length = 0;
     if (this.airPatrols.length > 0) this.airPatrols = this.airPatrols.filter((plane) => plane.ownerId !== victim.id);
     if (victim.ports && victim.ports.length > 0) {
       for (let i = 0; i < victim.ports.length; i += 1) {
@@ -5106,6 +5363,8 @@ export class GameSimulation {
         militaryBases: f.militaryBases.map((base) => ({ ...base })),
         airbases: f.airbases.map((airbase) => ({ ...airbase })),
         radars: f.radars.map((radar) => ({ ...radar })),
+        silos: f.silos.map((silo) => ({ ...silo })),
+        samSites: f.samSites.map((sam) => ({ ...sam })),
         ports: (f.ports || []).map((p) => ({ ...p })),
         constructed: readConstructedCounts(f),
         capitalId: f.capitalId,
@@ -5166,6 +5425,8 @@ export class GameSimulation {
       })),
       diplomacy: this.diplomacy.exportState(),
       airPatrols: this.airPatrols.map((plane) => ({ ...plane })),
+      nextMissileId: this.nextMissileId,
+      missiles: this.missiles.map((missile) => ({ ...missile, intercepts: missile.intercepts.map((shot) => ({ ...shot })) })),
       railways: this.railways.exportState(),
       naval: this.naval.exportState(),
     };
@@ -5372,6 +5633,14 @@ export class GameSimulation {
           .slice(0, RADAR_LIMIT).map((radar) => ({ ...radar }));
       }
       rec.constructed = readConstructedCounts(raw);
+      for (const group of ['silos', 'samSites']) {
+        if (!Array.isArray(raw[group])) continue;
+        rec[group] = raw[group].filter((site) => typeof site?.id === 'string' &&
+          Number.isInteger(site.x) && site.x >= 0 && site.x < this.width &&
+          Number.isInteger(site.y) && site.y >= 0 && site.y < this.height &&
+          grid[site.y * this.width + site.x] !== TERRAIN.WATER)
+          .map((site) => ({ ...site, readyAt: Number.isFinite(site.readyAt) ? site.readyAt : 0 }));
+      }
       rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
       rec.allyTargetId = Number.isInteger(raw.allyTargetId) && raw.allyTargetId > 0 ? raw.allyTargetId : null;
       if (Number.isFinite(raw.allyTargetUntil)) rec.allyTargetUntil = raw.allyTargetUntil;
@@ -5451,6 +5720,7 @@ export class GameSimulation {
     this.diplomacy.importState(payload.diplomacy);
     this.naval.importState(payload.naval, this);
     this.importAirPatrols(payload.airPatrols);
+    this.importMissileState(payload);
     this.railways.stopBlockedTrains(this);
     this.naval.stopBlockedTradeRoutes(this);
     for (const transport of this.naval.transports) this.naval.returnTransportIfAllied(this, transport);

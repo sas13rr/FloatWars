@@ -931,6 +931,14 @@
                   <span class="fw-tile-head"><span class="hud-action-title">Radar</span></span>
                   <span id="hud-build-radar-meta" class="hud-action-meta">8K zł · 0/4</span>
                 </button>
+                <button id="hud-build-silo-btn" type="button" class="fw-tile-btn" disabled>
+                  <span class="fw-tile-head"><span class="hud-action-title">Silos rakietowy</span></span>
+                  <span id="hud-build-silo-meta" class="hud-action-meta">🔒 Badania</span>
+                </button>
+                <button id="hud-build-sam-btn" type="button" class="fw-tile-btn" disabled>
+                  <span class="fw-tile-head"><span class="hud-action-title">SAM</span></span>
+                  <span id="hud-build-sam-meta" class="hud-action-meta">🔒 Badania</span>
+                </button>
               </div>
 
               <button
@@ -1137,6 +1145,10 @@
         <small id="air-patrol-status"></small>
         <button id="defense-ship-btn" type="button" class="primary-cta" aria-describedby="defense-ship-status" hidden>Rozstaw okręt</button>
         <small id="defense-ship-status" aria-live="polite" hidden></small>
+        <button type="button" class="primary-cta" data-missile-type="atom" hidden>Atomowa</button>
+        <button type="button" class="primary-cta" data-missile-type="hydro" hidden>Wodorowa</button>
+        <button type="button" class="primary-cta" data-missile-type="mirv" hidden>MIRV</button>
+        <small id="missile-order-status" hidden></small>
       </aside>
       <aside
         id="diplomacy-popover"

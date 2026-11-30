@@ -1,5 +1,7 @@
 import {
   PLAYER_ID,
+  NUKE_COSTS,
+  NUKE_NAMES,
   PLANE_UPKEEP_PER_SEC,
   VICTORY_LAND_PERCENT,
   formatGold,
@@ -37,7 +39,8 @@ export class GameHud {
    * @param {{
    *   onPauseToggle: () => void,
    *   onOpenMenu: () => void,
-   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar') => void,
+   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam') => void,
+   *   onAimMissile: (siloId: string, type: string) => void,
    *   onDispatchAirPatrol: (x: number, y: number) => { ok: boolean, message?: string },
    *   onUpgradeFarm: (farmId: string) => { ok: boolean, message?: string, building?: { type: string } },
    *   onBuildDefenseShip: (portId: string) => { ok: boolean, message?: string },
@@ -138,6 +141,10 @@ export class GameHud {
     this.buildAirbaseMetaEl = document.getElementById('hud-build-airbase-meta');
     this.buildRadarBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-radar-btn'));
     this.buildRadarMetaEl = document.getElementById('hud-build-radar-meta');
+    this.strategicBuildControls = ['silo', 'sam'].map((type) => ({
+      type, btn: /** @type {HTMLButtonElement | null} */ (document.getElementById(`hud-build-${type}-btn`)),
+      meta: document.getElementById(`hud-build-${type}-meta`),
+    }));
 
     // Zwijana Tabela Liderów (Top 5) i premie Dużych Miast w lewym górnym rogu
     this.leaderboardEl = document.getElementById('hud-leaderboard');
@@ -211,6 +218,9 @@ export class GameHud {
     this.defenseShipBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('defense-ship-btn'));
     this.defenseShipStatusEl = document.getElementById('defense-ship-status');
     this.defenseShipOrder = null;
+    this.missileSiloId = null;
+    this.missileOrderButtons = Array.from(this.airPatrolPopoverEl?.querySelectorAll('[data-missile-type]') ?? []);
+    this.missileOrderStatusEl = document.getElementById('missile-order-status');
     this.dipFlagEl = document.getElementById('dip-flag');
     this.dipNameEl = document.getElementById('dip-name');
     this.dipArmyEl = document.getElementById('dip-army');
@@ -538,6 +548,29 @@ export class GameHud {
         console.error('Nie udało się włączyć trybu budowy Radaru.', error);
       }
     });
+
+    for (const { type, btn } of this.strategicBuildControls) {
+      btn?.addEventListener('click', (e) => {
+        try {
+          e.stopPropagation();
+          this.setMobileBuildDrawerOpen(false);
+          this.callbacks.onTogglePlacement(type);
+          btn.blur();
+        } catch (error) {
+          console.error('Nie udało się włączyć budowy obiektu rakietowego.', error);
+        }
+      });
+    }
+    for (const btn of this.missileOrderButtons) {
+      btn.addEventListener('click', (e) => {
+        try {
+          e.stopPropagation();
+          if (this.missileSiloId !== null) this.callbacks.onAimMissile(this.missileSiloId, btn.dataset.missileType);
+        } catch (error) {
+          console.error('Nie udało się wybrać ładunku.', error);
+        }
+      });
+    }
 
     this.airPatrolBtn?.addEventListener('click', (e) => {
       try {
@@ -1179,7 +1212,11 @@ export class GameHud {
     this.openMapOrders(null, order, clientX, clientY, sim);
   }
 
-  openMapOrders(point, order, clientX, clientY, sim) {
+  openMissileOrders(siloId, clientX, clientY, sim) {
+    this.openMapOrders(null, null, clientX, clientY, sim, siloId);
+  }
+
+  openMapOrders(point, order, clientX, clientY, sim, siloId = null) {
     if (!this.airPatrolPopoverEl) return;
     try {
       this.closeDiplomacy();
@@ -1188,10 +1225,12 @@ export class GameHud {
       this.hideTooltip();
       this.airPatrolPoint = point;
       this.defenseShipOrder = order;
-      const label = order?.portId != null ? 'Lotnictwo i Port' : point ? 'Lotnictwo' : 'Obrona wybrzeża';
+      this.missileSiloId = siloId;
+      const label = siloId !== null ? 'Silos rakietowy' : order?.portId != null ? 'Lotnictwo i Port' : point ? 'Lotnictwo' : 'Obrona wybrzeża';
       this.airPatrolPopoverEl.setAttribute('aria-label', label);
       this.syncAirPatrolPopover(sim);
       this.syncDefenseShipOrder(sim);
+      this.syncMissileOrders(sim);
       this.airPatrolPopoverEl.hidden = false;
       const { offsetWidth, offsetHeight } = this.airPatrolPopoverEl;
       const left = Math.max(10, Math.min(clientX + 12, window.innerWidth - offsetWidth - 10));
@@ -1232,10 +1271,28 @@ export class GameHud {
     if (this.defenseShipStatusEl.textContent !== status) this.defenseShipStatusEl.textContent = status;
   }
 
+  syncMissileOrders(sim) {
+    const open = this.missileSiloId !== null;
+    for (const btn of this.missileOrderButtons) btn.hidden = !open;
+    if (this.missileOrderStatusEl) this.missileOrderStatusEl.hidden = !open;
+    if (!open) return;
+    let message = '';
+    for (const btn of this.missileOrderButtons) {
+      const type = btn.dataset.missileType;
+      const check = sim.getMissileLaunchInfo(PLAYER_ID, this.missileSiloId, type);
+      btn.textContent = `${NUKE_NAMES[type]} (${formatGold(NUKE_COSTS[type])} zł)`;
+      btn.disabled = !check.ok;
+      btn.title = check.message ?? '';
+      if (!message) message = check.message ?? 'Wybierz ładunek, a potem wskaż cel na mapie.';
+    }
+    if (this.missileOrderStatusEl) this.missileOrderStatusEl.textContent = message;
+  }
+
   closeDiplomacy() {
     this.openDiplomacyNationId = null;
     this.airPatrolPoint = null;
     this.defenseShipOrder = null;
+    this.missileSiloId = null;
     if (this.airPatrolPopoverEl) this.airPatrolPopoverEl.hidden = true;
     if (this.dipPopoverEl) {
       this.dipPopoverEl.hidden = true;
@@ -1243,7 +1300,7 @@ export class GameHud {
   }
 
   isDiplomacyOpen() {
-    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null || this.defenseShipOrder !== null;
+    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null || this.defenseShipOrder !== null || this.missileSiloId !== null;
   }
 
   setDiplomacyFeedback(msg, tone = 'ok') {
@@ -1608,7 +1665,7 @@ export class GameHud {
   /**
    * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
    * @param {import('./simulation.js').GameSimulation} sim
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar'} placementMode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile'} placementMode
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
@@ -1857,6 +1914,22 @@ export class GameHud {
     }
     this.syncAirPatrolPopover(sim);
     this.syncDefenseShipOrder(sim);
+    this.syncMissileOrders(sim);
+
+    for (const { type, btn, meta } of this.strategicBuildControls) {
+      if (!btn || !meta) continue;
+      const lock = sim.getStrategicBuildingLock(player, type);
+      const cost = sim.getBuildingCostForFaction(player, type);
+      const count = sim.getBuildingCountForFaction(player, type);
+      const limit = sim.getBuildingLimitForFaction(player, type);
+      const affordable = !lock && player.gold >= cost && count < limit;
+      const active = placementMode === type;
+      btn.classList.toggle('is-affordable', affordable);
+      btn.classList.toggle('is-active-mode', active);
+      btn.disabled = !affordable && !active;
+      btn.title = lock ?? (type === 'silo' ? 'Kliknij własny Silos, by wybrać ładunek' : 'Automatycznie przechwytuje wrogie rakiety');
+      meta.textContent = lock ? '🔒 Baza i badanie' : `${formatGold(cost)} zł · ${count}/${limit}`;
+    }
 
     // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
     const hasCapital = Boolean(player.capital);
@@ -1910,6 +1983,9 @@ export class GameHud {
         militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',
         airbase: 'Lotnisko — wskaż miejsce na swoim terenie',
         radar: 'Radar — wskaż miejsce na swoim terenie',
+        silo: 'Silos rakietowy — wskaż miejsce na swoim terenie',
+        sam: 'SAM — wskaż miejsce na swoim terenie',
+        missile: 'Wskaż wrogie terytorium, aby odpalić rakietę',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {
@@ -2082,6 +2158,35 @@ export class GameHud {
         if (entry.btn.textContent !== nextText) {
           entry.btn.textContent = nextText;
         }
+      }
+
+      for (const missile of sim.getIncomingMissilesForFaction(PLAYER_ID)) {
+        const key = `missile:${missile.id}`;
+        activeIds.add(key);
+        const label = `⚠ Nadlatuje rakieta · ${NUKE_NAMES[missile.type]}`;
+        const existing = this.navalAlertNodes.get(key);
+        if (existing) {
+          if (existing.btn.textContent !== label) existing.btn.textContent = label;
+          continue;
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'naval-alert-btn';
+        btn.dataset.missileId = String(missile.id);
+        btn.textContent = label;
+        btn.addEventListener('click', (e) => {
+          try {
+            e.stopPropagation();
+            const current = this.lastSim?.missiles.find((item) => item.id === missile.id);
+            if (!current) return;
+            const { x, y } = this.lastSim.getMissilePosition(current);
+            this.callbacks.onFocusWorldPoint?.(x, y);
+          } catch (error) {
+            console.error('Nie udało się wycentrować kamery na rakiecie.', error);
+          }
+        });
+        this.navalAlertsEl.appendChild(btn);
+        this.navalAlertNodes.set(key, { btn });
       }
 
       for (const [id, entry] of this.navalAlertNodes.entries()) {

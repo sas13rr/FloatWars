@@ -7,6 +7,7 @@ import {
   drawMilitaryBase25D,
   drawAirbase25D,
   drawRadar25D,
+  drawStrategicSite25D,
   drawGrandCity25D,
   drawHandshakeBadge25D,
   drawLandmark25D,
@@ -25,6 +26,7 @@ import {
   MINE_BLAST_RADIUS,
   PATROL_RADIUS,
   RADAR_RANGE,
+  SAM_RANGE,
   PLAYER_ID,
   formatTroops,
 } from './simulation.js';
@@ -413,7 +415,7 @@ export class MapRenderer {
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
    *   animTimeSec?: number,
-   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar',
+   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile',
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
    */
@@ -534,6 +536,7 @@ export class MapRenderer {
       hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, resourcePointer);
       this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
       this.drawMinesLayer(ctx, simulation, camera, viewBounds);
+      this.drawMissilesLayer(ctx, simulation, camera);
       this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
     }
 
@@ -544,7 +547,7 @@ export class MapRenderer {
 
     // 9. Podgląd kursora w trybie budowy (Miasto / Fort / Fabryka z zasięgiem torów / Port / Stolica)
     //    lub podgląd zasięgu kolejowego po najechaniu na istniejącą Fabrykę
-    if (simulation && simulation.active && options.pointerScreen) {
+    if (simulation && simulation.active && options.pointerScreen && options.placementMode !== 'missile') {
       if (options.placementMode && options.placementMode !== 'none') {
         this.drawPlacementCursorRing(
           ctx,
@@ -1348,8 +1351,9 @@ export class MapRenderer {
       let statusTone = 'error';
 
       const isRadar = mode === 'radar';
-      if ((isMilitaryBase || isRadar) && placement.ok) {
-        const range = isRadar ? RADAR_RANGE : MILITARY_BASE_RADIUS;
+      const isSam = mode === 'sam';
+      if ((isMilitaryBase || isRadar || isSam) && placement.ok) {
+        const range = isSam ? SAM_RANGE : isRadar ? RADAR_RANGE : MILITARY_BASE_RADIUS;
         ctx.beginPath();
         ctx.arc(screenX, screenY, range * camera.zoom, 0, Math.PI * 2);
         ctx.fillStyle = isRadar ? 'rgba(103, 232, 249, 0.10)' : 'rgba(163, 230, 53, 0.10)';
@@ -1599,6 +1603,12 @@ export class MapRenderer {
         if (!inView(radar.x, radar.y)) continue;
         const pos = camera.worldToScreen(radar.x, radar.y);
         drawRadar25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex);
+      }
+
+      for (const site of [...faction.silos, ...faction.samSites]) {
+        if (!inView(site.x, site.y)) continue;
+        const pos = camera.worldToScreen(site.x, site.y);
+        drawStrategicSite25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, site.type, faction.colorHex);
       }
 
       for (const farm of faction.farms) {
@@ -2038,6 +2048,65 @@ export class MapRenderer {
       }
     } catch (error) {
       console.error('Nie udało się narysować patroli lub wykrytych statków.', error);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawMissilesLayer(ctx, simulation, camera) {
+    if (!simulation.missiles.length && !simulation.missileFlashes.length) return;
+    const now = simulation.elapsedSeconds;
+    ctx.save();
+    try {
+      for (const missile of simulation.missiles) {
+        const from = camera.worldToScreen(missile.fromX, missile.fromY);
+        const target = camera.worldToScreen(missile.x, missile.y);
+        const lift = Math.min(68, Math.hypot(target.x - from.x, target.y - from.y) * 0.25);
+        const position = simulation.getMissilePosition(missile);
+        const point = camera.worldToScreen(position.x, position.y);
+        point.y -= 4 * lift * position.progress * (1 - position.progress);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.quadraticCurveTo((from.x + target.x) / 2, (from.y + target.y) / 2 - lift * 2, target.x, target.y);
+        ctx.strokeStyle = '#fb923c';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff1cc';
+        ctx.fill();
+
+        for (const shot of missile.intercepts) {
+          if (now >= shot.arrivalAt) continue;
+          const launch = camera.worldToScreen(shot.x, shot.y);
+          const progress = (now - shot.launchedAt) / (shot.arrivalAt - shot.launchedAt);
+          const x = launch.x + (point.x - launch.x) * progress;
+          const y = launch.y + (point.y - launch.y) * progress;
+          ctx.beginPath();
+          ctx.moveTo(launch.x, launch.y);
+          ctx.lineTo(x, y);
+          ctx.strokeStyle = '#67e8f9';
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(x, y, 3, 0, Math.PI * 2);
+          ctx.fillStyle = '#a5f3fc';
+          ctx.fill();
+        }
+      }
+
+      for (const flash of simulation.missileFlashes) {
+        const center = camera.worldToScreen(flash.x, flash.y);
+        const progress = Math.max(0, (now - flash.startedAt) / (flash.expiresAt - flash.startedAt));
+        ctx.globalAlpha = Math.max(0, 1 - progress);
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, Math.max(5, flash.radius * camera.zoom * (0.25 + 0.75 * progress)), 0, Math.PI * 2);
+        ctx.fillStyle = '#ffb762';
+        ctx.fill();
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować toru rakiety.', error);
     } finally {
       ctx.restore();
     }

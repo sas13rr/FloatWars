@@ -273,6 +273,12 @@ class FloatWarsApp {
       onSpeedBadgeClick: () => this.openEscapeModal(),
       onStepSoloSpeed: (delta, wrap = false) => this.stepSoloSpeed(delta, wrap),
       onTogglePlacement: (mode) => this.togglePlacementMode(mode),
+      onAimMissile: (siloId, type) => {
+        const check = this.simulation.getMissileLaunchInfo(PLAYER_ID, siloId, type);
+        if (!check.ok) return;
+        this.pendingMissileStrike = { siloId, type };
+        this.setPlacementMode('missile');
+      },
       onDispatchAirPatrol: (x, y) => {
         const result = this.simulation.launchAirPatrol(PLAYER_ID, x, y);
         this.hud.sync(this.simulation, this.placementMode, true);
@@ -359,8 +365,9 @@ class FloatWarsApp {
     /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
     this.state = 'menu';
     this.matchState = 'MENU';
-    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar'} */
+    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile'} */
     this.placementMode = 'none';
+    this.pendingMissileStrike = null;
     this.isEscapeModalOpen = false;
     this.selectedMapId = DEFAULT_MAP_ID;
     this.baseMapData = null;
@@ -563,10 +570,11 @@ class FloatWarsApp {
   }
 
   /**
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar'} mode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile'} mode
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
+    if (mode !== 'missile') this.pendingMissileStrike = null;
     try {
       document.body.dataset.placement = mode;
       if (mode !== 'none') {
@@ -606,7 +614,7 @@ class FloatWarsApp {
       targetMode === 'mine' ||
       targetMode === 'militaryBase' ||
       targetMode === 'airbase' ||
-      targetMode === 'radar'
+      targetMode === 'radar' || targetMode === 'silo' || targetMode === 'sam'
     ) {
       const normMode = targetMode;
       if (normMode === 'port' && !canBuildPort(player.techs)) {
@@ -2080,7 +2088,9 @@ class FloatWarsApp {
     }
 
     if (this.state === 'running') {
-      if (this.placementMode !== 'none') {
+      if (this.placementMode === 'missile') {
+        this.readoutPrimary.textContent = 'Wskaż cel rakiety na wrogim terytorium';
+      } else if (this.placementMode !== 'none') {
         const names = {
           city: 'Miasto',
           fort: 'Fort',
@@ -2091,6 +2101,8 @@ class FloatWarsApp {
           militaryBase: 'Bazę wojskową',
           airbase: 'Lotnisko',
           radar: 'Radar',
+          silo: 'Silos rakietowy',
+          sam: 'SAM',
           capital: 'Stolicę',
         };
         this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;
@@ -2269,6 +2281,25 @@ class FloatWarsApp {
     return best;
   }
 
+  openSiloAtScreen(screenX, screenY) {
+    const sim = this.simulation;
+    const player = sim.getPlayerFaction();
+    let silo = null;
+    let distanceSq = Math.max(12, this.renderer.getCapitalPixelUnit(this.camera) * 7) ** 2;
+    for (const site of player?.silos ?? []) {
+      if (sim.getFactionAt(site.x, site.y)?.id !== PLAYER_ID) continue;
+      const pos = this.camera.worldToScreen(site.x, site.y);
+      const hitSq = (pos.x - screenX) ** 2 + (pos.y - screenY) ** 2;
+      if (hitSq > distanceSq) continue;
+      silo = site;
+      distanceSq = hitSq;
+    }
+    if (!silo) return false;
+    const rect = this.canvas.getBoundingClientRect();
+    this.hud.openMissileOrders(silo.id, rect.left + screenX, rect.top + screenY, sim);
+    return true;
+  }
+
   handleRunningMapClick(screenX, screenY) {
     if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
       return;
@@ -2285,6 +2316,22 @@ class FloatWarsApp {
     }
 
     const worldPos = this.camera.screenToWorld(screenX, screenY);
+
+    if (this.placementMode === 'missile') {
+      const order = this.pendingMissileStrike;
+      if (!order) {
+        this.setPlacementMode('none');
+        return;
+      }
+      const result = this.simulation.launchMissile(PLAYER_ID, order.siloId, order.type, worldPos.x, worldPos.y);
+      if (result.ok) {
+        this.hideSpawnError();
+        this.setPlacementMode('none');
+      } else {
+        this.showSpawnError(result.message, screenX, screenY);
+      }
+      return;
+    }
 
     if (this.placementMode !== 'none') {
       try {
@@ -2304,7 +2351,7 @@ class FloatWarsApp {
       return;
     }
 
-    if (this.tryDisarmMineAtScreen(screenX, screenY)) return;
+    if (this.tryDisarmMineAtScreen(screenX, screenY) || this.openSiloAtScreen(screenX, screenY)) return;
 
     // Kliknięcie na własne zwykłe Miasto otwiera panel ulepszenia do Dużego Miasta
     const clickedCity = this.findOwnRegularCityAtScreen(screenX, screenY);
@@ -2359,6 +2406,7 @@ class FloatWarsApp {
     const faction = this.simulation.getFactionAt(worldPos.x, worldPos.y);
 
     if (faction?.id === PLAYER_ID) {
+      if (this.openSiloAtScreen(local.x, local.y)) return;
       const port = faction.ports.find(({ x, y }) => Math.hypot(x - worldPos.x, y - worldPos.y) <= 3);
       this.hud.openAirPatrol(worldPos, clientX, clientY, this.simulation, port?.id);
     } else if (faction?.type === 'nation') {

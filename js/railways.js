@@ -623,8 +623,21 @@ export class RailwayManager {
    * Usuwa tory, zakolejkowane zadania i pociągi powiązane ze zniszczoną/przejętą Fabryką.
    */
   removeFactory(factoryId, cargo = null) {
+    const matches = (entry) => entry.factoryId === factoryId && (cargo === null || entry.cargo === cargo);
+    this.removeRailConnections(matches, matches);
+  }
+
+  removeStationAt(x, y) {
+    // Na trasie węglowej współrzędne stacji oznaczają kopalnię, nie cel przeładunku.
+    this.removeRailConnections(
+      (job) => job.cargo !== 'coal' && job.station.x === x && job.station.y === y,
+      (track) => track.cargo !== 'coal' && track.stationX === x && track.stationY === y
+    );
+  }
+
+  removeRailConnections(matchesJob, matchesTrack) {
     for (let i = this.pathQueue.length - 1; i >= 0; i -= 1) {
-      if (this.pathQueue[i].factoryId === factoryId && (cargo === null || this.pathQueue[i].cargo === cargo)) {
+      if (matchesJob(this.pathQueue[i])) {
         this.queuedKeys.delete(this.pathQueue[i].pairKey);
         this.pathQueue.splice(i, 1);
       }
@@ -632,10 +645,11 @@ export class RailwayManager {
 
     const removedIds = new Set();
     for (let i = this.tracks.length - 1; i >= 0; i -= 1) {
-      if (this.tracks[i].factoryId === factoryId && (cargo === null || this.tracks[i].cargo === cargo)) {
-        if (this.logisticsTracks.get(factoryId) === this.tracks[i]) this.logisticsTracks.delete(factoryId);
-        removedIds.add(this.tracks[i].id);
-        this.trackKeys.delete(`${factoryId}->${this.tracks[i].stationKey}`);
+      const track = this.tracks[i];
+      if (matchesTrack(track)) {
+        if (this.logisticsTracks.get(track.factoryId) === track) this.logisticsTracks.delete(track.factoryId);
+        removedIds.add(track.id);
+        this.trackKeys.delete(`${track.factoryId}->${track.stationKey}`);
         this.tracks.splice(i, 1);
       }
     }

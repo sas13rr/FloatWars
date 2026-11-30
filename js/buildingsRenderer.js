@@ -328,6 +328,43 @@ export function drawFort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec 
   return 11;
 }
 
+export function drawStrategicSite25D(ctx, cx, cy, u, type, ownerColor) {
+  ctx.save();
+  try {
+    drawStonePlinth(ctx, cx, cy, u, 6, false);
+    ctx.translate(cx, cy);
+    ctx.scale(u, u);
+    ctx.fillStyle = '#374751';
+    ctx.fillRect(-6, -6, 12, 6);
+    ctx.fillStyle = '#829599';
+    ctx.fillRect(-5, -6, 6, 4);
+    ctx.fillStyle = ownerColor;
+    ctx.fillRect(-4, -2, 8, 1);
+    if (type === 'silo') {
+      ctx.beginPath();
+      ctx.ellipse(0, -6, 5.2, 3.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#bdc8c0';
+      ctx.fill();
+      ctx.strokeStyle = '#29343a';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.fillStyle = '#4d6067';
+      ctx.fillRect(-2, -8, 4, 3);
+    } else {
+      ctx.rotate(-0.55);
+      ctx.fillStyle = '#b3cbd3';
+      ctx.fillRect(-1, -8, 7, 2);
+      ctx.fillRect(-1, -11, 7, 2);
+      ctx.fillStyle = '#86efac';
+      ctx.fillRect(4, -11, 2, 2);
+    }
+  } catch (error) {
+    console.error('Nie udało się narysować obiektu rakietowego.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
 export function drawMilitaryBase25D(ctx, cx, cy, u, ownerColor, animTimeSec) {
   ctx.save();
   try {

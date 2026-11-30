@@ -73,6 +73,12 @@ export const TECH_BRANCHES = Object.freeze([
         requiresCapital: true,
         summary: '+25% siły ataku i -35% strat na wyżynach',
       },
+      {
+        id: 'missile_silos', branch: 'attack', tier: 4, roman: 'IV',
+        name: 'Program rakietowy', cost: 30000, popCostPct: 0.1,
+        requires: null, requiresCapital: true,
+        summary: 'Pozwala zbudować Silos rakietowy, jeśli masz Bazę wojskową.',
+      },
     ],
   },
   {
@@ -139,6 +145,12 @@ export const TECH_BRANCHES = Object.freeze([
         requires: null,
         requiresCapital: true,
         summary: 'Ujawnia wrogie miny do 20 px od własnej granicy. Kliknij wykrytą minę, aby rozbroić ją za 150 zł.',
+      },
+      {
+        id: 'sam_defense', branch: 'defense', tier: 6, roman: 'VI',
+        name: 'Obrona przeciwlotnicza', cost: 35000, popCostPct: 0.1,
+        requires: null, requiresCapital: true,
+        summary: 'Pozwala zbudować SAM, jeśli masz Bazę wojskową.',
       },
     ],
   },
@@ -239,6 +251,8 @@ export function getTechModifiers(unlockedSet) {
     canBuildPort: portsUnlocked,
     canBuildMilitaryBase: canBuildMilitaryBase(unlockedSet),
     canDisarmMines: has('sappers'),
+    canBuildSilo: has('missile_silos'),
+    canBuildSam: has('sam_defense'),
     portsUnlocked,
   };
 }
