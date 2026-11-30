@@ -45,6 +45,9 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+const DEFAULT_MATCH_SEED = 2026;
+export const GAME_ERROR_MESSAGE = 'Błąd – gra działa dalej';
+export const GAME_ERROR_TOAST_MS = 3500;
 
 export const VICTORY_LAND_PERCENT = 75;
 export const SPAWN_SHIELD_SECONDS = 30;
@@ -258,14 +261,16 @@ export function computeGoldPerSec(
   return hasCapital ? total * CAPITAL_GOLD_MULT : total;
 }
 
-function createRng(seed = 1337) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+function createMulberry32(initialState) {
+  let state = initialState >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+  next.getState = () => state;
+  return next;
 }
 
 /**
@@ -401,7 +406,8 @@ export class GameSimulation {
 
     this.dirtyPixels = [];
     this.fullOverlayDirty = true;
-    this.rng = createRng(2026);
+    this.seed = DEFAULT_MATCH_SEED;
+    this.rng = createMulberry32(this.seed);
     this.activeNationCapitalIds = new Set();
     this.enclaveCheckQueue = new Set();
     this.enclaveSweepTick = 0;
@@ -442,11 +448,12 @@ export class GameSimulation {
       playerCount = 1,
       difficulty = 'balanced',
       gameSpeed = 'normal',
-      seed = 2026,
+      seed = DEFAULT_MATCH_SEED,
       randomizeGarrisons = false,
     } = options;
 
-    this.rng = createRng(seed);
+    this.seed = seed >>> 0;
+    this.rng = createMulberry32(this.seed);
 
     const clampedNations = Math.max(
       0,
@@ -3736,6 +3743,27 @@ export class GameSimulation {
     return ticked;
   }
 
+  notifyRuntimeError() {
+    const now = Date.now();
+    const alreadyShown = this.events.some((event) =>
+      event.text === GAME_ERROR_MESSAGE && now - event.createdAtMs < GAME_ERROR_TOAST_MS
+    );
+    if (!alreadyShown) this.pushEvent(GAME_ERROR_MESSAGE, 'warning');
+  }
+
+  runTickSubsystem(name, step) {
+    try {
+      step();
+    } catch (error) {
+      console.error(`Błąd podsystemu „${name}”.`, error?.stack ?? error);
+      try {
+        this.notifyRuntimeError();
+      } catch (toastError) {
+        console.error('Nie udało się dodać powiadomienia o błędzie.', toastError?.stack ?? toastError);
+      }
+    }
+  }
+
   /**
    * Pojedynczy deterministyczny tick symulacji (50 ms czasu gry).
    */
@@ -3748,44 +3776,41 @@ export class GameSimulation {
       this.spawnShieldRemaining = Math.max(0, this.spawnShieldRemaining - tickDt);
     }
 
-    // 1. Wygasające sojusze i oferty dyplomatyczne
-    const expiredAllies = this.diplomacy.update(this.elapsedSeconds, PLAYER_ID);
-    if (expiredAllies.length > 0) {
-      this.fullOverlayDirty = true;
-    }
-    for (let i = 0; i < expiredAllies.length; i += 1) {
-      const other = this.factions.get(expiredAllies[i]);
-      if (other) {
-        this.pushEvent(`Wygasł 5-minutowy sojusz z: ${other.name}.`, 'info');
+    this.runTickSubsystem('Dyplomacja', () => {
+      const expiredAllies = this.diplomacy.update(this.elapsedSeconds, PLAYER_ID);
+      if (expiredAllies.length > 0) {
+        this.fullOverlayDirty = true;
       }
-    }
+      for (const allyId of expiredAllies) {
+        const other = this.factions.get(allyId);
+        if (other) this.pushEvent(`Wygasł 5-minutowy sojusz z: ${other.name}.`, 'info');
+      }
+    });
 
-    // 2. Przetwarzanie aktywnych fal ataków i ekspansji (Min-Heap + domykanie dziur 1px)
-    this.stepAttacks(tickDt);
+    this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
+    this.runTickSubsystem('Domykanie enklaw', () => {
+      this.enclaveSweepTick += 1;
+      if (this.enclaveSweepTick >= 8) {
+        this.enclaveSweepTick = 0;
+        this.sweepTinyEnclaves(8);
+      }
+    });
 
-    // 2B. Automatyczne domykanie małych odciętych enklaw wroga (< 15 px bez budynków)
-    this.enclaveSweepTick += 1;
-    if (this.enclaveSweepTick >= 8) {
-      this.enclaveSweepTick = 0;
-      this.sweepTinyEnclaves(8);
-    }
+    this.runTickSubsystem('Ekonomia', () => {
+      for (const faction of this.factions.values()) {
+        if (faction.tileCount > 0) this.stepFactionEconomy(faction, tickDt);
+      }
+    });
 
-    // 3. Ekonomia, krzywa logistyczna i płynny przepływ Żołnierze <-> Pracownicy
-    for (const faction of this.factions.values()) {
-      if (faction.tileCount <= 0) continue;
-      this.stepFactionEconomy(faction, tickDt);
-    }
+    this.runTickSubsystem('Pociągi', () => this.railways.step(this, tickDt, PLAYER_ID));
+    this.runTickSubsystem('Marynarka', () => {
+      this.naval.step(this, tickDt, PLAYER_ID, (name, step) => this.runTickSubsystem(name, step));
+    });
+    this.runTickSubsystem('AI', () => this.aiController.step(this));
 
-    // 4. Sieć kolejowa (pociągi) i silnik morski (Desanty + Porty / Handel Morski)
-    this.railways.step(this, tickDt, PLAYER_ID);
-    this.naval.step(this, tickDt, PLAYER_ID);
-
-    // 5. Time-sliced decyzje AI (kolejka rotacyjna do 480+ frakcji)
-    this.aiController.step(this);
-
-    // 5. Kontrola warunków zwycięstwa (75% lądu) i porażki (0 pól)
-    const player = this.getPlayerFaction();
-    if (player) {
+    this.runTickSubsystem('Wynik meczu', () => {
+      const player = this.getPlayerFaction();
+      if (!player) return;
       const pct = this.getFactionControlPercent(player);
       if (pct > this.stats.peakControlPct) {
         this.stats.peakControlPct = pct;
@@ -3800,7 +3825,7 @@ export class GameSimulation {
         this.matchResult = 'defeat';
         this.pushEvent('PORAŻKA — Twoje terytorium zostało całkowicie podbite.', 'warning');
       }
-    }
+    });
   }
 
   stepFactionEconomy(faction, tickDt) {
@@ -4325,6 +4350,8 @@ export class GameSimulation {
       mapId: this.mapData?.config?.id || 'world-small',
       width: this.width,
       height: this.height,
+      seed: this.seed,
+      rngState: this.rng.getState(),
       elapsedSeconds: this.elapsedSeconds,
       spawnShieldRemaining: this.spawnShieldRemaining,
       gameSpeed: this.gameSpeed,
@@ -4384,6 +4411,8 @@ export class GameSimulation {
     this.height = this.mapData.height;
     this.ownerGrid = restoredOwnerGrid;
     this.frontGrid = new Uint8Array(expectedLen);
+    this.seed = Number.isInteger(payload.seed) ? payload.seed >>> 0 : DEFAULT_MATCH_SEED;
+    this.rng = createMulberry32(this.seed);
 
     let landCount = 0;
     const grid = this.mapData.grid;
@@ -4610,6 +4639,8 @@ export class GameSimulation {
     this.dirtyPixels = [];
     this.fullOverlayDirty = true;
 
+    // Losowania podczas odbudowy zapisu nie przesuwają zapisanej sekwencji meczu.
+    this.rng = createMulberry32(Number.isInteger(payload.rngState) ? payload.rngState : this.seed);
     this.pushEvent(`Wczytano zapis meczu (${formatMatchTime(this.elapsedSeconds)}).`, 'info');
     return true;
   }

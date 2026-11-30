@@ -21,7 +21,14 @@ import {
   sanitizeRoomCode,
   validateSpawnPoint,
 } from './lobbyManager.js';
-import { GameSimulation, PLAYER_ID, formatGold, formatMatchTime } from './simulation.js';
+import {
+  GAME_ERROR_MESSAGE,
+  GAME_ERROR_TOAST_MS,
+  GameSimulation,
+  PLAYER_ID,
+  formatGold,
+  formatMatchTime,
+} from './simulation.js';
 import { GameHud, MOBILE_BP } from './hud.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
@@ -3175,6 +3182,7 @@ class FloatWarsApp {
   }
 
   loop(timestamp) {
+    requestAnimationFrame((ts) => this.loop(ts));
     const rawDt = (timestamp - this.lastFrameTime) / 1000;
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     this.lastFrameTime = timestamp;
@@ -3279,10 +3287,52 @@ class FloatWarsApp {
         timestamp
       );
     }
-
-    requestAnimationFrame((ts) => this.loop(ts));
   }
 }
 
-const app = new FloatWarsApp();
+let app;
+
+function reportGameError(error) {
+  console.error(error?.stack ?? error);
+
+  try {
+    if (app?.state === 'running' && app.simulation.active && app.hud.eventLogEl) {
+      app.simulation.notifyRuntimeError();
+      app.hud.syncEventLog(app.simulation);
+      return;
+    }
+  } catch (toastError) {
+    console.error('Nie udało się pokazać powiadomienia w HUD-zie.', toastError?.stack ?? toastError);
+  }
+
+  try {
+    if (!document.body || document.getElementById('game-error-toast')) return;
+    const toast = document.createElement('div');
+    toast.id = 'game-error-toast';
+    toast.className = 'spawn-error-toast';
+    toast.setAttribute('role', 'alert');
+    toast.textContent = GAME_ERROR_MESSAGE;
+    Object.assign(toast.style, {
+      left: '50%',
+      bottom: '1rem',
+      transform: 'translateX(-50%)',
+      zIndex: '1000',
+    });
+    document.body.appendChild(toast);
+    window.setTimeout(() => toast.remove(), GAME_ERROR_TOAST_MS);
+  } catch (toastError) {
+    console.error('Nie udało się pokazać powiadomienia o błędzie.', toastError?.stack ?? toastError);
+  }
+}
+
+window.onerror = (message, source, line, column, error) => {
+  reportGameError(error ?? `${message} (${source}:${line}:${column})`);
+  return true;
+};
+window.addEventListener('unhandledrejection', (event) => {
+  reportGameError(event.reason);
+  event.preventDefault();
+});
+
+app = new FloatWarsApp();
 app.init();

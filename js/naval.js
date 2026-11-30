@@ -1104,13 +1104,17 @@ export class NavalManager {
     return ship;
   }
 
-  step(sim, tickDt, playerId) {
-    // 1. Przetwarzaj kolejkę tras handlowych (maks. 2 A* na tick)
-    if (this.routeQueue.length > 0) {
-      this.processRouteQueue(sim, MAX_WATER_ASTAR_PER_TICK);
-    }
+  step(sim, tickDt, playerId, runSubsystem = (_name, step) => step()) {
+    runSubsystem('Trasy handlowe', () => {
+      if (this.routeQueue.length > 0) {
+        this.processRouteQueue(sim, MAX_WATER_ASTAR_PER_TICK);
+      }
+    });
+    runSubsystem('Statki transportowe', () => this.stepTransports(sim, tickDt));
+    runSubsystem('Handel morski', () => this.stepTradeShips(sim, tickDt, playerId));
+  }
 
-    // 2. Aktualizuj Statki Transportowe (Desanty morskie)
+  stepTransports(sim, tickDt) {
     for (let i = this.transports.length - 1; i >= 0; i -= 1) {
       const tr = this.transports[i];
       const owner = sim.factions.get(tr.ownerId);
@@ -1147,8 +1151,9 @@ export class NavalManager {
       tr.y = pose.y;
       tr.angle = pose.angle;
     }
+  }
 
-    // 3. Aktualizuj szlaki i Statki Handlowe
+  stepTradeShips(sim, tickDt, playerId) {
     if (this.tradeRoutes.length === 0) return;
     const nowSec = sim.elapsedSeconds;
 
