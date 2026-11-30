@@ -47,28 +47,32 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
-const MINE_COST = 600;
+const MINE_COST = 1500;
+const MINE_MAX_COST = 5000;
 const MINE_DISARM_COST = 150;
 const SAPPER_REVEAL_RANGE = 20;
-const RADAR_COST = 3500;
+const RADAR_COST = 8000;
+const RADAR_MAX_COST = 24000;
 const RADAR_LIMIT = 4;
 export const RADAR_RANGE = 60;
 const MAX_MINES_PER_FACTION = 20;
 export const MINE_BLAST_RADIUS = 3;
 const MINE_TROOP_LOSS_RATIO = 0.03;
 const MINE_FLASH_DURATION_SEC = 0.55;
-const MILITARY_BASE_COST = 18000;
+const MILITARY_BASE_COST = 48000;
+const MILITARY_BASE_MAX_COST = 120000;
 const MILITARY_BASE_LIMIT = 3;
 export const MILITARY_BASE_MIN_DIST = 15;
 export const MILITARY_BASE_RADIUS = 40;
 const MILITARY_BASE_BONUS = 0.10;
 const MILITARY_BASE_MAX_STACK = 2;
-const AIRBASE_COST = 14000;
+const AIRBASE_COST = 60000;
+const AIRBASE_MAX_COST = 120000;
 const AIRBASE_LIMIT = 2;
 const AIRBASE_MAX_PLANES = 3;
 export const PATROL_RADIUS = 30;
 const PATROL_SINK_CHANCE = 0.20;
-const PLANE_UPKEEP_PER_SEC = 1;
+export const PLANE_UPKEEP_PER_SEC = 10;
 const PLANE_SPEED = 55;
 const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
@@ -110,9 +114,19 @@ export const GAME_ERROR_TOAST_MS = 3500;
 export const VICTORY_LAND_PERCENT = 75;
 export const SPAWN_SHIELD_SECONDS = 30;
 
-// Cegła 5.5: Wyraźnie wyższe ceny bazowe pod szybszą ekonomię + skalowanie ×2.1
-export const BUILDING_COST_SCALING = 2.1;
-const MAX_BUILDING_COST_MULT = 6;
+export const BUILDING_COST_SCALING = 2;
+const MAX_BUILDING_COST_MULT = 8;
+const LINEAR_BUILDING_COSTS = Object.freeze({
+  mine: [MINE_COST, MINE_MAX_COST, MAX_MINES_PER_FACTION],
+  radar: [RADAR_COST, RADAR_MAX_COST, RADAR_LIMIT],
+  militaryBase: [MILITARY_BASE_COST, MILITARY_BASE_MAX_COST, MILITARY_BASE_LIMIT],
+  airbase: [AIRBASE_COST, AIRBASE_MAX_COST, AIRBASE_LIMIT],
+});
+const BALANCE_STAGES = [
+  { minute: 3, tilesPerSec: 7, cities: 0, factories: 1, techs: [], military: false },
+  { minute: 8, tilesPerSec: 40, cities: 4, factories: 4, techs: ['eco_1'], military: false },
+  { minute: 15, tilesPerSec: 60, cities: 8, factories: 7, techs: ['eco_1', 'eco_2', 'eco_3'], military: true },
+];
 export const BUILDING_BASE_COSTS = Object.freeze({
   city: 2400,
   fort: 1850,
@@ -226,7 +240,7 @@ export function formatMatchTime(seconds) {
 }
 
 /**
- * Skaluje cenę do 6× ceny bazowej przed naliczeniem rabatu z badań.
+ * Skaluje cenę do 8× ceny bazowej przed naliczeniem rabatu z badań.
  */
 export function computeBuildingCost(type, existingCount, costMult = 1.0) {
   const normType = type === 'farm' ? 'factory' : type;
@@ -328,6 +342,81 @@ function createMulberry32(initialState) {
   };
   next.getState = () => state;
   return next;
+}
+
+/**
+ * Powtarzalny benchmark gospodarczy. Ekspansja jest skryptowana, a populacja,
+ * budowa, badania i wpływy są rozliczane przez silnik w zwykłych tickach.
+ */
+export function simulateEconomyBalance(config, seed = 123) {
+  const width = 640;
+  const height = 330;
+  const coast = 42;
+  const spawnPoint = { x: 248, y: 112 };
+  const grid = new Uint8Array(width * height).fill(TERRAIN.LAND, width * coast);
+  const map = { config: { ...config, width, height }, width, height, grid, capitals: [] };
+  const sim = new GameSimulation();
+  sim.startMatch(map, { spawnPoint, botCount: 0, nationCount: 0, seasonsEnabled: false, seed });
+  const player = sim.getPlayerFaction();
+  sim.setPlayerSoldierRatio(0.30);
+
+  const expansion = [];
+  for (let y = coast; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const priority = (x - spawnPoint.x) ** 2 + (y - spawnPoint.y) ** 2 + sim.rng() * 20;
+      expansion.push({ idx: y * width + x, priority });
+    }
+  }
+  expansion.sort((a, b) => a.priority - b.priority);
+
+  const build = (type, target) => {
+    if (sim.getBuildingCountForFaction(player, type) >= target || player.gold < sim.getBuildingCostForFaction(player, type)) return;
+    const spot = sim.findInteriorSpotForFaction(player, 12, type);
+    if (spot) sim.buildStructureForFaction(player.id, type, spot.x, spot.y);
+  };
+
+  let second = 0;
+  let cursor = 0;
+  return BALANCE_STAGES.map((stage) => {
+    while (second < stage.minute * 60) {
+      second += 1;
+      let claimed = 0;
+      while (claimed < stage.tilesPerSec && cursor < expansion.length) {
+        const { idx } = expansion[cursor++];
+        if (sim.ownerGrid[idx] !== 0) continue;
+        sim.claimPixel(idx, player.id, false);
+        claimed += 1;
+      }
+      if (second % 5 === 0) {
+        if (stage.military) {
+          if (!player.techs.has('militarization')) sim.unlockTechForFaction(player.id, 'militarization');
+          build('militaryBase', 1);
+          if (player.militaryBases.length > 0) build('airbase', 1);
+        }
+        build('city', stage.cities);
+        if (sim.canFactionFoundCapital(player)) {
+          const spot = sim.findInteriorSpotForFaction(player, 14, 'capital');
+          if (spot) sim.foundCapitalForFaction(player.id, spot.x, spot.y);
+        }
+        build('factory', stage.factories);
+        if (player.capital) {
+          for (const tech of stage.techs) {
+            if (!player.techs.has(tech)) sim.unlockTechForFaction(player.id, tech);
+          }
+        }
+      }
+      for (let tick = 0; tick < SIM_TICK_RATE; tick += 1) sim.stepSimulation();
+    }
+    const leader = sim.getLeaderFaction();
+    if (!leader || sim.matchResult !== 'none') throw new Error('Scenariusz balansu zakończył się przed pomiarem.');
+    const prices = Object.fromEntries([
+      'city', 'fort', 'factory', 'port', 'mine', 'radar', 'militaryBase', 'airbase',
+    ].map((type) => [type, sim.getBuildingCostForFaction(leader, type)]));
+    prices.capital = CAPITAL_REQ_GOLD;
+    prices.grandCity = sim.getCityUpgradeCostForFaction(leader);
+    prices.defenseShip = sim.naval.getDefenseShipCost(leader.ports[0]?.id).cost;
+    return { minute: stage.minute, leader: leader.name, goldPerSec: leader.goldPerSec, prices };
+  });
 }
 
 /**
@@ -1935,11 +2024,12 @@ export class GameSimulation {
   }
 
   getBuildingCostForFaction(faction, type) {
-    if (type === 'mine') return MINE_COST;
-    if (type === 'radar') return RADAR_COST;
-    if (type === 'airbase') return AIRBASE_COST;
-    if (type === 'militaryBase') return MILITARY_BASE_COST;
     const normType = type === 'farm' ? 'factory' : type;
+    if (Object.hasOwn(LINEAR_BUILDING_COSTS, normType)) {
+      const [base, max, limit] = LINEAR_BUILDING_COSTS[normType];
+      const owned = this.getBuildingCountForFaction(faction, normType);
+      return Math.round(base + (max - base) * Math.min(1, owned / (limit - 1)));
+    }
     if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
     const mods = getTechModifiers(faction.techs);
     const owned = this.getBuildingCountForFaction(faction, normType);
@@ -3628,8 +3718,9 @@ export class GameSimulation {
         if (this.getBuildingCountForFaction(faction, type) >= MAX_MINES_PER_FACTION) {
           return { ok: false, reason: 'limit', message: 'Limit min' };
         }
-        if (faction.gold < MINE_COST) return { ok: false, reason: 'gold', message: 'Za mało złota' };
-        return { ok: true, x, y, cost: MINE_COST };
+        const cost = this.getBuildingCostForFaction(faction, type);
+        if (faction.gold < cost) return { ok: false, reason: 'gold', message: 'Za mało złota' };
+        return { ok: true, x, y, cost };
       }
       const isCapital = type === 'capital';
       const isMilitaryBase = type === 'militaryBase';

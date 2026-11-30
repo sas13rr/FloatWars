@@ -20,11 +20,12 @@ export const MAX_TRANSPORTS_PER_FACTION = 3;
 export const MAX_TRADE_ROUTES_PER_PORT = 3;
 export const PORT_COAST_RADIUS = 2;
 export const NAVAL_CANCEL_REFUND_RATIO = 0.85;
-export const DEFENSE_SHIP_COST = 6000;
+export const DEFENSE_SHIP_COST = 20000;
+const DEFENSE_SHIP_MAX_COST = 60000;
 export const MAX_SHIPS_PER_PORT = 2;
 export const DEFENSE_SHIP_RADIUS = 25;
 const DEFENSE_SHIP_SINK_CHANCE = 0.20;
-export const DEFENSE_SHIP_UPKEEP = 1;
+export const DEFENSE_SHIP_UPKEEP = 8;
 const TRADE_SHIP_DISPATCH_DELAY = 18;
 const INCOMING_TRANSPORT_ALERT_SEC = 3;
 
@@ -1202,32 +1203,38 @@ export class NavalManager {
     return port && sim.getFactionAt(port.x, port.y)?.id === ownerId ? port : null;
   }
 
+  getDefenseShipCost(portId) {
+    const count = this.defenseShips.filter((ship) => ship.portId === portId).length;
+    const cost = DEFENSE_SHIP_COST + (DEFENSE_SHIP_MAX_COST - DEFENSE_SHIP_COST) * Math.min(1, count / (MAX_SHIPS_PER_PORT - 1));
+    return { count, cost };
+  }
+
   getDefenseShipBuild(sim, ownerId, portId) {
     const port = this.getDefenseShipPort(sim, ownerId, portId);
     if (!sim.active || sim.matchResult !== 'none' || !port) {
       return { ok: false, message: 'Wskaż własny Port' };
     }
     const owner = sim.factions.get(ownerId);
-    const count = this.defenseShips.filter((ship) => ship.portId === port.id).length;
+    const { count, cost } = this.getDefenseShipCost(port.id);
     if (!sim.getMilitaryBaseUnlocks(owner).canBuildDefenseShips) {
-      return { ok: false, message: 'Wymagana Baza wojskowa' };
+      return { ok: false, cost, message: 'Wymagana Baza wojskowa' };
     }
-    if (count >= MAX_SHIPS_PER_PORT) return { ok: false, message: 'Limit okrętów w tym Porcie' };
-    if (owner.gold < DEFENSE_SHIP_COST) return { ok: false, message: 'Za mało złota' };
-    return { ok: true, port, owner, count };
+    if (count >= MAX_SHIPS_PER_PORT) return { ok: false, cost, message: 'Limit okrętów w tym Porcie' };
+    if (owner.gold < cost) return { ok: false, cost, message: 'Za mało złota' };
+    return { ok: true, port, owner, count, cost };
   }
 
   buildDefenseShip(sim, ownerId, portId) {
     try {
       const build = this.getDefenseShipBuild(sim, ownerId, portId);
       if (!build.ok) return build;
-      const { owner, port } = build;
+      const { owner, port, cost } = build;
       const mooring = findNearestWaterCell(sim.mapData.grid, sim.width, sim.height, port.x, port.y, PORT_COAST_RADIUS + 1);
       if (!mooring) return { ok: false, message: 'Port nie ma dostępu do wody' };
       const ship = { ownerId, portId, x: mooring.x, y: mooring.y, angle: 0,
         mode: 'docked', points: [], distance: 0, scanElapsed: 0 };
       this.defenseShips.push(ship);
-      owner.gold -= DEFENSE_SHIP_COST;
+      owner.gold -= cost;
       return { ok: true, ship };
     } catch (error) {
       console.error('Nie udało się zbudować okrętu.', error);

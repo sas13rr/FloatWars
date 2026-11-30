@@ -348,6 +348,7 @@
                     class="segmented-control segmented-quad"
                     role="group"
                     aria-labelledby="difficulty-setting-label"
+                    aria-describedby="difficulty-description"
                   >
                     <button
                       id="diff-peaceful-btn"
@@ -356,7 +357,7 @@
                       data-diff="peaceful"
                       aria-pressed="false"
                     >
-                      <span>Spokojny</span>
+                      <span>Łatwy</span>
                       <span class="diff-mod">−20%</span>
                     </button>
                     <button
@@ -366,8 +367,8 @@
                       data-diff="balanced"
                       aria-pressed="true"
                     >
-                      <span>Zbalansowany</span>
-                      <span class="diff-mod">100%</span>
+                      <span>Normalny</span>
+                      <span class="diff-mod">Standard</span>
                     </button>
                     <button
                       id="diff-hard-btn"
@@ -390,6 +391,7 @@
                       <span class="diff-mod">+65%</span>
                     </button>
                   </div>
+                  <p id="difficulty-description" class="setting-hint" aria-live="polite">Standard — równe zasady bez bonusów AI</p>
                 </div>
 
                 <div class="setting-row">
@@ -911,7 +913,7 @@
                 </button>
                 <button id="hud-build-mine-btn" type="button" class="fw-tile-btn" title="Postaw minę na własnym polu" disabled>
                   <span class="fw-tile-head"><span class="hud-action-title">Mina</span></span>
-                  <span id="hud-build-mine-meta" class="hud-action-meta">600 zł · 0/20</span>
+                  <span id="hud-build-mine-meta" class="hud-action-meta">1.5K zł · 0/20</span>
                 </button>
                 <button id="hud-build-military-base-btn" type="button" class="fw-tile-btn" title="Odblokuj „Militaryzację” w Badaniach [T]" disabled>
                   <span class="fw-tile-head"><span class="hud-action-title">Baza wojskowa</span></span>
@@ -923,7 +925,7 @@
                 </button>
                 <button id="hud-build-radar-btn" type="button" class="fw-tile-btn" title="Wykrywa wrogie statki w promieniu 60 px" disabled>
                   <span class="fw-tile-head"><span class="hud-action-title">Radar</span></span>
-                  <span id="hud-build-radar-meta" class="hud-action-meta">3.5K zł · 0/4</span>
+                  <span id="hud-build-radar-meta" class="hud-action-meta">8K zł · 0/4</span>
                 </button>
               </div>
 

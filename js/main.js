@@ -29,7 +29,10 @@ import {
   PLAYER_ID,
   formatGold,
   formatMatchTime,
+  simulateEconomyBalance,
+  PLANE_UPKEEP_PER_SEC,
 } from './simulation.js';
+import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
@@ -136,6 +139,7 @@ class FloatWarsApp {
     this.nationTickMid = document.getElementById('nation-tick-mid');
     this.nationTickMax = document.getElementById('nation-tick-max');
     this.difficultyButtons = Array.from(document.querySelectorAll('.diff-btn:not(.speed-btn)'));
+    this.difficultyDescription = document.getElementById('difficulty-description');
     this.speedButtons = Array.from(document.querySelectorAll('.speed-btn'));
     this.saveModeSettingRow = document.getElementById('save-mode-setting-row');
     this.saveModeVoteBtn = /** @type {HTMLButtonElement | null} */ (
@@ -978,10 +982,18 @@ class FloatWarsApp {
       console.error('Nie udało się zaktualizować suwaka Nacji.', error);
     }
 
-    for (const btn of this.difficultyButtons) {
-      const diffId = btn.getAttribute('data-diff');
-      btn.setAttribute('aria-pressed', diffId === lobby.settings.difficulty ? 'true' : 'false');
-      /** @type {HTMLButtonElement} */ (btn).disabled = isSaved;
+    try {
+      const difficulty = AI_DIFFICULTIES[lobby.settings.difficulty] ?? AI_DIFFICULTIES.balanced;
+      for (const btn of this.difficultyButtons) {
+        btn.setAttribute('aria-pressed', String(btn.getAttribute('data-diff') === difficulty.id));
+        /** @type {HTMLButtonElement} */ (btn).disabled = isSaved;
+      }
+      if (this.difficultyDescription) {
+        const description = `${difficulty.modifierLabel} — ${difficulty.description}`;
+        if (this.difficultyDescription.textContent !== description) this.difficultyDescription.textContent = description;
+      }
+    } catch (error) {
+      console.error('Nie udało się zaktualizować opisu trudności AI.', error);
     }
 
     for (const btn of this.speedButtons) {
@@ -3587,6 +3599,41 @@ window.__fwTest = async () => {
     results.push({ name, passed });
   }
   return results;
+};
+
+window.__fwBalanceTest = (seed = 123) => {
+  try {
+    const labels = {
+      city: 'Miasto', fort: 'Fort', factory: 'Fabryka', port: 'Port', mine: 'Mina', radar: 'Radar',
+      militaryBase: 'Baza wojskowa', airbase: 'Lotnisko', capital: 'Stolica', grandCity: 'Duże Miasto',
+      defenseShip: 'Okręt obronny',
+    };
+    const upkeep = { airbase: PLANE_UPKEEP_PER_SEC, defenseShip: DEFENSE_SHIP_UPKEEP };
+    const measurements = simulateEconomyBalance(getMapConfigById('world-small'), seed);
+    const rows = measurements.flatMap(({ minute, leader, goldPerSec, prices }) =>
+      Object.entries(prices).map(([type, cost]) => {
+        const tta = Math.ceil(cost / goldPerSec);
+        let target = null;
+        if (minute === 3 && type === 'city') target = [35, 65];
+        if (type === 'militaryBase' || type === 'airbase') {
+          if (minute === 8) target = [90, 150];
+          if (minute === 15) target = [45, 90];
+        }
+        return {
+          'Minuta': minute, 'Lider': leader, 'Złoto/s': Math.round(goldPerSec * 100) / 100,
+          'Obiekt': labels[type], 'Cena zł': cost, 'Utrzymanie zł/s': upkeep[type] ?? 0, 'TTA (s)': tta,
+          'Cel (s)': target?.join('–') ?? '—',
+          'Wynik': target ? (tta >= target[0] && tta <= target[1] ? 'PASS' : 'FAIL') : '—',
+        };
+      })
+    );
+    console.info('Scenariusz gospodarczy ze skryptowaną ekspansją. TTA to czas zebrania ceny od zera przy aktualnym przychodzie. Utrzymanie Lotniska podano za samolot.');
+    console.table(rows);
+    return rows;
+  } catch (error) {
+    console.error('Nie udało się przeprowadzić symulacji balansu.', error);
+    return [];
+  }
 };
 
 app = new FloatWarsApp();

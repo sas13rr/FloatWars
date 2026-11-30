@@ -1,5 +1,6 @@
 import {
   PLAYER_ID,
+  PLANE_UPKEEP_PER_SEC,
   VICTORY_LAND_PERCENT,
   formatGold,
   formatMatchTime,
@@ -1157,7 +1158,7 @@ export class GameHud {
     const { x, y } = this.airPatrolPoint;
     const dispatch = sim.getPatrolDispatch(PLAYER_ID, x, y);
     this.airPatrolBtn.disabled = !dispatch.ok;
-    this.airPatrolStatusEl.textContent = dispatch.ok ? 'Utrzymanie samolotu: 1 zł/s' : dispatch.message;
+    this.airPatrolStatusEl.textContent = dispatch.ok ? `Utrzymanie samolotu: ${PLANE_UPKEEP_PER_SEC} zł/s` : dispatch.message;
   }
 
   syncDefenseShipOrder(sim) {
@@ -1170,7 +1171,7 @@ export class GameHud {
     const building = order.portId != null;
     const check = building ? sim.naval.getDefenseShipBuild(sim, PLAYER_ID, order.portId)
       : sim.naval.getDefenseShipDeployment(sim, PLAYER_ID, order.x, order.y);
-    this.defenseShipBtn.textContent = building ? `Zbuduj okręt (${formatGold(DEFENSE_SHIP_COST)} zł)` : 'Rozstaw okręt';
+    this.defenseShipBtn.textContent = building ? `Zbuduj okręt (${formatGold(check.cost ?? DEFENSE_SHIP_COST)} zł)` : 'Rozstaw okręt';
     this.defenseShipBtn.disabled = !check.ok;
     const summary = building ? `Okręty w tym Porcie: ${check.count}/${MAX_SHIPS_PER_PORT}` : `Utrzymanie: ${DEFENSE_SHIP_UPKEEP} zł/s`;
     const status = check.ok ? (order.feedback ?? summary) : check.message;

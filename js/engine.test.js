@@ -701,8 +701,8 @@ test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher build
   assert.equal(formatRate(1110), '+1.11K/s');
   assert.equal(formatMatchTime(76), '1m 16s');
 
-  // Wyraźnie wyższe ceny bazowe Cegły 5.5 + skalowanie ×2.1 oraz odstęp 15px (Patch 5.6)
-  assert.equal(BUILDING_COST_SCALING, 2.1);
+  // Ceny bazowe, podwajanie i sufit ×8
+  assert.equal(BUILDING_COST_SCALING, 2);
   assert.equal(BUILDING_MIN_SPACING, 15);
   assert.equal(FORT_MIN_SPACING_OTHER, 7);
   assert.equal(FORT_MIN_SPACING_FORT, 12);
@@ -713,13 +713,15 @@ test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher build
   assert.equal(GRAND_CITY_UPGRADE_COST, 5500);
   assert.equal(CAPITAL_REQ_GOLD, 9000);
   assert.equal(computeBuildingCost('city', 0), 2400);
-  assert.equal(computeBuildingCost('city', 1), 5040);
+  assert.equal(computeBuildingCost('city', 1), 4800);
+  assert.equal(computeBuildingCost('city', 3), 19200);
+  assert.equal(computeBuildingCost('city', 7), 19200);
   assert.equal(computeBuildingCost('fort', 0), 1850);
-  assert.equal(computeBuildingCost('fort', 1), 3890);
+  assert.equal(computeBuildingCost('fort', 1), 3700);
   assert.equal(computeBuildingCost('factory', 0), 2200);
-  assert.equal(computeBuildingCost('factory', 1), 4620);
+  assert.equal(computeBuildingCost('factory', 1), 4400);
   assert.equal(computeBuildingCost('port', 0), 2600);
-  assert.equal(computeBuildingCost('port', 1), 5460);
+  assert.equal(computeBuildingCost('port', 1), 5200);
   assert.ok(computeBuildingCost('city', 0, 0.85) < BUILDING_BASE_COSTS.city);
 
   // Limity liczby budynków od terytorium (przeskalowane pod mapy -12%)
@@ -822,12 +824,12 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   }
   sim.recomputeFactionStats(player);
 
-  // Budynki (Miasto, Fort, Fabryka), odstęp min. 17px i skalowanie kosztów ×2.1
+  // Budynki (Miasto, Fort, Fabryka), odstęp 15 px i podwajanie kosztów
   player.gold = 55000;
   const city1 = sim.buildPlayerCity(20, 45);
   assert.equal(city1.ok, true);
   assert.equal(city1.cost, BUILDING_BASE_COSTS.city);
-  assert.equal(sim.getNextBuildingCost('city'), 5040);
+  assert.equal(sim.getNextBuildingCost('city'), 4800);
 
   // Zbyt blisko pierwszego Miasta (< 15 px) -> zablokowane
   const tooClose = sim.buildPlayerCity(30, 45);
