@@ -17,6 +17,26 @@ import { getMapConfigById } from './mapsConfig.js';
 export const SAVE_SCHEMA_VERSION = 5;
 export const MAX_IMPORT_BYTES = 4 * 1024 * 1024; // 4 MB limit bezpieczeństwa
 const LOCAL_SAVES_KEY = 'floatwars.saves.v1';
+const LEGACY_CONSTRUCTED_CAP = 10;
+
+export function readConstructedCounts(faction) {
+  const legacyCount = (buildings) => Math.min(Array.isArray(buildings) ? buildings.length : 0, LEGACY_CONSTRUCTED_CAP);
+  const counts = {
+    city: legacyCount(faction.cities),
+    fort: legacyCount(faction.forts),
+    factory: legacyCount(faction.factories),
+    port: legacyCount(faction.ports),
+  };
+  try {
+    for (const type of Object.keys(counts)) {
+      const saved = faction.constructed?.[type];
+      if (Number.isSafeInteger(saved) && saved >= 0) counts[type] = saved;
+    }
+  } catch (error) {
+    console.warn('Nie udało się odczytać licznika zbudowanych budynków.', error);
+  }
+  return counts;
+}
 
 /**
  * Koduje siatkę właścicieli pikseli (Int16Array) w formacie RLE: [ownerId, count, ownerId, count, ...].

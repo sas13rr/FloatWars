@@ -1382,7 +1382,7 @@ export class GameHud {
       this.goldValueEl.textContent = formatGold(player.gold);
     }
     if (this.goldRateEl) {
-      this.goldRateEl.textContent = `(${formatRate(player.goldPerSec)})`;
+      this.goldRateEl.textContent = `(+${formatGold(Math.round(player.goldPerSec))}/s)`;
     }
 
     // 4. 4 Kafelki budynków z limitami terytorialnymi (X/Y)

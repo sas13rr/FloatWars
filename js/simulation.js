@@ -28,7 +28,7 @@ import { DiplomacyManager } from './diplomacy.js';
 import { AIController } from './aiController.js';
 import { RailwayManager } from './railways.js';
 import { NavalManager, isCoastalLandCell } from './naval.js';
-import { decodeOwnerGridRLE } from './saveManager.js';
+import { decodeOwnerGridRLE, readConstructedCounts } from './saveManager.js';
 
 export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 
@@ -51,6 +51,7 @@ export const SPAWN_SHIELD_SECONDS = 30;
 
 // Cegła 5.5: Wyraźnie wyższe ceny bazowe pod szybszą ekonomię + skalowanie ×2.1
 export const BUILDING_COST_SCALING = 2.1;
+const BUILDING_COST_MAX_MULT = 6;
 export const BUILDING_BASE_COSTS = Object.freeze({
   city: 2400,
   fort: 1850,
@@ -58,6 +59,12 @@ export const BUILDING_BASE_COSTS = Object.freeze({
   farm: 2200,
   port: 2600,
 });
+const GOLD_FORMAT_UNITS = [
+  [1e12, 'T'],
+  [1e9, 'B'],
+  [1e6, 'M'],
+  [1e3, 'K'],
+];
 
 export const CITY_POP_BONUS = 2400;
 export const GRAND_CITY_POP_MULT = 2.75;
@@ -115,7 +122,14 @@ export function formatTroops(value) {
 }
 
 export function formatGold(value) {
-  return formatTroops(value);
+  const amount = Math.floor(Number(value));
+  if (!Number.isFinite(amount) || amount < 0) return '0';
+  if (amount < 1000) return String(amount);
+  for (const [divisor, suffix] of GOLD_FORMAT_UNITS) {
+    const rounded = Number((amount / divisor).toFixed(2));
+    if (rounded >= 1) return `${rounded}${suffix}`;
+  }
+  return String(amount);
 }
 
 export function formatRate(value) {
@@ -133,12 +147,13 @@ export function formatMatchTime(seconds) {
 }
 
 /**
- * Oblicza cenę kolejnego budynku danego typu (skalowanie ×2.1 z opcją rabatu z badań).
+ * Skaluje cenę do 6× ceny bazowej przed naliczeniem rabatu z badań.
  */
 export function computeBuildingCost(type, existingCount, costMult = 1.0) {
   const normType = type === 'farm' ? 'factory' : type;
   const base = BUILDING_BASE_COSTS[normType] || 950;
-  const raw = base * Math.pow(BUILDING_COST_SCALING, Math.max(0, existingCount));
+  const multiplier = Math.min(BUILDING_COST_MAX_MULT, BUILDING_COST_SCALING ** Math.max(0, existingCount));
+  const raw = base * multiplier;
   return Math.round((raw * costMult) / 10) * 10;
 }
 
@@ -679,6 +694,7 @@ export class GameSimulation {
       factories,
       farms: factories, // alias kompatybilności
       ports: [],
+      constructed: { city: 0, fort: 0, factory: 0, port: 0 },
       capitalId: base.capitalId || null,
       capital: base.capital || null,
       homeLandmark: base.homeLandmark || null,
@@ -1726,15 +1742,9 @@ export class GameSimulation {
     const normType = type === 'farm' ? 'factory' : type;
     if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
     const mods = getTechModifiers(faction.techs);
-    const existing =
-      normType === 'city'
-        ? faction.cities.length
-        : normType === 'fort'
-          ? faction.forts.length
-          : normType === 'port'
-            ? (faction.ports || []).length
-            : faction.factories.length;
-    return computeBuildingCost(normType, existing, mods.buildingCostMult);
+    const owned = this.getBuildingCountForFaction(faction, normType);
+    const constructed = faction.constructed?.[normType] ?? 0;
+    return computeBuildingCost(normType, Math.min(owned, constructed), mods.buildingCostMult);
   }
 
   getBuildingLimitForFaction(faction, type) {
@@ -3153,6 +3163,7 @@ export class GameSimulation {
       x: gx,
       y: gy,
     };
+    if (Object.hasOwn(faction.constructed, type)) faction.constructed[type] += 1;
 
     if (type === 'city') {
       record.name = `Miasto #${faction.cities.length + 1}`;
@@ -4282,6 +4293,7 @@ export class GameSimulation {
         })),
         factories: f.factories.map((fa) => ({ ...fa })),
         ports: (f.ports || []).map((p) => ({ ...p })),
+        constructed: readConstructedCounts(f),
         capitalId: f.capitalId,
         capital: f.capital ? { ...f.capital } : null,
         homeLandmark: f.homeLandmark ? { ...f.homeLandmark } : null,
@@ -4459,6 +4471,7 @@ export class GameSimulation {
       rec.factories = Array.isArray(raw.factories) ? raw.factories.map((fa) => ({ ...fa })) : [];
       rec.farms = rec.factories;
       rec.ports = Array.isArray(raw.ports) ? raw.ports.map((p) => ({ ...p })) : [];
+      rec.constructed = readConstructedCounts(raw);
       rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
       rec.nextThinkAt = this.elapsedSeconds + 1.0 + this.rng() * 1.5;
       this.factions.set(rec.id, rec);
