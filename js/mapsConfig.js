@@ -7,6 +7,7 @@
  *   1 = ląd (niziny)
  *   2 = wybrzeże (linia brzegowa)
  *   3 = wyżyny (urozmaicenie terenu)
+ *   4 = góry (rzeczywiste pasma)
  */
 
 export const TERRAIN = Object.freeze({
@@ -14,6 +15,7 @@ export const TERRAIN = Object.freeze({
   LAND: 1,
   COAST: 2,
   HIGHLAND: 3,
+  MOUNTAIN: 4,
 });
 
 export const PALETTE = Object.freeze({
@@ -25,7 +27,47 @@ export const PALETTE = Object.freeze({
   landWarm: [164, 187, 144],
   highlandLow: [128, 152, 113],
   highlandPeak: [108, 130, 96],
+  mountainLow: [103, 107, 113],
+  mountainPeak: [58, 62, 70],
 });
+
+// Przybliżone osie pasm (szerokość i długość geograficzna) oraz ich półszerokości w kilometrach.
+export const MOUNTAIN_RANGES = [
+  { name: 'Alpy', halfWidthKm: 105, ridge: [
+    [44.1, 7.2], [45.1, 7.0], [45.9, 7.7], [46.5, 9.2],
+    [46.7, 10.7], [47.1, 12.2], [47.5, 14.1], [47.6, 15.7],
+  ] },
+  { name: 'Karpaty', halfWidthKm: 95, ridge: [
+    [48.4, 17.2], [49.2, 20.0], [49.3, 22.3], [48.3, 24.1], [47.6, 25.1],
+    [46.6, 25.8], [45.5, 25.7], [45.3, 23.6], [44.9, 22.4],
+  ] },
+  { name: 'Pireneje', halfWidthKm: 70, ridge: [
+    [43.1, -1.5], [42.9, -0.5], [42.8, 0.5], [42.6, 1.5], [42.5, 2.7],
+  ] },
+  { name: 'Kaukaz', halfWidthKm: 100, ridge: [
+    [44.6, 38.7], [44.0, 40.2], [43.5, 42.4], [42.9, 44.5],
+    [42.2, 46.2], [41.4, 47.8], [40.9, 49.1],
+  ] },
+  { name: 'Ural', halfWidthKm: 115, ridge: [
+    [68.0, 65.6], [66.1, 64.5], [64.3, 60.5], [61.5, 59.0], [58.6, 59.3],
+    [56.9, 60.0], [54.6, 58.9], [52.4, 58.4], [51.2, 58.2],
+  ] },
+  { name: 'Himalaje', halfWidthKm: 160, ridge: [
+    [35.3, 74.6], [34.2, 76.2], [32.4, 77.4], [30.9, 79.3], [30.2, 81.0],
+    [28.3, 84.1], [28.0, 86.9], [27.9, 88.4], [28.0, 90.4], [27.7, 92.7], [29.6, 95.1],
+  ] },
+  { name: 'Andy', halfWidthKm: 185, ridge: [
+    [9.4, -70.5], [8.1, -71.1], [5.0, -73.2], [1.4, -77.1], [-1.5, -78.7],
+    [-5.4, -78.4], [-9.1, -77.6], [-13.0, -72.0], [-16.3, -68.3], [-19.0, -68.9],
+    [-22.0, -67.3], [-26.0, -68.4], [-30.0, -70.2], [-34.0, -69.9],
+    [-39.0, -71.0], [-45.0, -72.0], [-51.0, -73.0], [-54.6, -69.3],
+  ] },
+  { name: 'Góry Skaliste', halfWidthKm: 175, ridge: [
+    [59.2, -125.0], [55.0, -121.2], [52.9, -118.1], [51.0, -116.5],
+    [49.1, -114.1], [46.2, -113.4], [44.6, -111.4], [43.0, -109.8],
+    [41.1, -106.4], [39.2, -106.4], [37.0, -106.5], [34.8, -106.7],
+  ] },
+];
 
 /**
  * 8 map stref świata w wysokich rozdzielczościach.

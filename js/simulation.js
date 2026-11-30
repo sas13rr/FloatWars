@@ -45,6 +45,9 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+const MOUNTAIN_SPEED_MULT = 0.45;
+const MOUNTAIN_LOSS_MULT = 1.65;
+const MOUNTAIN_TERRAIN_MAG = 2.5;
 const DEFAULT_MATCH_SEED = 2026;
 export const GAME_ERROR_MESSAGE = 'Błąd – gra działa dalej';
 export const GAME_ERROR_TOAST_MS = 3500;
@@ -2729,7 +2732,9 @@ export class GameSimulation {
     if (ny + 1 < h && owner[idx + w] === attackerId) ownCardinal += 1;
 
     const cell = this.mapData.grid[idx];
-    const terrainMag = cell === TERRAIN.HIGHLAND ? 2.0 : cell === TERRAIN.COAST ? 0.35 : 0;
+    const terrainMag = cell === TERRAIN.MOUNTAIN
+      ? MOUNTAIN_TERRAIN_MAG
+      : cell === TERRAIN.HIGHLAND ? 2.0 : cell === TERRAIN.COAST ? 0.35 : 0;
     const randFactor = Math.floor(this.rng() * 8) + 10;
     return randFactor * (1 - ownCardinal * 0.5 + terrainMag / 2) + this.simTickCount;
   }
@@ -2963,6 +2968,7 @@ export class GameSimulation {
             this.handleBuildingCaptureAt(x, y, attacker, def);
           }
         }
+        if (grid[idx] === TERRAIN.MOUNTAIN) pixelCost *= MOUNTAIN_LOSS_MULT;
         if (troopsLeft < pixelCost && beachheadClaimed > 0) break;
         troopsLeft = Math.max(0, troopsLeft - pixelCost);
         const prevOwner = this.claimPixel(idx, attacker.id, true);
@@ -2978,7 +2984,8 @@ export class GameSimulation {
         const dy = ny - ly;
         if (dx * dx + dy * dy > rSq) continue;
         const nIdx = ny * w + nx;
-        if (visited.has(nIdx) || grid[nIdx] === TERRAIN.WATER) continue;
+        // Góry za przyczółkiem zdobywa regularny front lądowy.
+        if (visited.has(nIdx) || grid[nIdx] === TERRAIN.WATER || grid[nIdx] === TERRAIN.MOUNTAIN) continue;
         visited.add(nIdx);
         queue.push(nIdx);
       }
@@ -3938,25 +3945,36 @@ export class GameSimulation {
         }
 
         const isHighland = grid[idx] === TERRAIN.HIGHLAND;
+        const isMountain = grid[idx] === TERRAIN.MOUNTAIN;
+        const terrainLossMult = isMountain ? MOUNTAIN_LOSS_MULT : 1.0;
+        const defender = attack.targetOwnerId === 0 ? null : this.factions.get(attack.targetOwnerId);
+        if (attack.targetOwnerId !== 0 && (!defender || defender.tileCount <= 0)) continue;
+        const fortInfo = defender ? this.getFortDefenseInfoAt(defender, x, y) : null;
+        let speedCost = isMountain ? 1 / MOUNTAIN_SPEED_MULT : isHighland ? 1.8 : 1.0;
+        if (fortInfo) speedCost *= fortInfo.mult > 1 ? fortInfo.slowMult : 1.16;
+
+        // Natarcie musi uzbierać pełny koszt wejścia w góry, również przy małych frontach.
+        if (isMountain && budget + attack.stepCarry < speedCost) {
+          attack.stepCarry += budget;
+          attack.frontier.push(node);
+          attack.inFrontier.add(idx);
+          this.addFrontPixel(attack, idx);
+          break;
+        }
 
         let troopCost;
-        let speedCost = isHighland ? 1.8 : 1.0;
 
         if (attack.targetOwnerId === 0) {
           // Lekko szybsze i tańsze zajmowanie pustego lądu pod dynamiczne tempo Cegły 5
           troopCost = isHighland ? 6.0 * atkMods.highlandLossMult : 2.9;
-          troopCost /= atkPowerMult;
+          troopCost = (troopCost / atkPowerMult) * terrainLossMult;
         } else {
-          const defender = this.factions.get(attack.targetOwnerId);
-          if (!defender || defender.tileCount <= 0) continue;
-
           const defMods = getTechModifiers(defender.techs);
           const defCityBonuses = this.getFactionCityBonuses(defender);
           const defTotalMult =
             defMods.defenseMult *
             (1 + defCityBonuses.defensePct) *
             (defenderIsTraitor ? TRAITOR_DEFENSE_MULT : 1.0);
-          const fortInfo = this.getFortDefenseInfoAt(defender, x, y);
           const fortMult = fortInfo.mult;
 
           const defDensity = defender.soldiers / Math.max(40, defender.tileCount);
@@ -3968,9 +3986,7 @@ export class GameSimulation {
 
           const rawDefPower = (3.0 + defDensity * 1.15) * highlandMult * defTotalMult * fortMult;
           const rawAtkPower = atkPowerMult * (0.78 + 0.34 * strengthAdvantage);
-          troopCost = Math.max(defenderIsTraitor ? 1.8 : 3.2, rawDefPower / rawAtkPower);
-          // Wyraźne spowolnienie wrogiego frontu o -50% do -55% w polu aktywnego Fortu lub Garnizonu
-          speedCost *= fortMult > 1 ? fortInfo.slowMult : 1.16;
+          troopCost = Math.max(defenderIsTraitor ? 1.8 : 3.2, rawDefPower / rawAtkPower) * terrainLossMult;
 
           // Widoczny ostrzał Fortu / Garnizonu, statystyki powstrzymanych wrogów i wyskakujące 🛡 -XXX
           if (fortMult > 1 && fortInfo.source) {
@@ -4020,6 +4036,9 @@ export class GameSimulation {
         const prevOwnerId = this.claimPixel(idx, attack.attackerId, true);
         attack.troopsRemaining -= troopCost;
         budget -= speedCost;
+        if (isMountain && budget < 0) {
+          attack.stepCarry = Math.max(0, attack.stepCarry + budget);
+        }
 
         if (prevOwnerId > 0) this.resolveTerritoryLoss(this.factions.get(prevOwnerId), attacker, x, y);
 
@@ -4102,7 +4121,10 @@ export class GameSimulation {
       if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
       if (isGarrison && !this.isInsideGarrisonHomeCircle(attacker, nx, ny)) continue;
       const nIdx = ny * w + nx;
-      if (grid[nIdx] === TERRAIN.WATER || owner[nIdx] !== attack.targetOwnerId) continue;
+      if (
+        grid[nIdx] === TERRAIN.WATER || grid[nIdx] === TERRAIN.MOUNTAIN ||
+        owner[nIdx] !== attack.targetOwnerId
+      ) continue;
 
       let ownSides = 0;
       if (nx > 0 && owner[nIdx - 1] === attack.attackerId) ownSides += 1;

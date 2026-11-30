@@ -1,4 +1,10 @@
-import { TERRAIN } from './mapsConfig.js';
+import { MOUNTAIN_RANGES, TERRAIN } from './mapsConfig.js';
+
+const KM_PER_LATITUDE_DEGREE = 111.2;
+const MOUNTAIN_EDGE_NOISE_SCALE = 3.6;
+const MOUNTAIN_EDGE_SEED = 119;
+const MOUNTAIN_MIN_EDGE = 0.70;
+const MOUNTAIN_MAX_EDGE = 1.18;
 
 /**
  * Przelicza współrzędne geograficzne (lat, lon) na pozycję (x, y) w siatce mapy.
@@ -203,9 +209,69 @@ export function decodeTopoJsonLand(topology) {
   return polygons;
 }
 
+function rasterizeMountainRanges(grid, width, height, mapConfig) {
+  const { minLon, maxLon, minLat, maxLat } = mapConfig.bounds;
+  const pxPerLonDegree = width / (maxLon - minLon);
+  const pxPerLatDegree = height / (maxLat - minLat);
+
+  for (const { ridge, halfWidthKm } of MOUNTAIN_RANGES) {
+    const radiusY = (halfWidthKm / KM_PER_LATITUDE_DEGREE) * pxPerLatDegree;
+    for (let i = 1; i < ridge.length; i += 1) {
+      const [fromLat, fromLon] = ridge[i - 1];
+      const [toLat, toLon] = ridge[i];
+      const from = projectLatLonToGrid(fromLat, fromLon, mapConfig);
+      const to = projectLatLonToGrid(toLat, toLon, mapConfig);
+      const meanLatitude = ((fromLat + toLat) / 2) * (Math.PI / 180);
+      const kmPerLonDegree = KM_PER_LATITUDE_DEGREE * Math.cos(meanLatitude);
+      const radiusX = (halfWidthKm / kmPerLonDegree) * pxPerLonDegree;
+
+      const marginX = radiusX * MOUNTAIN_MAX_EDGE;
+      const marginY = radiusY * MOUNTAIN_MAX_EDGE;
+      const left = Math.max(0, Math.floor(Math.min(from.x, to.x) - marginX));
+      const right = Math.min(width - 1, Math.ceil(Math.max(from.x, to.x) + marginX));
+      const top = Math.max(0, Math.floor(Math.min(from.y, to.y) - marginY));
+      const bottom = Math.min(height - 1, Math.ceil(Math.max(from.y, to.y) + marginY));
+      if (left > right || top > bottom) continue;
+
+      const dx = (to.x - from.x) / radiusX;
+      const dy = (to.y - from.y) / radiusY;
+      const lengthSquared = dx * dx + dy * dy;
+
+      for (let y = top; y <= bottom; y += 1) {
+        const py = (y + 0.5 - from.y) / radiusY;
+        const lat = maxLat - (y + 0.5) / pxPerLatDegree;
+        for (let x = left; x <= right; x += 1) {
+          const idx = y * width + x;
+          const cell = grid[idx];
+          if (cell === TERRAIN.WATER || cell === TERRAIN.COAST || cell === TERRAIN.MOUNTAIN) continue;
+
+          const px = (x + 0.5 - from.x) / radiusX;
+          const along = Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSquared));
+          const offX = px - along * dx;
+          const offY = py - along * dy;
+          // Zwężone końce i nieregularne stoki zachowują kształt pasma w każdym przybliżeniu.
+          let taper = 1;
+          if (i === 1) taper = 0.58 + 0.42 * along;
+          if (i === ridge.length - 1) taper = 1 - 0.42 * along;
+          const distanceSquared = (offX * offX + offY * offY) / (taper * taper);
+          if (distanceSquared > MOUNTAIN_MAX_EDGE ** 2) continue;
+          if (distanceSquared <= MOUNTAIN_MIN_EDGE ** 2) {
+            grid[idx] = TERRAIN.MOUNTAIN;
+            continue;
+          }
+
+          const lon = minLon + (x + 0.5) / pxPerLonDegree;
+          const noise = fbm2D(lon * MOUNTAIN_EDGE_NOISE_SCALE, lat * MOUNTAIN_EDGE_NOISE_SCALE, MOUNTAIN_EDGE_SEED, 2);
+          const edge = MOUNTAIN_MIN_EDGE + (MOUNTAIN_MAX_EDGE - MOUNTAIN_MIN_EDGE) * noise;
+          if (distanceSquared <= edge * edge) grid[idx] = TERRAIN.MOUNTAIN;
+        }
+      }
+    }
+  }
+}
+
 /**
- * Klasyfikuje binarną maskę lądu (0 = woda, 1 = ląd) na tablicę Uint8Array:
- * 0 = woda, 1 = ląd, 2 = wybrzeże, 3 = wyżyny (proceduralny szum).
+ * Klasyfikuje maskę lądu, zachowuje linię brzegową i nanosi góry dla map geograficznych.
  */
 export function classifyTerrainGrid(landMask, width, height, options = {}) {
   const seed = options.noiseSeed ?? 101;
@@ -249,6 +315,13 @@ export function classifyTerrainGrid(landMask, width, height, options = {}) {
     }
   }
 
+  if (options.mapConfig?.bounds) {
+    try {
+      rasterizeMountainRanges(grid, width, height, options.mapConfig);
+    } catch (error) {
+      console.error('Nie udało się nanieść pasm górskich.', error);
+    }
+  }
   return grid;
 }
 

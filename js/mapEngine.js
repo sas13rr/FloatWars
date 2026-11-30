@@ -72,6 +72,7 @@ export class MapEngine {
     const { width, height } = mapConfig;
     const landMask = this.rasterizeLandMask(mapConfig);
     const grid = classifyTerrainGrid(landMask, width, height, {
+      mapConfig,
       noiseSeed: mapConfig.noiseSeed,
       highlandScale: mapConfig.highlandScale,
       highlandThreshold: mapConfig.highlandThreshold,
@@ -217,6 +218,8 @@ export class MapEngine {
     const [lwR, lwG, lwB] = PALETTE.landWarm;
     const [hlR, hlG, hlB] = PALETTE.highlandLow;
     const [hpR, hpG, hpB] = PALETTE.highlandPeak;
+    const [mlR, mlG, mlB] = PALETTE.mountainLow;
+    const [mpR, mpG, mpB] = PALETTE.mountainPeak;
 
     const shadeScale = width >= 1800 ? 0.025 : 0.038;
     const ridgeScale = width >= 1800 ? 0.036 : 0.055;
@@ -252,6 +255,12 @@ export class MapEngine {
           data[px] = coR;
           data[px + 1] = coG;
           data[px + 2] = coB;
+        } else if (cell === TERRAIN.MOUNTAIN) {
+          const ridge = fbm2D(x * ridgeScale * 1.8, yr * 1.8, seedRidge, 3);
+          const rock = Math.max(0, Math.min(1, (ridge - 0.32) * 2.7));
+          data[px] = mlR + (mpR - mlR) * rock;
+          data[px + 1] = mlG + (mpG - mlG) * rock;
+          data[px + 2] = mlB + (mpB - mlB) * rock;
         } else if (cell === TERRAIN.HIGHLAND) {
           const ridge = fbm2D(x * ridgeScale, yr, seedRidge, 2);
           if (ridge > 0.62) {
