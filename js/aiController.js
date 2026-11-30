@@ -11,6 +11,7 @@ import { PLAYER_ID } from './simulation.js';
  */
 
 const AI_BATCH_SIZE = 36;
+const QUICKCHAT_MAX_SEND_PCT = 0.46;
 const CARDINAL_DX = [1, -1, 0, 0];
 const CARDINAL_DY = [0, 0, 1, -1];
 
@@ -230,12 +231,21 @@ export class AIController {
 
     const fillRatio = nation.maxSoldiers > 0 ? nation.soldiers / nation.maxSoldiers : 0;
     const triggerRatio = Number.isFinite(nation.triggerRatio) ? nation.triggerRatio : 0.55;
-    const reserveRatio = Number.isFinite(nation.reserveRatio) ? nation.reserveRatio : 0.35;
-    const minReserveSoldiers = nation.maxSoldiers * reserveRatio;
-    const disposableSoldiers = Math.max(0, nation.soldiers - minReserveSoldiers);
+    const disposableSoldiers = this.getNationDisposableSoldiers(nation);
     const maxSafeSendPct =
       nation.soldiers > 0 ? Math.max(0, Math.min(0.5, disposableSoldiers / nation.soldiers)) : 0;
 
+    if (nation.allyTargetId) {
+      const enemy = sim.factions.get(nation.allyTargetId);
+      const nowSec = sim.elapsedSeconds;
+      if (nowSec >= nation.allyTargetUntil || !sim.isQuickChatEnemy(nation.id, enemy) ||
+          !sim.diplomacy.isAllied(PLAYER_ID, nation.id, nowSec)) {
+        nation.allyTargetId = null;
+        nation.allyTargetUntil = 0;
+      } else if (this.launchQuickChatAttack(sim, nation, enemy)) {
+        return;
+      }
+    }
     if (nation.soldiers < 110) return;
 
     // 3. Ekspansja na wolny ląd (wczesna ekspansja może startować nieco niżej, z zachowaniem rezerwy)
@@ -276,8 +286,6 @@ export class AIController {
     const personalityBias =
       personality === 'aggressive' ? -0.14 : personality === 'diplomatic' ? 0.12 : -0.05;
     const nowSec = sim.elapsedSeconds;
-    const activeAllyTarget =
-      nation.allyTargetId && nowSec < (nation.allyTargetUntil || 0) ? nation.allyTargetId : null;
 
     let bestEnemyContact = null;
     let bestEnemyScore = -Infinity;
@@ -301,9 +309,8 @@ export class AIController {
       const warBonus = rel.status === 'war' ? 0.4 : 0;
       const targetBusyBonus = target.activeAttackCount > 0 ? 0.18 : 0;
       const traitorBonus = sim.diplomacy.isTraitor(targetId, nowSec) ? 0.65 : 0;
-      const coopPingBonus = activeAllyTarget === targetId ? 1.05 : 0;
       const ratio = nation.soldiers / Math.max(85, target.soldiers);
-      const effectiveRatio = ratio + warBonus + targetBusyBonus + traitorBonus + coopPingBonus;
+      const effectiveRatio = ratio + warBonus + targetBusyBonus + traitorBonus;
       const borderWeight = Math.min(0.4, contact.contacts * 0.024);
       const score = effectiveRatio + borderWeight;
 
@@ -329,6 +336,46 @@ export class AIController {
 
     // 6. Desanty morskie AI (nadmorskie Nacje potrafią przepływać cieśniny na pobliskie wyspy i brzegi!)
     this.considerNationNavalLanding(sim, nation, fillRatio, neutralTarget, maxSafeSendPct);
+  }
+
+  getNationDisposableSoldiers(nation) {
+    const reserveRatio = Number.isFinite(nation.reserveRatio) ? nation.reserveRatio : 0.35;
+    return Math.max(0, nation.soldiers - nation.maxSoldiers * reserveRatio);
+  }
+
+  launchQuickChatAttack(sim, nation, enemy) {
+    try {
+      const hasFront = sim.attacks.some((attack) =>
+        attack.attackerId === nation.id && attack.targetOwnerId === enemy.id && attack.troopsRemaining >= 4
+      );
+      const hasLanding = sim.naval.transports.some((transport) =>
+        transport.ownerId === nation.id && transport.targetOwnerId === enemy.id && !transport.returning
+      );
+      if (hasFront || hasLanding) return true;
+      if (nation.activeAttackCount >= 2 || nation.soldiers <= 0) return false;
+      const sendPct = Math.min(QUICKCHAT_MAX_SEND_PCT, this.getNationDisposableSoldiers(nation) / nation.soldiers);
+      if (sendPct <= 0) return false;
+
+      const origin = sim.getFactionCentroid(nation);
+      if (!origin) return false;
+      let target = sim.getFactionCentroid(enemy);
+      let bestDistance = Infinity;
+      for (const idx of enemy.borderList) {
+        if (sim.ownerGrid[idx] !== enemy.id) continue;
+        const x = idx % sim.width;
+        const y = (idx - x) / sim.width;
+        const distance = (x - origin.x) ** 2 + (y - origin.y) ** 2;
+        if (distance < bestDistance) {
+          target = { x, y };
+          bestDistance = distance;
+        }
+      }
+      if (!target || sim.ownerGrid[Math.floor(target.y) * sim.width + Math.floor(target.x)] !== enemy.id) return false;
+      return sim.launchAttackForFaction(nation.id, target.x, target.y, sendPct).ok;
+    } catch (error) {
+      console.error('Nie udało się skierować wojsk na cel z szybkiego czatu.', error);
+      return false;
+    }
   }
 
   clearAlliedTarget(sim, faction) {

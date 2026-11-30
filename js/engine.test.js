@@ -2173,10 +2173,22 @@ test('Patch 5.6: Retreat 25% penalty, <30 tile instant collapse, 30s Traitor sta
   // 4. Szybki Czat (4 komunikaty dyplomatyczne)
   sim.diplomacy.traitorUntil.clear();
   sim.diplomacy.formAlliance(PLAYER_ID, ally.id, sim.elapsedSeconds);
+  for (let x = 83; x < 92; x += 1) {
+    const idx = 50 * map.width + x;
+    map.grid[idx] = TERRAIN.LAND;
+    sim.claimPixel(idx, ally.id, false);
+  }
+  ally.soldiers = ally.maxSoldiers;
   const qcAtk = sim.sendQuickChatToNation(ally.id, 'attack', enemy.id);
-  assert.equal(qcAtk.ok, true);
-  assert.equal(ally.allyTargetId, enemy.id, 'QuickChat attack should suggest target to allied Nation');
+  assert.equal(qcAtk.accepted, true);
+  assert.equal(ally.allyTargetId, enemy.id);
+  assert.ok(sim.attacks.some((a) => a.attackerId === ally.id && a.targetOwnerId === enemy.id));
+  assert.match(sim.events[0].text, /^✔/);
+  assert.equal(sim.floatingTexts.at(-1).text, '✔');
+  assert.equal(sim.sendQuickChatToNation(ally.id, 'help').reason, 'cooldown');
+  sim.elapsedSeconds += 10;
   assert.equal(sim.sendQuickChatToNation(ally.id, 'help').ok, true);
+  sim.elapsedSeconds += 10;
   assert.equal(sim.sendQuickChatToNation(ally.id, 'thanks').ok, true);
   assert.equal(sim.sendQuickChatToNation(enemy.id, 'truce').ok, true);
 

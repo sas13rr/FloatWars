@@ -1755,9 +1755,24 @@ export class MapRenderer {
       const alpha = progress < 0.7 ? 1 : Math.max(0, 1 - (progress - 0.7) / 0.3);
       const pos = camera.worldToScreen(ft.x, ft.y);
       const sx = Math.round(pos.x);
-      const sy = Math.round(pos.y - 12 - progress * 34);
+      const sy = Math.round(pos.y - (ft.bubble ? 34 : 12) - progress * 34);
 
       ctx.globalAlpha = alpha;
+      if (ft.bubble) {
+        ctx.fillStyle = '#101c29';
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, sy + 8);
+        ctx.lineTo(sx, sy + 16);
+        ctx.lineTo(sx + 5, sy + 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sx, sy, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = ft.color;
+        ctx.stroke();
+      }
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = 'rgba(10, 18, 28, 0.95)';
       ctx.strokeText(ft.text, sx, sy);

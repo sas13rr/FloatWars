@@ -295,8 +295,8 @@ class FloatWarsApp {
         this.needsRender = true;
         return res;
       },
-      onQuickChat: (nationId, type) => {
-        const res = this.simulation.sendQuickChatToNation(nationId, type);
+      onQuickChat: (nationId, type, attackTargetId) => {
+        const res = this.simulation.sendQuickChatToNation(nationId, type, attackTargetId);
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res;

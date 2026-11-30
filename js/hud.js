@@ -43,6 +43,7 @@ export class GameHud {
    *   onSendTroops: (nationId: number, pct: number) => { ok: boolean, message?: string },
    *   onSendGold: (nationId: number, pct: number) => { ok: boolean, message?: string },
    *   onRespondAllianceOffer: (offerId: number, accept: boolean) => void,
+   *   onQuickChat: (nationId: number, type: string, attackTargetId: number | null) => { ok: boolean, accepted?: boolean, message?: string },
    *   onEndgameLobby: () => void,
    *   onEndgameMenu: () => void,
    * }} callbacks
@@ -525,11 +526,16 @@ export class GameHud {
       btn?.addEventListener('click', (e) => {
         e.stopPropagation();
         if (this.openDiplomacyNationId == null || !this.callbacks.onQuickChat) return;
-        const res = this.callbacks.onQuickChat(this.openDiplomacyNationId, qcType);
-        if (res?.message) {
-          this.setDiplomacyFeedback(res.message, res.ok ? 'ok' : 'warn');
+        try {
+          const attackTargetId = qcType === 'attack' ? Number(btn.dataset.targetId) || null : null;
+          const res = this.callbacks.onQuickChat(this.openDiplomacyNationId, qcType, attackTargetId);
+          if (res?.message) {
+            this.setDiplomacyFeedback(res.message, res.ok && res.accepted ? 'ok' : 'warn');
+          }
+          if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
+        } catch (error) {
+          console.error('Nie udało się wysłać wiadomości szybkiego czatu.', error);
         }
-        if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
       });
     }
 
@@ -1101,12 +1107,10 @@ export class GameHud {
 
     if (this.dipQcAttackBtn && typeof sim.findSuggestedCoopTarget === 'function') {
       const target = sim.findSuggestedCoopTarget(nation.id);
-      if (target) {
-        const shortName = target.name.length > 12 ? `${target.name.slice(0, 11)}…` : target.name;
-        this.dipQcAttackBtn.textContent = `⚔ Atakuj ${shortName}`;
-      } else {
-        this.dipQcAttackBtn.textContent = '⚔ Zaatakujmy';
-      }
+      const label = target ? `Zaatakujmy ${target.name}` : 'Zaatakujmy';
+      this.dipQcAttackBtn.textContent = label;
+      this.dipQcAttackBtn.title = target ? label : 'Brak wspólnego celu';
+      this.dipQcAttackBtn.dataset.targetId = target ? String(target.id) : '';
     }
 
     this.syncDiplomacySliderPreviews(sim);

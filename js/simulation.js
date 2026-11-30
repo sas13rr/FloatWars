@@ -94,6 +94,12 @@ export const TINY_FACTION_COLLAPSE_TILES = 30;
 export const RETREAT_TROOP_LOSS_RATIO = 0.25;
 export const TRAITOR_DEFENSE_MULT = 0.5;
 export const TRAITOR_ENEMY_SPEED_MULT = 1.25;
+export const QUICKCHAT_COOLDOWN_SEC = 10;
+const QUICKCHAT_KINDS = ['attack', 'help', 'truce', 'thanks'];
+const QUICKCHAT_ATTACK_PRIORITY_SEC = 90;
+const QUICKCHAT_HELP_PRIORITY_SEC = 75;
+const QUICKCHAT_HELP_COOLDOWN_SEC = 40;
+const QUICKCHAT_THANKS_BONUS_COOLDOWN_SEC = 25;
 
 // Limity liczby budynków przeskalowane pod mapy -12% (1 bazowy + 1 za każde N pól)
 export const BUILDING_TILE_LIMIT_STEP = Object.freeze({
@@ -751,6 +757,7 @@ export class GameSimulation {
       allyTargetUntil: 0,
       lastHelpSentAt: -999,
       lastQuickChatAt: -999,
+      lastQuickChatThanksAt: -999,
       techs: new Set(),
       activeAttackCount: 0,
       nextThinkAt: 2.0,
@@ -1878,13 +1885,14 @@ export class GameSimulation {
     }
   }
 
-  pushFloatingText(x, y, text, color = '#ffe07d') {
+  pushFloatingText(x, y, text, color = '#ffe07d', bubble = false) {
     this.floatingTexts.push({
       id: this.nextFloatingId++,
       x,
       y,
       text,
       color,
+      bubble,
       age: 0,
       duration: 2.0,
     });
@@ -2206,9 +2214,12 @@ export class GameSimulation {
     return { ok: true, active, message };
   }
 
-  /**
-   * Znajduje domyślny cel dla QuickChatu „Zaatakujmy [Cel]” (wspólny wróg lub najsilniejszy nie-sojuszniczy sąsiad).
-   */
+  isQuickChatEnemy(nationId, faction) {
+    return Boolean(faction && faction.tileCount > 0 &&
+      !this.diplomacy.isAllied(PLAYER_ID, faction.id, this.elapsedSeconds) &&
+      !this.diplomacy.isAllied(nationId, faction.id, this.elapsedSeconds));
+  }
+
   findSuggestedCoopTarget(nationId) {
     const nation = this.factions.get(nationId);
     if (!nation || nation.tileCount <= 0) return null;
@@ -2216,142 +2227,136 @@ export class GameSimulation {
     // 1. Najpierw sprawdź, kto obecnie walczy z graczem lub z daną Nacją
     for (let i = 0; i < this.attacks.length; i += 1) {
       const a = this.attacks[i];
-      if (a.attackerId === PLAYER_ID && a.targetOwnerId > 0 && a.targetOwnerId !== nationId) {
-        const f = this.factions.get(a.targetOwnerId);
-        if (f && f.tileCount > 0 && f.type === 'nation') return f;
-      }
-      if (a.targetOwnerId === PLAYER_ID && a.attackerId > 0 && a.attackerId !== nationId) {
-        const f = this.factions.get(a.attackerId);
-        if (f && f.tileCount > 0 && f.type === 'nation') return f;
-      }
+      if (a.attackerId !== PLAYER_ID && a.targetOwnerId !== PLAYER_ID) continue;
+      const factionId = a.attackerId === PLAYER_ID ? a.targetOwnerId : a.attackerId;
+      const faction = this.factions.get(factionId);
+      if (faction?.type === 'nation' && this.isQuickChatEnemy(nationId, faction)) return faction;
     }
 
-    // 2. Wybierz największą Nację niebędącą sojusznikiem gracza ani tej Nacji
+    // 2. Najpierw szukaj celu na granicy sojusznika, potem na pozostałym obszarze mapy.
+    const { neighbors } = this.aiController.sampleBorderTargets(this, nation, nation.borderList.length);
+    let bestNeighbor = null;
     let best = null;
     for (const f of this.factions.values()) {
-      if (f.id === PLAYER_ID || f.id === nationId || f.type !== 'nation' || f.tileCount <= 0) {
-        continue;
-      }
-      if (this.diplomacy.isAllied(PLAYER_ID, f.id, this.elapsedSeconds)) continue;
-      if (this.diplomacy.isAllied(nationId, f.id, this.elapsedSeconds)) continue;
+      if (f.type !== 'nation' || !this.isQuickChatEnemy(nationId, f)) continue;
+      if (neighbors.has(f.id) && (!bestNeighbor || f.tileCount > bestNeighbor.tileCount)) bestNeighbor = f;
       if (!best || f.tileCount > best.tileCount) {
         best = f;
       }
     }
-    return best;
+    return bestNeighbor || best;
   }
 
   /**
    * Obsługuje 4 komendy QuickChatu z panelu Dyplomacji (attack / help / truce / thanks).
    */
   sendQuickChatToNation(targetId, kind, extraTargetId = null) {
-    const player = this.getPlayerFaction();
-    const target = this.factions.get(targetId);
-    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
-      return { ok: false, message: 'Nieprawidłowy odbiorca wiadomości' };
-    }
-
-    const nowSec = this.elapsedSeconds;
-    const isAllied = this.diplomacy.isAllied(PLAYER_ID, targetId, nowSec);
-    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
-
-    if (kind === 'attack') {
-      const enemy =
-        (extraTargetId ? this.factions.get(extraTargetId) : null) ||
-        this.findSuggestedCoopTarget(targetId);
-      if (!enemy) {
-        return { ok: false, message: 'Brak wspólnego celu do wskazania' };
+    try {
+      const player = this.getPlayerFaction();
+      const target = this.factions.get(targetId);
+      if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+        return { ok: false, message: 'Nieprawidłowy odbiorca wiadomości.' };
       }
-      if (isAllied || rel.attitude >= 28) {
+      if (!QUICKCHAT_KINDS.includes(kind)) return { ok: false, message: 'Nieznana wiadomość szybkiego czatu.' };
+
+      const nowSec = this.elapsedSeconds;
+      const remaining = QUICKCHAT_COOLDOWN_SEC - (nowSec - (target.lastQuickChatAt ?? -999));
+      if (remaining > 0) {
+        return { ok: false, reason: 'cooldown', message: `Następna wiadomość do ${target.name} za ${Math.ceil(remaining)} s.` };
+      }
+      const point = this.getFactionLabelPosition(target);
+      target.lastQuickChatAt = nowSec;
+      const isAllied = this.diplomacy.isAllied(PLAYER_ID, targetId, nowSec);
+      const reply = (accepted, text, details = {}) => {
+        const icon = accepted ? '✔' : '✖';
+        const message = `${icon} ${target.name}: ${text}`;
+        this.pushEvent(message, accepted ? 'diplomacy' : 'warning');
+        if (point) this.pushFloatingText(point.x, point.y, icon, accepted ? '#86efac' : '#fca5a5', true);
+        return { ok: true, accepted, message, ...details };
+      };
+      const prioritize = (enemy, durationSec) => {
         target.allyTargetId = enemy.id;
-        target.allyTargetUntil = nowSec + 90;
+        target.allyTargetUntil = nowSec + durationSec;
         target.nextThinkAt = Math.min(target.nextThinkAt, nowSec + 0.5);
-        this.pushEvent(`💬 ${target.name}: „Przyjęto! Atakujemy ${enemy.name}!”`, 'diplomacy');
-        return { ok: true, accepted: true, enemyName: enemy.name };
-      }
-      this.pushEvent(`💬 ${target.name}: „Najpierw zawrzyj z nami sojusz.”`, 'info');
-      return { ok: true, accepted: false };
-    }
+      };
 
-    if (kind === 'help') {
-      if (!isAllied) {
-        this.pushEvent(`💬 ${target.name}: „Nie jesteśmy sojusznikami — radź sobie sam.”`, 'info');
-        return { ok: true, accepted: false };
+      if (kind === 'attack') {
+        if (!isAllied) return reply(false, 'Najpierw zawrzyj z nami sojusz.');
+        const enemy = extraTargetId === null ? this.findSuggestedCoopTarget(targetId) : this.factions.get(extraTargetId);
+        if (enemy?.type !== 'nation' || !this.isQuickChatEnemy(targetId, enemy)) {
+          return reply(false, 'Brak wspólnego celu do ataku.');
+        }
+        if (!this.aiController.launchQuickChatAttack(this, target, enemy)) {
+          return reply(false, `Nie możemy teraz zaatakować państwa ${enemy.name}.`);
+        }
+        prioritize(enemy, QUICKCHAT_ATTACK_PRIORITY_SEC);
+        return reply(true, `Atakujemy państwo ${enemy.name}!`, { enemyName: enemy.name });
       }
-      if (nowSec - (target.lastHelpSentAt || -999) < 40) {
-        this.pushEvent(`💬 ${target.name}: „Niedawno wysłaliśmy wsparcie — przegrupowujemy siły.”`, 'info');
-        return { ok: true, accepted: false };
-      }
-      target.lastHelpSentAt = nowSec;
-      // Wskaż sojusznikowi agresora atakującego gracza, a dodatkowo prześlij wsparcie żołnierzy lub złota
-      const aggressorAttack = this.attacks.find(
-        (a) => a.targetOwnerId === PLAYER_ID && a.attackerId !== targetId && a.troopsRemaining > 10
-      );
-      if (aggressorAttack) {
-        target.allyTargetId = aggressorAttack.attackerId;
-        target.allyTargetUntil = nowSec + 75;
-        target.nextThinkAt = Math.min(target.nextThinkAt, nowSec + 0.4);
-      }
-      const sendSoldiers = Math.floor(target.soldiers * 0.12);
-      if (sendSoldiers >= 40) {
-        target.soldiers -= sendSoldiers;
-        player.soldiers = Math.min(player.maxSoldiers * 1.15, player.soldiers + sendSoldiers);
-        this.recomputeFactionStats(target);
-        this.recomputeFactionStats(player);
-        this.pushEvent(
-          `💬 ${target.name}: „Wysyłamy posiłki (+${formatTroops(sendSoldiers)} żołnierzy)!”`,
-          'diplomacy'
+
+      if (kind === 'help') {
+        if (!isAllied) return reply(false, 'Możemy wesprzeć tylko sojusznika.');
+        if (nowSec - (target.lastHelpSentAt ?? -999) < QUICKCHAT_HELP_COOLDOWN_SEC) {
+          return reply(false, 'Niedawno wysłaliśmy wsparcie. Przegrupowujemy siły.');
+        }
+        const aggressor = this.attacks.find((attack) =>
+          attack.targetOwnerId === PLAYER_ID && attack.troopsRemaining > 10 &&
+          this.isQuickChatEnemy(targetId, this.factions.get(attack.attackerId))
         );
-        return { ok: true, accepted: true, troopsSent: sendSoldiers };
+        const enemy = aggressor ? this.factions.get(aggressor.attackerId) : null;
+        const commitSupport = () => {
+          target.lastHelpSentAt = nowSec;
+          if (enemy) prioritize(enemy, QUICKCHAT_HELP_PRIORITY_SEC);
+        };
+        const sendSoldiers = Math.floor(target.soldiers * 0.12);
+        if (sendSoldiers >= 40) {
+          target.soldiers -= sendSoldiers;
+          player.soldiers = Math.min(player.maxSoldiers * 1.15, player.soldiers + sendSoldiers);
+          this.recomputeFactionStats(target);
+          this.recomputeFactionStats(player);
+          commitSupport();
+          return reply(true, `Wysyłamy posiłki (+${formatTroops(sendSoldiers)} żołnierzy)!`, { troopsSent: sendSoldiers });
+        }
+        const sendGold = Math.floor(target.gold * 0.16);
+        if (sendGold >= 50) {
+          target.gold -= sendGold;
+          player.gold += sendGold;
+          this.recordGoldEarned(player, sendGold);
+          commitSupport();
+          return reply(true, `Przesyłamy +${formatGold(sendGold)} złota.`, { goldSent: sendGold });
+        }
+        if (enemy && this.aiController.launchQuickChatAttack(this, target, enemy)) {
+          commitSupport();
+          return reply(true, `Atakujemy państwo ${enemy.name}, żeby Cię wesprzeć!`);
+        }
+        return reply(false, 'Teraz nie możemy wysłać wsparcia.');
       }
-      const sendGold = Math.floor(target.gold * 0.16);
-      if (sendGold >= 50) {
-        target.gold -= sendGold;
-        player.gold += sendGold;
-        this.recordGoldEarned(player, sendGold);
-        this.pushEvent(
-          `💬 ${target.name}: „Przesyłamy wsparcie finansowe (+${formatGold(sendGold)} złota)!”`,
-          'diplomacy'
-        );
-        return { ok: true, accepted: true, goldSent: sendGold };
-      }
-      this.pushEvent(`💬 ${target.name}: „Wiążemy wroga na granicy — trzymaj się!”`, 'diplomacy');
-      return { ok: true, accepted: true };
-    }
 
-    if (kind === 'truce') {
-      if (rel.status !== 'war') {
-        this.pushEvent(`💬 ${target.name}: „Nie jesteśmy w stanie wojny.”`, 'info');
-        return { ok: true, accepted: false };
+      if (kind === 'truce') {
+        const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
+        if (rel.status !== 'war') return reply(false, 'Nie jesteśmy w stanie wojny.');
+        if (this.diplomacy.isTraitor(PLAYER_ID, nowSec)) return reply(false, 'Nie podpisujemy rozejmu ze Zdrajcą!');
+        const playerStrongEnough = player.soldiers >= target.soldiers * 0.78;
+        if (rel.attitude >= -42 || playerStrongEnough || target.activeAttackCount >= 2) {
+          const wasBlocked = this.diplomacy.isTradeBlocked(PLAYER_ID, targetId);
+          rel.status = 'neutral';
+          rel.attitude = Math.max(-5, rel.attitude + 24);
+          this.diplomacy.setMutualEmbargo(PLAYER_ID, targetId, false, wasBlocked);
+          this.cancelMutualAttacks(PLAYER_ID, targetId);
+          return reply(true, 'Zgadzamy się na rozejm. Wstrzymujemy walkę!');
+        }
+        return reply(false, 'Odrzucamy rozejm. Walka trwa!');
       }
-      if (this.diplomacy.isTraitor(PLAYER_ID, nowSec)) {
-        this.pushEvent(`💬 ${target.name}: „Nie podpisujemy rozejmu ze Zdrajcą!”`, 'warning');
-        return { ok: true, accepted: false };
-      }
-      const playerStrongEnough = player.soldiers >= target.soldiers * 0.78;
-      if (rel.attitude >= -42 || playerStrongEnough || target.activeAttackCount >= 2) {
-        const wasBlocked = this.diplomacy.isTradeBlocked(PLAYER_ID, targetId);
-        rel.status = 'neutral';
-        rel.attitude = Math.max(-5, rel.attitude + 24);
-        this.diplomacy.setMutualEmbargo(PLAYER_ID, targetId, false, wasBlocked);
-        this.cancelMutualAttacks(PLAYER_ID, targetId);
-        this.pushEvent(`🕊 ${target.name} zgodziła się na rozejm — walki wstrzymane!`, 'diplomacy');
-        return { ok: true, accepted: true };
-      }
-      this.pushEvent(`💬 ${target.name}: „Odrzucamy rozejm — walka trwa!”`, 'warning');
-      return { ok: true, accepted: false };
-    }
 
-    if (kind === 'thanks') {
-      if (nowSec - (target.lastQuickChatAt || -999) >= 25) {
-        target.lastQuickChatAt = nowSec;
-        this.diplomacy.adjustAttitude(PLAYER_ID, targetId, 6);
+      if (nowSec - (target.lastQuickChatThanksAt ?? -999) < QUICKCHAT_THANKS_BONUS_COOLDOWN_SEC) {
+        return reply(true, 'Do usług, dowódco!');
       }
-      this.pushEvent(`💬 ${target.name}: „Do usług, dowódco!” (+relacje)`, 'diplomacy');
-      return { ok: true, accepted: true };
+      target.lastQuickChatThanksAt = nowSec;
+      this.diplomacy.adjustAttitude(PLAYER_ID, targetId, 6);
+      return reply(true, 'Do usług, dowódco! (+relacje)');
+    } catch (error) {
+      console.error('Nie udało się wysłać wiadomości szybkiego czatu.', error);
+      return { ok: false, message: 'Nie udało się wysłać wiadomości szybkiego czatu.' };
     }
-
-    return { ok: false, message: 'Nieznana wiadomość QuickChat' };
   }
 
   sendTroopsToNation(targetId, percent) {
@@ -4328,6 +4333,11 @@ export class GameSimulation {
         personality: f.personality,
         triggerRatio: f.triggerRatio,
         reserveRatio: f.reserveRatio,
+        allyTargetId: f.allyTargetId,
+        allyTargetUntil: f.allyTargetUntil,
+        lastQuickChatAt: f.lastQuickChatAt,
+        lastQuickChatThanksAt: f.lastQuickChatThanksAt,
+        lastHelpSentAt: f.lastHelpSentAt,
         techs: Array.from(f.techs || []),
       });
     }
@@ -4496,6 +4506,11 @@ export class GameSimulation {
       rec.ports = Array.isArray(raw.ports) ? raw.ports.map((p) => ({ ...p })) : [];
       rec.constructed = readConstructedCounts(raw);
       rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
+      rec.allyTargetId = Number.isInteger(raw.allyTargetId) && raw.allyTargetId > 0 ? raw.allyTargetId : null;
+      if (Number.isFinite(raw.allyTargetUntil)) rec.allyTargetUntil = raw.allyTargetUntil;
+      if (Number.isFinite(raw.lastQuickChatAt)) rec.lastQuickChatAt = raw.lastQuickChatAt;
+      if (Number.isFinite(raw.lastQuickChatThanksAt)) rec.lastQuickChatThanksAt = raw.lastQuickChatThanksAt;
+      if (Number.isFinite(raw.lastHelpSentAt)) rec.lastHelpSentAt = raw.lastHelpSentAt;
       rec.nextThinkAt = this.elapsedSeconds + 1.0 + this.rng() * 1.5;
       this.factions.set(rec.id, rec);
     }
