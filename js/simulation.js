@@ -47,6 +47,8 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 export const PLAYER_ID = 1;
 export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
+const MATCH_PACE_MULT = 0.82;
+const ECONOMY_PACE_MULT = 0.88;
 const MINE_COST = 1500;
 const MINE_MAX_COST = 5000;
 const MINE_DISARM_COST = 150;
@@ -2363,7 +2365,7 @@ export class GameSimulation {
     faction.soldierGrowthPerSec = 0;
     faction.growthPerSec = 0;
     if (faction.soldiers + faction.workers < faction.maxPop) {
-      const growthMult = mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
+      const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
         (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction));
       faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, growthMult);
       faction.growthPerSec = faction.soldierGrowthPerSec +
@@ -2375,19 +2377,18 @@ export class GameSimulation {
         if (this.ownerGrid[y * this.width + x] === faction.id) depositIncome += RES_INCOME[type];
       }
     }
-    faction.goldPerSec = depositIncome * (season?.taxIncome ?? 1) + (
-      faction.type === 'garrison'
-        ? 0
-        : computeGoldPerSec(
-            faction.tileCount,
-            faction.workers,
-            faction.factories.length,
-            hasCap,
-            mods.workerGoldMult * (1 + cityBonuses.goldPct),
-            totalGrandCities,
-            season
-          )
-    );
+    const factionIncome = faction.type === 'garrison'
+      ? 0
+      : computeGoldPerSec(
+          faction.tileCount,
+          faction.workers,
+          faction.factories.length,
+          hasCap,
+          mods.workerGoldMult * (1 + cityBonuses.goldPct),
+          totalGrandCities,
+          season
+        );
+    faction.goldPerSec = (depositIncome * (season?.taxIncome ?? 1) + factionIncome) * ECONOMY_PACE_MULT;
     faction.troops = faction.soldiers;
   }
 
@@ -4569,7 +4570,7 @@ export class GameSimulation {
         this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
       const militaryBaseBonus = attacker.militaryBases.length > 0
         ? this.getMilitaryBaseFrontBonus(attacker, this.getAttackFrontCenter(attack)) : 0;
-      const pixelsPerSec = basePixelsPerSec * atkMods.frontSpeedMult *
+      const pixelsPerSec = basePixelsPerSec * MATCH_PACE_MULT * atkMods.frontSpeedMult *
         (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1) * (1 + militaryBaseBonus);
       attack.stepCarry += pixelsPerSec * tickDt;
       let budget = Math.floor(attack.stepCarry);

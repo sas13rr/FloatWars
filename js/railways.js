@@ -13,6 +13,8 @@ export const RAIL_GRID_STEP = 4;
 export const MAX_TRACKS_PER_FACTORY = 3;
 export const MAX_ASTAR_PER_TICK = 2;
 export const MIN_RAIL_DIST = 18;
+// Stan pociągu zapisuje prędkość bazową. Mnożnik obowiązuje przy ruchu.
+const RAIL_PACE_MULT = 0.85;
 const BLOCKED_TRADE_RECHECK_SEC = 4;
 
 /**
@@ -642,7 +644,7 @@ export class RailwayManager {
       }
     }
 
-    const movementDt = tickDt * (sim.season?.railSpeed ?? 1);
+    const movementDt = tickDt * RAIL_PACE_MULT * (sim.season?.railSpeed ?? 1);
     for (let i = this.trains.length - 1; i >= 0; i -= 1) {
       const train = this.trains[i];
       const track = this.tracks.find((t) => t.id === train.trackId);

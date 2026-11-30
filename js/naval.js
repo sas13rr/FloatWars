@@ -16,6 +16,8 @@ export const TRANSPORT_BASE_SPEED = 12;
 export const PORT_SPEED_BONUS_MULT = 1.35;
 export const PORT_DEPARTURE_BONUS_RADIUS = 46;
 export const TRADE_SHIP_SPEED = 9;
+// Stan statku zapisuje prędkość bazową. Mnożnik obowiązuje przy ruchu i ETA.
+const SHIP_PACE_MULT = 0.85;
 export const MAX_TRANSPORTS_PER_FACTION = 3;
 export const MAX_TRADE_ROUTES_PER_PORT = 3;
 export const PORT_COAST_RADIUS = 2;
@@ -666,7 +668,7 @@ export class NavalManager {
       if (isTransportRetreating(tr)) continue;
       if (tr.targetOwnerId !== factionId || tr.ownerId === factionId) continue;
       if (sim && !this.isHostileShipForPatrol(sim, factionId, tr.ownerId)) continue;
-      const speed = tr.speed * (sim?.season?.shipSpeed ?? 1);
+      const speed = tr.speed * SHIP_PACE_MULT * (sim?.season?.shipSpeed ?? 1);
       const etaSec = Math.max(1, Math.ceil((tr.totalLen - tr.distance) / Math.max(1, speed)));
       const radarDetected = Boolean(sim?.isShipDetectedByRadar(factionId, tr.ownerId, tr.x, tr.y));
       if (sim && etaSec > INCOMING_TRANSPORT_ALERT_SEC && !radarDetected) continue;
@@ -1132,7 +1134,7 @@ export class NavalManager {
   }
 
   stepTransports(sim, tickDt) {
-    const movementDt = tickDt * (sim.season?.shipSpeed ?? 1);
+    const movementDt = tickDt * SHIP_PACE_MULT * (sim.season?.shipSpeed ?? 1);
     for (let i = this.transports.length - 1; i >= 0; i -= 1) {
       const tr = this.transports[i];
       const owner = sim.factions.get(tr.ownerId);
@@ -1292,7 +1294,7 @@ export class NavalManager {
 
   stepDefenseShips(sim, tickDt, playerId) {
     const upkeep = DEFENSE_SHIP_UPKEEP * tickDt;
-    const travel = TRANSPORT_BASE_SPEED * tickDt * (sim.season?.shipSpeed ?? 1);
+    const travel = TRANSPORT_BASE_SPEED * tickDt * SHIP_PACE_MULT * (sim.season?.shipSpeed ?? 1);
     for (let i = this.defenseShips.length - 1; i >= 0; i -= 1) {
       const ship = this.defenseShips[i];
       if (!this.getDefenseShipPort(sim, ship.ownerId, ship.portId)) {
@@ -1399,7 +1401,7 @@ export class NavalManager {
       }
     }
 
-    const movementDt = tickDt * (sim.season?.shipSpeed ?? 1);
+    const movementDt = tickDt * SHIP_PACE_MULT * (sim.season?.shipSpeed ?? 1);
     for (let i = this.tradeShips.length - 1; i >= 0; i -= 1) {
       const ship = this.tradeShips[i];
       const route = this.tradeRoutes.find((r) => r.id === ship.routeId);
