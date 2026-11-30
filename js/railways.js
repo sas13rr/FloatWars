@@ -16,6 +16,10 @@ export const MIN_RAIL_DIST = 18;
 // Stan pociągu zapisuje prędkość bazową. Mnożnik obowiązuje przy ruchu.
 const RAIL_PACE_MULT = 0.85;
 const GRAIN_TRAIN_GOLD = 14;
+const COAL_TRAIN_GOLD_MULT = 1.35;
+const COAL_FACTORY_BOOST = 0.20;
+const PORT_RAIL_TRANSFER_BONUS = 0.25;
+const RAIL_CARGOS = new Set(['industry', 'grain', 'coal', 'port']);
 const BLOCKED_TRADE_RECHECK_SEC = 4;
 
 /**
@@ -278,6 +282,8 @@ export class RailwayManager {
   constructor() {
     this.tracks = [];
     this.trains = [];
+    this.logisticsTracks = new Map();
+    this.coalOwners = new Map();
     this.trackKeys = new Set();
     this.pathQueue = [];
     this.queuedKeys = new Set();
@@ -289,6 +295,8 @@ export class RailwayManager {
   reset() {
     this.tracks = [];
     this.trains = [];
+    this.logisticsTracks.clear();
+    this.coalOwners.clear();
     this.trackKeys.clear();
     this.pathQueue = [];
     this.queuedKeys.clear();
@@ -339,37 +347,56 @@ export class RailwayManager {
           ownerId: faction.id,
         });
       }
+      for (const port of faction.ports ?? []) {
+        if (sim.ownerGrid?.[port.y * sim.width + port.x] !== faction.id) continue;
+        stations.push({ key: `port:${port.id}`, type: 'port', x: port.x, y: port.y, ownerId: faction.id });
+      }
+    }
+    for (const deposit of sim.resourceDeposits ?? []) {
+      if (deposit.type !== 'coal') continue;
+      const { x, y } = deposit;
+      const ownerId = this.getCoalOwnerId(sim, x, y);
+      if (ownerId) stations.push({ key: `coal:${x}:${y}`, type: 'coal', x, y, ownerId });
     }
     return stations;
   }
 
-  countFactoryTracks(factoryId) {
+  getCoalOwnerId(sim, x, y) {
+    const owner = sim.factions.get(sim.ownerGrid?.[y * sim.width + x]);
+    return owner && owner.tileCount > 0 && owner.type !== 'resource_guard' ? owner.id : 0;
+  }
+
+  countFactoryTracks(factoryId, cargo = null) {
     let count = 0;
     for (let i = 0; i < this.tracks.length; i += 1) {
-      if (this.tracks[i].factoryId === factoryId) count += 1;
+      const track = this.tracks[i];
+      if (track.factoryId === factoryId && (cargo === null || (track.cargo ?? 'industry') === cargo)) count += 1;
     }
     return count;
   }
 
   /**
-   * Kolejkuje krótkie, lokalne połączenia A* z nowej Fabryki do maks. 3 najbliższych Miast/Stolic.
+   * Kolejkuje lokalne połączenia z miastami oraz osobny tor węglowy dla Fabryki.
    * Same trasy są liczone partiami (maks. 2/tick) w `processPathQueue`.
    */
   connectFactory(sim, faction, factory) {
     if (!sim.mapData || !factory) return 0;
     const cargo = factory.type === 'farm' ? 'grain' : 'industry';
+    const stations = this.collectAllStations(sim);
     const maxRange = this.getMaxRailRange(sim.width, sim.height);
     const maxRangeSq = maxRange * maxRange;
     const minDistSq = MIN_RAIL_DIST * MIN_RAIL_DIST;
 
-    const existingCount = this.countFactoryTracks(factory.id);
-    if (existingCount >= MAX_TRACKS_PER_FACTORY) return 0;
+    const existingCount = this.countFactoryTracks(factory.id, cargo);
+    if (existingCount >= MAX_TRACKS_PER_FACTORY) {
+      return cargo === 'industry' ? this.connectCoal(sim, faction, factory, stations) : 0;
+    }
 
-    const stations = this.collectAllStations(sim);
     const candidates = [];
 
     for (let i = 0; i < stations.length; i += 1) {
       const st = stations[i];
+      if (st.type === 'port' || st.type === 'coal') continue;
       if (cargo === 'grain' && st.type === 'capital') continue;
       const dx = st.x - factory.x;
       const dy = st.y - factory.y;
@@ -402,7 +429,84 @@ export class RailwayManager {
       enqueued += 1;
     }
 
-    return Math.min(MAX_TRACKS_PER_FACTORY - existingCount, enqueued);
+    const coalRoutes = cargo === 'industry' ? this.connectCoal(sim, faction, factory, stations) : 0;
+    return Math.min(MAX_TRACKS_PER_FACTORY - existingCount, enqueued) + coalRoutes;
+  }
+
+  connectCoal(sim, faction, factory, stations = this.collectAllStations(sim)) {
+    return this.queueLogisticsTrack(sim, faction, factory, 'coal', stations.filter((station) => station.type === 'coal'));
+  }
+
+  connectPort(sim, faction, port) {
+    if (!sim.mapData || this.logisticsTracks.has(port.id)) return 0;
+    this.removeFactory(port.id, 'port');
+    const stations = this.collectAllStations(sim).filter((station) => station.type !== 'coal' && station.type !== 'port');
+    return this.queueLogisticsTrack(sim, faction, port, 'port', stations);
+  }
+
+  queueLogisticsTrack(sim, faction, source, cargo, stations) {
+    if (this.logisticsTracks.has(source.id)) return 0;
+    const maxDistSq = this.getMaxRailRange(sim.width, sim.height) ** 2;
+    const candidates = [];
+    for (const station of stations) {
+      if (station.ownerId !== faction.id) continue;
+      const distSq = (station.x - source.x) ** 2 + (station.y - source.y) ** 2;
+      if (distSq === 0 || distSq > maxDistSq) continue;
+      const pairKey = `${source.id}->${station.key}`;
+      if (this.trackKeys.has(pairKey) || this.queuedKeys.has(pairKey)) continue;
+      candidates.push({ station, distSq, pairKey });
+    }
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    for (const { station, pairKey } of candidates) {
+      this.queuedKeys.add(pairKey);
+      this.pathQueue.push({ factoryId: source.id, ownerFactionId: faction.id, factoryX: source.x,
+        factoryY: source.y, station, cargo, pairKey });
+    }
+    return candidates.length > 0 ? 1 : 0;
+  }
+
+  refreshLogisticsRoutes(sim) {
+    const changedOwners = new Set();
+    for (const deposit of sim.resourceDeposits ?? []) {
+      if (deposit.type !== 'coal') continue;
+      const { x, y } = deposit;
+      const key = y * sim.width + x;
+      const ownerId = this.getCoalOwnerId(sim, x, y);
+      const previous = this.coalOwners.get(key) ?? 0;
+      if (ownerId === previous) continue;
+      this.coalOwners.set(key, ownerId);
+      if (previous) changedOwners.add(previous);
+      if (ownerId) changedOwners.add(ownerId);
+    }
+
+    for (const track of this.logisticsTracks.values()) {
+      if (this.getStationOwnerId(sim, track) === track.ownerFactionId) continue;
+      this.removeFactory(track.factoryId, track.cargo);
+      if (track.cargo === 'coal') changedOwners.add(track.ownerFactionId);
+      else {
+        const owner = sim.factions.get(track.ownerFactionId);
+        const port = owner?.ports.find((building) => building.id === track.factoryId);
+        if (port) this.connectPort(sim, owner, port);
+      }
+    }
+
+    if (changedOwners.size === 0) return;
+    const coalStations = this.collectAllStations(sim).filter((station) => station.type === 'coal');
+    for (const ownerId of changedOwners) {
+      const owner = sim.factions.get(ownerId);
+      for (const factory of owner?.factories ?? []) {
+        this.queueLogisticsTrack(sim, owner, factory, 'coal', coalStations);
+      }
+    }
+  }
+
+  getCoalFactoryBoost(sim, faction) {
+    let supplied = 0;
+    for (const factory of faction.factories) {
+      const track = this.logisticsTracks.get(factory.id);
+      if (track?.coalDelivered && !this.isTrackTradeBlocked(sim, track)) supplied += 1;
+    }
+    return supplied * COAL_FACTORY_BOOST;
   }
 
   /**
@@ -422,7 +526,8 @@ export class RailwayManager {
       const factories = faction.factories ?? [];
       const sources = stationType === 'capital' ? factories : [...factories, ...(faction.farms ?? [])];
       for (const factory of sources) {
-        if (this.countFactoryTracks(factory.id) >= MAX_TRACKS_PER_FACTORY) continue;
+        const cargo = factory.type === 'farm' ? 'grain' : 'industry';
+        if (this.countFactoryTracks(factory.id, cargo) >= MAX_TRACKS_PER_FACTORY) continue;
 
         const dx = stationX - factory.x;
         const dy = stationY - factory.y;
@@ -438,7 +543,7 @@ export class RailwayManager {
           ownerFactionId: faction.id,
           factoryX: factory.x,
           factoryY: factory.y,
-          cargo: factory.type === 'farm' ? 'grain' : 'industry',
+          cargo,
           station: {
             key: stKey,
             type: stationType === 'capital' ? 'capital' : 'city',
@@ -450,6 +555,8 @@ export class RailwayManager {
         enqueued += 1;
       }
     }
+    const localOwner = sim.factions.get(sim.ownerGrid?.[stationY * sim.width + stationX]);
+    for (const port of localOwner?.ports ?? []) enqueued += this.connectPort(sim, localOwner, port);
     return enqueued;
   }
 
@@ -469,9 +576,13 @@ export class RailwayManager {
       if (this.trackKeys.has(job.pairKey)) continue;
       const faction = sim.factions.get(job.ownerFactionId);
       if (!faction || faction.tileCount <= 0) continue;
-      const sources = job.cargo === 'grain' ? faction.farms : faction.factories;
+      const cargo = job.cargo ?? 'industry';
+      const sources = cargo === 'port' ? faction.ports : cargo === 'grain' ? faction.farms : faction.factories;
       if (!sources?.some((source) => source.id === job.factoryId)) continue;
-      if (this.countFactoryTracks(job.factoryId) >= MAX_TRACKS_PER_FACTORY) continue;
+      const logistics = cargo === 'coal' || cargo === 'port';
+      if (logistics) {
+        if (this.logisticsTracks.has(job.factoryId) || sim.ownerGrid?.[job.station.y * sim.width + job.station.x] !== faction.id) continue;
+      } else if (this.countFactoryTracks(job.factoryId, cargo) >= MAX_TRACKS_PER_FACTORY) continue;
 
       processed += 1;
       const path = findLandRailPath(
@@ -491,16 +602,17 @@ export class RailwayManager {
         faction.id,
         job.factoryId,
         job.station,
-        path,
+        cargo === 'coal' ? path.reverse() : path,
         sim.elapsedSeconds,
-        job.cargo
+        cargo
       );
       if (track.totalLen > maxRouteLen) continue;
 
       this.tracks.push(track);
+      if (logistics) this.logisticsTracks.set(job.factoryId, track);
       this.trackKeys.add(job.pairKey);
       this.tracksVersion += 1;
-      if (!this.isTrackTradeBlocked(sim, track)) this.spawnTrainOnTrack(track, sim.elapsedSeconds);
+      if (cargo !== 'port' && !this.isTrackTradeBlocked(sim, track)) this.spawnTrainOnTrack(track, sim.elapsedSeconds);
       created += 1;
     }
 
@@ -510,9 +622,9 @@ export class RailwayManager {
   /**
    * Usuwa tory, zakolejkowane zadania i pociągi powiązane ze zniszczoną/przejętą Fabryką.
    */
-  removeFactory(factoryId) {
+  removeFactory(factoryId, cargo = null) {
     for (let i = this.pathQueue.length - 1; i >= 0; i -= 1) {
-      if (this.pathQueue[i].factoryId === factoryId) {
+      if (this.pathQueue[i].factoryId === factoryId && (cargo === null || this.pathQueue[i].cargo === cargo)) {
         this.queuedKeys.delete(this.pathQueue[i].pairKey);
         this.pathQueue.splice(i, 1);
       }
@@ -520,7 +632,8 @@ export class RailwayManager {
 
     const removedIds = new Set();
     for (let i = this.tracks.length - 1; i >= 0; i -= 1) {
-      if (this.tracks[i].factoryId === factoryId) {
+      if (this.tracks[i].factoryId === factoryId && (cargo === null || this.tracks[i].cargo === cargo)) {
+        if (this.logisticsTracks.get(factoryId) === this.tracks[i]) this.logisticsTracks.delete(factoryId);
         removedIds.add(this.tracks[i].id);
         this.trackKeys.delete(`${factoryId}->${this.tracks[i].stationKey}`);
         this.tracks.splice(i, 1);
@@ -561,7 +674,7 @@ export class RailwayManager {
     };
   }
 
-  spawnTrainOnTrack(track, nowSec) {
+  spawnTrainOnTrack(track, nowSec, transfer = null) {
     // Maksymalnie 1 aktywny pociąg na danej linii naraz
     if (this.trains.some((tr) => tr.trackId === track.id)) return null;
     const p0 = track.points[0];
@@ -580,6 +693,7 @@ export class RailwayManager {
       y: p0.y,
       angle,
     };
+    if (transfer) train.transfer = transfer;
     this.trains.push(train);
     track.nextDispatchAt = nowSec + 16;
     return train;
@@ -611,7 +725,43 @@ export class RailwayManager {
       : track.ownerFactionId;
   }
 
-  isTrackTradeBlocked(sim, track) {
+  queuePortTransfer(sim, portId, receiverId, senderId, maritimeGold) {
+    try {
+      const track = this.logisticsTracks.get(portId);
+      if (track?.cargo !== 'port' || track.ownerFactionId !== receiverId || !(maritimeGold > 0)) return false;
+      const transfer = { senderId, gold: maritimeGold * PORT_RAIL_TRANSFER_BONUS };
+      if (this.isTrackTradeBlocked(sim, track, transfer)) return false;
+      (track.transfers ??= []).push(transfer);
+      this.dispatchPortTransfer(sim, track);
+      return true;
+    } catch (error) {
+      console.error('Nie udało się przeładować dostawy w Porcie.', error);
+      return false;
+    }
+  }
+
+  dispatchPortTransfer(sim, track) {
+    if (!track.transfers?.length || this.trains.some((train) => train.trackId === track.id)) return;
+    while (track.transfers.length > 0) {
+      const transfer = track.transfers.shift();
+      if (this.isTrackTradeBlocked(sim, track, transfer)) continue;
+      this.spawnTrainOnTrack(track, sim.elapsedSeconds, transfer);
+      return;
+    }
+  }
+
+  isTrackTradeBlocked(sim, track, transfer = null) {
+    if (track.cargo === 'coal') {
+      const factory = sim.factions.get(track.ownerFactionId)?.factories.find((source) => source.id === track.factoryId);
+      return !factory || sim.ownerGrid?.[factory.y * sim.width + factory.x] !== track.ownerFactionId ||
+        this.getCoalOwnerId(sim, track.stationX, track.stationY) !== track.ownerFactionId;
+    }
+    if (track.cargo === 'port') {
+      const port = sim.factions.get(track.ownerFactionId)?.ports.find((source) => source.id === track.factoryId);
+      return !port || sim.ownerGrid?.[port.y * sim.width + port.x] !== track.ownerFactionId ||
+        this.getStationOwnerId(sim, track) !== track.ownerFactionId ||
+        Boolean(transfer && sim.diplomacy?.isTradeBlocked?.(transfer.senderId, track.ownerFactionId));
+    }
     if (track.cargo === 'grain') {
       const farm = sim.factions.get(track.ownerFactionId)?.farms.find((source) => source.id === track.factoryId);
       if (!farm || sim.ownerGrid?.[farm.y * sim.width + farm.x] !== track.ownerFactionId) return true;
@@ -620,13 +770,16 @@ export class RailwayManager {
   }
 
   cancelBlockedTrain(sim, track, trainIndex) {
-    if (!this.isTrackTradeBlocked(sim, track)) return false;
+    if (!this.isTrackTradeBlocked(sim, track, this.trains[trainIndex].transfer)) return false;
     this.trains.splice(trainIndex, 1);
     track.nextDispatchAt = sim.elapsedSeconds + BLOCKED_TRADE_RECHECK_SEC;
     return true;
   }
 
   stopBlockedTrains(sim) {
+    for (const track of this.logisticsTracks.values()) {
+      if (track.transfers?.length) track.transfers = track.transfers.filter((transfer) => !this.isTrackTradeBlocked(sim, track, transfer));
+    }
     for (let i = this.trains.length - 1; i >= 0; i -= 1) {
       const track = this.tracks.find((t) => t.id === this.trains[i].trackId);
       if (track) this.cancelBlockedTrain(sim, track, i);
@@ -637,6 +790,7 @@ export class RailwayManager {
    * Przetwarza kolejkę A* (maks. 2/tick), aktualizuje pociągi i nalicza spokojny zysk Złota.
    */
   step(sim, tickDt, playerId) {
+    this.refreshLogisticsRoutes(sim);
     if (this.pathQueue.length > 0) {
       this.processPathQueue(sim, MAX_ASTAR_PER_TICK);
     }
@@ -646,6 +800,10 @@ export class RailwayManager {
 
     for (let i = 0; i < this.tracks.length; i += 1) {
       const track = this.tracks[i];
+      if (track.cargo === 'port') {
+        this.dispatchPortTransfer(sim, track);
+        continue;
+      }
       if (nowSec >= track.nextDispatchAt) {
         const ownerFaction = sim.factions.get(track.ownerFactionId);
         if (!ownerFaction || ownerFaction.tileCount <= 0) continue;
@@ -671,7 +829,7 @@ export class RailwayManager {
       train.distance += train.speed * movementDt * train.direction;
 
       if (train.direction === 1 && train.distance >= track.totalLen) {
-        this.handleTrainArrival(sim, track, playerId);
+        this.handleTrainArrival(sim, track, playerId, train);
         train.distance = track.totalLen;
         train.direction = -1;
       } else if (train.direction === -1 && train.distance <= 0) {
@@ -687,9 +845,22 @@ export class RailwayManager {
     }
   }
 
-  handleTrainArrival(sim, track, playerId) {
+  handleTrainArrival(sim, track, playerId, train = null) {
     const ownerFaction = sim.factions.get(track.ownerFactionId);
     if (!ownerFaction || ownerFaction.tileCount <= 0) return;
+
+    if (track.cargo === 'port') {
+      const transfer = train?.transfer;
+      if (!transfer || this.isTrackTradeBlocked(sim, track, transfer)) return;
+      ownerFaction.gold += transfer.gold;
+      sim.recordGoldEarned?.(ownerFaction, transfer.gold);
+      train.transfer = null;
+      if (ownerFaction.id === playerId) {
+        sim.pushFloatingText(track.stationX, track.stationY, `+${Math.round(transfer.gold)} z przeładunku`, '#7dd3fc');
+      }
+      return;
+    }
+    if (track.cargo === 'coal' && this.isTrackTradeBlocked(sim, track)) return;
 
     const stationOwnerId = this.getStationOwnerId(sim, track);
     const isInternational = stationOwnerId > 0 && stationOwnerId !== ownerFaction.id;
@@ -721,10 +892,14 @@ export class RailwayManager {
       workerGoldMult: mods.workerGoldMult * (1 + (cityBonuses.goldPct || 0)),
       tradeBonusMult: 1 + (cityBonuses.tradePct || 0),
       hasOwnCapital: Boolean(ownerFaction.capital),
-    }) * (sim.season?.industryIncome ?? 1);
+    }) * (sim.season?.industryIncome ?? 1) * (track.cargo === 'coal' ? COAL_TRAIN_GOLD_MULT : 1);
 
     ownerFaction.gold += goldEarned;
     sim.recordGoldEarned?.(ownerFaction, goldEarned);
+    if (track.cargo === 'coal' && !track.coalDelivered) {
+      track.coalDelivered = true;
+      sim.recomputeFactionStats?.(ownerFaction);
+    }
 
     if (isInternational && stationOwnerId > 0) {
       const partner = sim.factions.get(stationOwnerId);
@@ -740,7 +915,9 @@ export class RailwayManager {
 
     if (ownerFaction.id === playerId) {
       const color = isAllied ? '#86efac' : isInternational ? '#fde047' : '#ffe39b';
-      sim.pushFloatingText(track.stationX, track.stationY, `+${Math.round(goldEarned)}`, color);
+      const destination = track.cargo === 'coal' ? track.points.at(-1) : { x: track.stationX, y: track.stationY };
+      const label = track.cargo === 'coal' ? `+${Math.round(goldEarned)} z węgla` : `+${Math.round(goldEarned)}`;
+      sim.pushFloatingText(destination.x, destination.y, label, color);
     }
   }
 
@@ -759,6 +936,8 @@ export class RailwayManager {
         stationY: t.stationY,
         points: t.points,
         nextDispatchAt: t.nextDispatchAt,
+        ...(t.coalDelivered ? { coalDelivered: true } : {}),
+        ...(t.transfers?.length ? { transfers: t.transfers.map((transfer) => ({ ...transfer })) } : {}),
       })),
       trains: this.trains.map((tr) => ({
         id: tr.id,
@@ -770,6 +949,7 @@ export class RailwayManager {
         x: tr.x,
         y: tr.y,
         angle: tr.angle,
+        ...(tr.transfer ? { transfer: { ...tr.transfer } } : {}),
       })),
       pathQueue: this.pathQueue.map((job) => ({ ...job, station: { ...job.station } })),
     };
@@ -801,7 +981,7 @@ export class RailwayManager {
           ownerFactionId: t.ownerFactionId,
           stationKey: t.stationKey,
           stationType: t.stationType || 'city',
-          cargo: t.cargo === 'grain' ? 'grain' : 'industry',
+          cargo: RAIL_CARGOS.has(t.cargo) ? t.cargo : 'industry',
           stationX: t.stationX,
           stationY: t.stationY,
           points: t.points,
@@ -811,6 +991,9 @@ export class RailwayManager {
         };
         this.tracks.push(rec);
         this.trackKeys.add(`${t.factoryId}->${t.stationKey}`);
+        if (rec.cargo === 'coal' || rec.cargo === 'port') this.logisticsTracks.set(rec.factoryId, rec);
+        if (rec.cargo === 'coal' && t.coalDelivered === true) rec.coalDelivered = true;
+        if (rec.cargo === 'port' && Array.isArray(t.transfers)) rec.transfers = t.transfers.filter(isPortTransfer).map((transfer) => ({ ...transfer }));
       }
     }
 
@@ -818,6 +1001,7 @@ export class RailwayManager {
       for (let i = 0; i < data.trains.length; i += 1) {
         const tr = data.trains[i];
         const track = this.tracks.find((record) => record.id === tr.trackId);
+        if (track?.cargo === 'port' && tr.direction === 1 && !isPortTransfer(tr.transfer)) continue;
         this.trains.push({ ...tr, cargo: track?.cargo ?? 'industry' });
       }
     }
@@ -826,10 +1010,15 @@ export class RailwayManager {
         if (typeof job?.factoryId !== 'string' || typeof job.pairKey !== 'string' || typeof job.station?.key !== 'string' ||
             ![job.ownerFactionId, job.factoryX, job.factoryY, job.station.x, job.station.y].every(Number.isInteger) ||
             this.trackKeys.has(job.pairKey) || this.queuedKeys.has(job.pairKey)) continue;
-        this.pathQueue.push({ ...job, station: { ...job.station }, cargo: job.cargo === 'grain' ? 'grain' : 'industry' });
+        const cargo = RAIL_CARGOS.has(job.cargo) ? job.cargo : 'industry';
+        this.pathQueue.push({ ...job, station: { ...job.station }, cargo });
         this.queuedKeys.add(job.pairKey);
       }
     }
     this.tracksVersion += 1;
   }
+}
+
+function isPortTransfer(transfer) {
+  return Number.isInteger(transfer?.senderId) && transfer.senderId > 0 && Number.isFinite(transfer.gold) && transfer.gold > 0;
 }

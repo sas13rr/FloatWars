@@ -1241,6 +1241,7 @@ export class MapRenderer {
     const inRange = [];
     for (let i = 0; i < stations.length; i += 1) {
       const st = stations[i];
+      if (st.type === 'port' || st.type === 'coal') continue;
       if (citiesOnly && st.type === 'capital') continue;
       const dx = st.x - originWorldX;
       const dy = st.y - originWorldY;

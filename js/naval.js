@@ -898,6 +898,13 @@ export class NavalManager {
    */
   onPortBuilt(sim, ownerFaction, port, partnerId = null) {
     if (!sim || !sim.mapData || !port || !ownerFaction) return 0;
+    if (partnerId === null) {
+      try {
+        sim.railways?.connectPort?.(sim, ownerFaction, port);
+      } catch (error) {
+        console.error('Nie udało się podłączyć Portu do kolei.', error);
+      }
+    }
     const maxRange = this.getMaxSeaTradeRange(sim.width, sim.height);
     const maxRangeSq = maxRange * maxRange;
     const minDistSq = 24 * 24;
@@ -1476,6 +1483,10 @@ export class NavalManager {
       if (receiver.id === playerId && partnerCut >= 6) {
         sim.pushFloatingText(destX, destY, `+${partnerCut}`, '#86efac');
       }
+    }
+    if (receiver?.tileCount > 0) {
+      const portId = destEnd === 'B' ? route.portBId : route.portAId;
+      sim.railways?.queuePortTransfer?.(sim, portId, receiverId, senderId, goldEarned);
     }
   }
 

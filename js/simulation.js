@@ -1495,6 +1495,13 @@ export class GameSimulation {
         if (prevFaction?.type === 'resource_guard' && prevFaction.homeX === x && prevFaction.homeY === y) {
           this.rewardResourceCapture(nextFaction, x, y);
         }
+        if (nextFaction.ports.length > 0 && nextFaction.cities.some((city) => city.x === x && city.y === y)) {
+          try {
+            for (const port of nextFaction.ports) this.railways.connectPort(this, nextFaction, port);
+          } catch (error) {
+            console.error('Nie udało się podłączyć Portu po przejęciu Miasta.', error);
+          }
+        }
       }
     }
 
@@ -2387,7 +2394,7 @@ export class GameSimulation {
       : computeGoldPerSec(
           faction.tileCount,
           faction.workers,
-          faction.factories.length,
+          faction.factories.length + this.railways.getCoalFactoryBoost(this, faction),
           hasCap,
           mods.workerGoldMult * (1 + cityBonuses.goldPct),
           totalGrandCities,
@@ -4301,6 +4308,7 @@ export class GameSimulation {
         if (Math.abs(b.x - x) <= 2 && Math.abs(b.y - y) <= 2) {
           defender.ports.splice(i, 1);
           attacker.ports.push(b);
+          this.railways.removeFactory(b.id, 'port');
           this.naval.removePort(b.id);
           this.naval.onPortBuilt(this, attacker, b);
           statsChanged = true;
@@ -5013,6 +5021,7 @@ export class GameSimulation {
       for (let i = 0; i < victim.ports.length; i += 1) {
         // Jeśli pokonany bot miał startowy Port, a jeszcze nie trafił w ręce zdobywcy — przekaż go!
         const port = victim.ports[i];
+        this.railways.removeFactory(port.id, 'port');
         if (victim.type === 'bot' && conqueror && conqueror.tileCount > 0) {
           this.naval.removePort(port.id);
           conqueror.ports.push(port);
@@ -5427,17 +5436,19 @@ export class GameSimulation {
     this.enclaveCheckQueue.clear();
     this.enclaveSweepTick = 0;
 
+    this.railways.importState(payload.railways);
+    this.railways.refreshLogisticsRoutes(this);
     for (const fac of this.factions.values()) {
       if (fac.tileCount > fac.peakTiles) fac.peakTiles = fac.tileCount;
       this.recomputeFactionStats(fac);
       if (fac.tileCount > 0) {
         this.updateFactionLabelAnchor(fac, true);
+        for (const port of fac.ports) this.railways.connectPort(this, fac, port);
       }
     }
 
     // 3. Odtwórz dyplomację, kolej i marynarkę
     this.diplomacy.importState(payload.diplomacy);
-    this.railways.importState(payload.railways);
     this.naval.importState(payload.naval, this);
     this.importAirPatrols(payload.airPatrols);
     this.railways.stopBlockedTrains(this);
