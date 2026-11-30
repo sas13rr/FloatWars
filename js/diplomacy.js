@@ -175,17 +175,21 @@ export class DiplomacyManager {
   }
 
   breakAlliance(breakerId, targetId, nowSec) {
-    const rel = this.getRelation(breakerId, targetId);
-    if (rel.status !== 'ally') return false;
-    rel.status = 'neutral';
-    rel.allianceEndsAt = 0;
-    rel.attitude = Math.max(-100, rel.attitude - 55);
-    rel.lastProposalAt = nowSec;
-    rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 150);
-    // Zrywający sojusz otrzymuje status Zdrajcy (30s) i odwetowe embargo
-    this.markTraitor(breakerId, nowSec, TRAITOR_DURATION_SEC);
-    this.setEmbargo(targetId, breakerId, true);
-    return true;
+    try {
+      if (breakerId === targetId || !this.isAllied(breakerId, targetId, nowSec)) return false;
+      const rel = this.getRelation(breakerId, targetId);
+      rel.status = 'neutral';
+      rel.allianceEndsAt = 0;
+      rel.attitude = Math.max(-100, rel.attitude - 55);
+      rel.lastProposalAt = nowSec;
+      rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 150);
+      this.markTraitor(breakerId, nowSec);
+      this.setEmbargo(targetId, breakerId, true);
+      return true;
+    } catch (error) {
+      console.error('Nie udało się zerwać sojuszu.', error);
+      return false;
+    }
   }
 
   /**
@@ -233,7 +237,7 @@ export class DiplomacyManager {
    */
   queueOfferToPlayer(fromNationId, playerId, nowSec) {
     if (this.isAllied(fromNationId, playerId, nowSec)) return null;
-    if (this.isTraitor(playerId, nowSec)) return null;
+    if (this.isTraitor(fromNationId, nowSec) || this.isTraitor(playerId, nowSec)) return null;
     if (this.pendingOffers.length >= MAX_PENDING_OFFERS) return null;
     if (nowSec - this.lastGlobalOfferAt < GLOBAL_OFFER_COOLDOWN_SEC) return null;
     if (this.pendingOffers.some((o) => o.fromId === fromNationId && o.toId === playerId)) {
@@ -262,6 +266,9 @@ export class DiplomacyManager {
     if (idx === -1) return null;
     const [offer] = this.pendingOffers.splice(idx, 1);
     if (accept) {
+      if (this.isTraitor(offer.fromId, nowSec) || this.isTraitor(offer.toId, nowSec)) {
+        return { offer, accepted: false, reason: 'traitor' };
+      }
       this.formAlliance(offer.fromId, offer.toId, nowSec);
     } else {
       const rel = this.getRelation(offer.fromId, offer.toId);
@@ -343,11 +350,17 @@ export class DiplomacyManager {
       this.pendingOffers = data.pendingOffers.map((o) => ({ ...o }));
     }
     if (Array.isArray(data.traitorUntil)) {
-      for (let i = 0; i < data.traitorUntil.length; i += 1) {
-        const entry = data.traitorUntil[i];
-        if (Array.isArray(entry) && entry.length === 2) {
-          this.traitorUntil.set(Number(entry[0]), Number(entry[1]));
+      try {
+        for (const entry of data.traitorUntil) {
+          if (!Array.isArray(entry) || entry.length !== 2) continue;
+          const factionId = Number(entry[0]);
+          const until = Number(entry[1]);
+          if (Number.isInteger(factionId) && factionId > 0 && Number.isFinite(until) && until > 0) {
+            this.traitorUntil.set(factionId, until);
+          }
         }
+      } catch (error) {
+        console.error('Nie udało się wczytać statusu Zdrajcy.', error);
       }
     }
     if (Array.isArray(data.embargoes)) {

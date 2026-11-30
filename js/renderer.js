@@ -1562,7 +1562,7 @@ export class MapRenderer {
       const isAllied =
         isNation && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
       const isTraitor = simulation.diplomacy.isTraitor(faction.id, simulation.elapsedSeconds);
-      const nameText = isTraitor ? `☠ ${faction.name}` : faction.name;
+      const nameText = isTraitor ? `⚠ ${faction.name}` : faction.name;
       const troopText = formatTroops(faction.soldiers);
 
       // Lekkie, dynamiczne skalowanie czcionki z wielkością terytorium i przybliżeniem (bez ciężkich ramek)

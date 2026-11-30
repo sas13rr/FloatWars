@@ -24,7 +24,7 @@ import {
   validateSpawnPoint,
 } from './lobbyManager.js';
 import { canUnlockTech, getTechModifiers } from './techTree.js';
-import { DiplomacyManager } from './diplomacy.js';
+import { DiplomacyManager, TRAITOR_DURATION_SEC } from './diplomacy.js';
 import { AIController } from './aiController.js';
 import { RailwayManager } from './railways.js';
 import { NavalManager, isCoastalLandCell } from './naval.js';
@@ -93,7 +93,7 @@ BUILD_SNAP_OFFSETS.sort((a, b) => a.distanceSq - b.distanceSq);
 export const TINY_FACTION_COLLAPSE_TILES = 30;
 export const RETREAT_TROOP_LOSS_RATIO = 0.25;
 export const TRAITOR_DEFENSE_MULT = 0.5;
-export const TRAITOR_ADVANCE_SPEED_MULT = 0.72;
+export const TRAITOR_ENEMY_SPEED_MULT = 1.25;
 
 // Limity liczby budynków przeskalowane pod mapy -12% (1 bazowy + 1 za każde N pól)
 export const BUILDING_TILE_LIMIT_STEP = Object.freeze({
@@ -2167,10 +2167,10 @@ export class GameSimulation {
     if (broken) {
       this.fullOverlayDirty = true;
       this.pushEvent(
-        `☠ Zerwano sojusz z ${target.name}! Status Zdrajcy (30s, -50% obrony).`,
+        `⚠ Zerwano sojusz z ${target.name}! Status Zdrajcy (${TRAITOR_DURATION_SEC} s, −50% obrony, +25% tempa wroga).`,
         'warning'
       );
-      return { ok: true, traitorSeconds: 30 };
+      return { ok: true, traitorSeconds: TRAITOR_DURATION_SEC };
     }
     return { ok: false };
   }
@@ -2409,8 +2409,10 @@ export class GameSimulation {
     if (!res) return false;
     const nation = this.factions.get(res.offer.fromId);
     const name = nation ? nation.name : 'Nacja';
-    if (accept) {
+    if (res.accepted) {
       this.pushEvent(`Zaakceptowano 5-minutowy sojusz z: ${name}!`, 'diplomacy');
+    } else if (res.reason === 'traitor') {
+      this.pushEvent(`Nie zawarto sojuszu z ${name} — obowiązuje status Zdrajcy.`, 'info');
     } else {
       this.pushEvent(`Odrzucono propozycję sojuszu od: ${name}.`, 'info');
     }
@@ -3873,7 +3875,10 @@ export class GameSimulation {
         86,
         (15.5 + Math.sqrt(Math.max(1, attack.troopsRemaining)) * 1.26) * neutralSpeedBoost
       );
-      const pixelsPerSec = basePixelsPerSec * atkMods.frontSpeedMult;
+      const defenderIsTraitor = attack.targetOwnerId > 0 &&
+        this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
+      const pixelsPerSec = basePixelsPerSec * atkMods.frontSpeedMult *
+        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0);
       attack.stepCarry += pixelsPerSec * tickDt;
       let budget = Math.floor(attack.stepCarry);
       attack.stepCarry -= budget;
@@ -3916,7 +3921,6 @@ export class GameSimulation {
 
           const defMods = getTechModifiers(defender.techs);
           const defCityBonuses = this.getFactionCityBonuses(defender);
-          const defenderIsTraitor = this.diplomacy.isTraitor(defender.id, this.elapsedSeconds);
           const defTotalMult =
             defMods.defenseMult *
             (1 + defCityBonuses.defensePct) *
@@ -3936,9 +3940,6 @@ export class GameSimulation {
           troopCost = Math.max(defenderIsTraitor ? 1.8 : 3.2, rawDefPower / rawAtkPower);
           // Wyraźne spowolnienie wrogiego frontu o -50% do -55% w polu aktywnego Fortu lub Garnizonu
           speedCost *= fortMult > 1 ? fortInfo.slowMult : 1.16;
-          if (defenderIsTraitor) {
-            speedCost *= TRAITOR_ADVANCE_SPEED_MULT;
-          }
 
           // Widoczny ostrzał Fortu / Garnizonu, statystyki powstrzymanych wrogów i wyskakujące 🛡 -XXX
           if (fortMult > 1 && fortInfo.source) {

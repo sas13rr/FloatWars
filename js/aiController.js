@@ -497,7 +497,7 @@ export class AIController {
 
   considerNationDiplomacy(sim, nation, neighbors) {
     const nowSec = sim.elapsedSeconds;
-    if (nowSec < 45) return;
+    if (nowSec < 45 || sim.diplomacy.isTraitor(nation.id, nowSec)) return;
 
     const maxAllies = nation.personality === 'diplomatic' ? 2 : 1;
     if (sim.diplomacy.countAllies(nation.id, nowSec) >= maxAllies) return;

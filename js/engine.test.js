@@ -133,7 +133,7 @@ import {
   RETREAT_TROOP_LOSS_RATIO,
   SPAWN_SHIELD_SECONDS,
   TINY_FACTION_COLLAPSE_TILES,
-  TRAITOR_ADVANCE_SPEED_MULT,
+  TRAITOR_ENEMY_SPEED_MULT,
   TRAITOR_DEFENSE_MULT,
   VICTORY_LAND_PERCENT,
   computeBuildingCost,
@@ -2083,7 +2083,7 @@ test('Patch 5.6: Retreat 25% penalty, <30 tile instant collapse, 30s Traitor sta
   assert.equal(RETREAT_TROOP_LOSS_RATIO, 0.25);
   assert.equal(TRAITOR_DURATION_SEC, 30);
   assert.equal(TRAITOR_DEFENSE_MULT, 0.5);
-  assert.equal(TRAITOR_ADVANCE_SPEED_MULT, 0.72);
+  assert.equal(TRAITOR_ENEMY_SPEED_MULT, 1.25);
 
   const map = createSyntheticMap(140, 120, 2);
   const sim = new GameSimulation();
