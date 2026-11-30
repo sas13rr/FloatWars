@@ -345,6 +345,16 @@ export class GameSimulation {
       } finally {
         this.naval.returnMutualTransports(this, idA, idB);
       }
+    }, (idA, idB, blocked) => {
+      if (blocked) {
+        try {
+          this.railways.stopBlockedTrains(this);
+        } finally {
+          this.naval.stopBlockedTradeRoutes(this);
+        }
+      } else {
+        this.naval.reconnectTradeBetween(this, idA, idB);
+      }
     });
     this.aiController = new AIController();
     this.railways = new RailwayManager();
@@ -2180,20 +2190,20 @@ export class GameSimulation {
     if (!target || target.type !== 'nation' || target.tileCount <= 0) {
       return { ok: false, message: 'Embargo dotyczy wyłącznie aktywnych Nacji' };
     }
-    const currentlyActive = this.diplomacy.hasEmbargo(PLAYER_ID, targetId);
-    const nextState = !currentlyActive;
-    this.diplomacy.setEmbargo(PLAYER_ID, targetId, nextState);
-    if (nextState) {
+    const active = this.diplomacy.toggleEmbargo(PLAYER_ID, targetId);
+    let message;
+    if (active) {
       this.diplomacy.adjustAttitude(PLAYER_ID, targetId, -12);
-      this.pushEvent(
-        `🚫 Nałożono embargo handlowe na ${target.name} (kolej i statki zablokowane).`,
-        'warning'
-      );
+      message = `Nałożono embargo handlowe na ${target.name}. Kolej i statki handlowe są zablokowane.`;
     } else {
       this.diplomacy.adjustAttitude(PLAYER_ID, targetId, 6);
-      this.pushEvent(`✅ Zniesiono embargo handlowe wobec ${target.name}.`, 'diplomacy');
+      message = `Zniesiono embargo handlowe wobec ${target.name}.`;
+      if (this.diplomacy.isTradeBlocked(PLAYER_ID, targetId)) {
+        message += ' Handel nadal blokuje wojna lub embargo drugiej strony.';
+      }
     }
-    return { ok: true, active: nextState };
+    this.pushEvent(message, active ? 'warning' : 'diplomacy');
+    return { ok: true, active, message };
   }
 
   /**
@@ -2320,10 +2330,10 @@ export class GameSimulation {
       }
       const playerStrongEnough = player.soldiers >= target.soldiers * 0.78;
       if (rel.attitude >= -42 || playerStrongEnough || target.activeAttackCount >= 2) {
+        const wasBlocked = this.diplomacy.isTradeBlocked(PLAYER_ID, targetId);
         rel.status = 'neutral';
         rel.attitude = Math.max(-5, rel.attitude + 24);
-        this.diplomacy.setEmbargo(PLAYER_ID, targetId, false);
-        this.diplomacy.setEmbargo(targetId, PLAYER_ID, false);
+        this.diplomacy.setMutualEmbargo(PLAYER_ID, targetId, false, wasBlocked);
         this.cancelMutualAttacks(PLAYER_ID, targetId);
         this.pushEvent(`🕊 ${target.name} zgodziła się na rozejm — walki wstrzymane!`, 'diplomacy');
         return { ok: true, accepted: true };
@@ -4556,6 +4566,8 @@ export class GameSimulation {
     this.diplomacy.importState(payload.diplomacy);
     this.railways.importState(payload.railways);
     this.naval.importState(payload.naval);
+    this.railways.stopBlockedTrains(this);
+    this.naval.stopBlockedTradeRoutes(this);
     for (const transport of this.naval.transports) this.naval.returnTransportIfAllied(this, transport);
 
     // 4. Odbuduj aktywne fale ataków na bazie bieżącej granicy

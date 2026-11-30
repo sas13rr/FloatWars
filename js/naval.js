@@ -870,7 +870,7 @@ export class NavalManager {
    * Kolejkuje trasy handlu morskiego (maks. 2 A-star/tick) pomiędzy nowym Portem a pobliskimi Portami
    * (własnymi oraz przyjaznych/neutralnych Nacji, z pominięciem wrogów w stanie wojny).
    */
-  onPortBuilt(sim, ownerFaction, port) {
+  onPortBuilt(sim, ownerFaction, port, partnerId = null) {
     if (!sim || !sim.mapData || !port || !ownerFaction) return 0;
     const maxRange = this.getMaxSeaTradeRange(sim.width, sim.height);
     const maxRangeSq = maxRange * maxRange;
@@ -882,6 +882,7 @@ export class NavalManager {
     for (let i = 0; i < allPorts.length; i += 1) {
       const other = allPorts[i];
       if (other.port.id === port.id) continue;
+      if (partnerId !== null && other.ownerId !== partnerId) continue;
 
       const dx = other.port.x - port.x;
       const dy = other.port.y - port.y;
@@ -927,6 +928,27 @@ export class NavalManager {
     }
 
     return enqueued;
+  }
+
+  removeTradeRouteAt(index) {
+    const [route] = this.tradeRoutes.splice(index, 1);
+    this.routeKeys.delete(route.pairKey);
+    for (let i = this.tradeShips.length - 1; i >= 0; i -= 1) {
+      if (this.tradeShips[i].routeId === route.id) this.tradeShips.splice(i, 1);
+    }
+  }
+
+  stopBlockedTradeRoutes(sim) {
+    for (let i = this.tradeRoutes.length - 1; i >= 0; i -= 1) {
+      const route = this.tradeRoutes[i];
+      if (sim.diplomacy?.isTradeBlocked?.(route.ownerAId, route.ownerBId)) this.removeTradeRouteAt(i);
+    }
+  }
+
+  reconnectTradeBetween(sim, idA, idB) {
+    const faction = sim.factions.get(idA);
+    if (!faction || faction.tileCount <= 0) return;
+    for (const port of faction.ports || []) this.onPortBuilt(sim, faction, port, idB);
   }
 
   removePort(portId) {
@@ -1133,20 +1155,8 @@ export class NavalManager {
         facA.ports?.some((p) => p.id === route.portAId) &&
         facB.ports?.some((p) => p.id === route.portBId);
 
-      const tradeBlocked =
-        validPorts &&
-        facA.id !== facB.id &&
-        sim.diplomacy?.isTradeBlocked?.(facA.id, facB.id);
-
-      if (!validPorts || tradeBlocked) {
-        const rid = route.id;
-        this.routeKeys.delete(route.pairKey);
-        this.tradeRoutes.splice(i, 1);
-        for (let s = this.tradeShips.length - 1; s >= 0; s -= 1) {
-          if (this.tradeShips[s].routeId === rid) {
-            this.tradeShips.splice(s, 1);
-          }
-        }
+      if (!validPorts || sim.diplomacy?.isTradeBlocked?.(route.ownerAId, route.ownerBId)) {
+        this.removeTradeRouteAt(i);
         continue;
       }
 
@@ -1195,6 +1205,7 @@ export class NavalManager {
     if (!sender || sender.tileCount <= 0) return;
 
     const isInternational = receiverId !== senderId;
+    if (isInternational && sim.diplomacy?.isTradeBlocked?.(senderId, receiverId)) return;
     const isAllied =
       isInternational && sim.diplomacy.isAllied(senderId, receiverId, sim.elapsedSeconds);
     const mods = getTechModifiers(sender.techs);

@@ -504,11 +504,15 @@ export class GameHud {
     this.dipEmbargoBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.openDiplomacyNationId == null || !this.callbacks.onToggleEmbargo) return;
-      const res = this.callbacks.onToggleEmbargo(this.openDiplomacyNationId);
-      if (res?.message) {
-        this.setDiplomacyFeedback(res.message, res.ok && !res.active ? 'ok' : 'warn');
+      try {
+        const res = this.callbacks.onToggleEmbargo(this.openDiplomacyNationId);
+        if (res?.message) {
+          this.setDiplomacyFeedback(res.message, res.ok && !res.active ? 'ok' : 'warn');
+        }
+        if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
+      } catch (error) {
+        console.error('Nie udało się przełączyć embarga.', error);
       }
-      if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
     });
 
     const qcBindings = [
@@ -1087,8 +1091,12 @@ export class GameHud {
       const hasEmbargo = sim.diplomacy.hasEmbargo(PLAYER_ID, nation.id);
       this.dipEmbargoBtn.setAttribute('aria-pressed', hasEmbargo ? 'true' : 'false');
       this.dipEmbargoBtn.classList.toggle('is-active', hasEmbargo);
-      this.dipEmbargoBtn.disabled = isAllied;
       this.dipEmbargoBtn.textContent = hasEmbargo ? '🚫 Embargo wł.' : '🚫 Embargo';
+      this.dipEmbargoBtn.title = rel.status === 'war'
+        ? 'Wojna blokuje handel także po zniesieniu embarga.'
+        : sim.diplomacy.hasEmbargo(nation.id, PLAYER_ID)
+          ? 'Handel blokuje również embargo drugiej strony.'
+          : 'Blokuje pociągi i statki handlowe między wami.';
     }
 
     if (this.dipQcAttackBtn && typeof sim.findSuggestedCoopTarget === 'function') {

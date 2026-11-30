@@ -13,6 +13,7 @@ export const RAIL_GRID_STEP = 4;
 export const MAX_TRACKS_PER_FACTORY = 3;
 export const MAX_ASTAR_PER_TICK = 2;
 export const MIN_RAIL_DIST = 18;
+const BLOCKED_TRADE_RECHECK_SEC = 4;
 
 /**
  * Lekki Min-Heap do szybkiego A* bez sortowania tablicy w pętli.
@@ -490,7 +491,7 @@ export class RailwayManager {
       this.tracks.push(track);
       this.trackKeys.add(job.pairKey);
       this.tracksVersion += 1;
-      this.spawnTrainOnTrack(track, sim.elapsedSeconds);
+      if (!this.isTrackTradeBlocked(sim, track)) this.spawnTrainOnTrack(track, sim.elapsedSeconds);
       created += 1;
     }
 
@@ -593,6 +594,30 @@ export class RailwayManager {
     };
   }
 
+  getStationOwnerId(sim, track) {
+    return sim.ownerGrid
+      ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
+      : track.ownerFactionId;
+  }
+
+  isTrackTradeBlocked(sim, track) {
+    return sim.diplomacy?.isTradeBlocked?.(track.ownerFactionId, this.getStationOwnerId(sim, track));
+  }
+
+  cancelBlockedTrain(sim, track, trainIndex) {
+    if (!this.isTrackTradeBlocked(sim, track)) return false;
+    this.trains.splice(trainIndex, 1);
+    track.nextDispatchAt = sim.elapsedSeconds + BLOCKED_TRADE_RECHECK_SEC;
+    return true;
+  }
+
+  stopBlockedTrains(sim) {
+    for (let i = this.trains.length - 1; i >= 0; i -= 1) {
+      const track = this.tracks.find((t) => t.id === this.trains[i].trackId);
+      if (track) this.cancelBlockedTrain(sim, track, i);
+    }
+  }
+
   /**
    * Przetwarza kolejkę A* (maks. 2/tick), aktualizuje pociągi i nalicza spokojny zysk Złota.
    */
@@ -609,15 +634,8 @@ export class RailwayManager {
       if (nowSec >= track.nextDispatchAt) {
         const ownerFaction = sim.factions.get(track.ownerFactionId);
         if (!ownerFaction || ownerFaction.tileCount <= 0) continue;
-        const stationOwnerId = sim.ownerGrid
-          ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
-          : ownerFaction.id;
-        if (
-          stationOwnerId > 0 &&
-          stationOwnerId !== ownerFaction.id &&
-          sim.diplomacy?.isTradeBlocked?.(ownerFaction.id, stationOwnerId)
-        ) {
-          track.nextDispatchAt = nowSec + 4.0;
+        if (this.isTrackTradeBlocked(sim, track)) {
+          track.nextDispatchAt = nowSec + BLOCKED_TRADE_RECHECK_SEC;
           continue;
         }
         this.spawnTrainOnTrack(track, nowSec);
@@ -632,18 +650,7 @@ export class RailwayManager {
         continue;
       }
 
-      const stationOwnerId = sim.ownerGrid
-        ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
-        : track.ownerFactionId;
-      if (
-        stationOwnerId > 0 &&
-        stationOwnerId !== track.ownerFactionId &&
-        sim.diplomacy?.isTradeBlocked?.(track.ownerFactionId, stationOwnerId)
-      ) {
-        this.trains.splice(i, 1);
-        track.nextDispatchAt = nowSec + 4.0;
-        continue;
-      }
+      if (this.cancelBlockedTrain(sim, track, i)) continue;
 
       train.distance += train.speed * tickDt * train.direction;
 
@@ -668,9 +675,7 @@ export class RailwayManager {
     const ownerFaction = sim.factions.get(track.ownerFactionId);
     if (!ownerFaction || ownerFaction.tileCount <= 0) return;
 
-    const stationOwnerId = sim.ownerGrid
-      ? sim.ownerGrid[Math.floor(track.stationY) * sim.width + Math.floor(track.stationX)]
-      : ownerFaction.id;
+    const stationOwnerId = this.getStationOwnerId(sim, track);
     const isInternational = stationOwnerId > 0 && stationOwnerId !== ownerFaction.id;
     if (isInternational && sim.diplomacy?.isTradeBlocked?.(ownerFaction.id, stationOwnerId)) {
       return;

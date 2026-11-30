@@ -25,8 +25,9 @@ export function formatAllianceTimer(seconds) {
 }
 
 export class DiplomacyManager {
-  constructor(onAllianceFormed = null) {
+  constructor(onAllianceFormed = null, onTradeBlockadeChanged = null) {
     this.onAllianceFormed = onAllianceFormed;
+    this.onTradeBlockadeChanged = onTradeBlockadeChanged;
     /** @type {Map<string, { status: 'neutral' | 'ally' | 'war', attitude: number, allianceEndsAt: number, lastGiftAt: number, lastProposalAt: number, rejectedUntil: number }>} */
     this.relations = new Map();
     /** @type {Array<{ id: number, fromId: number, toId: number, expiresAt: number }>} */
@@ -88,15 +89,36 @@ export class DiplomacyManager {
 
   // --- Embargo handlowe (pociągi + statki handlowe) ---
 
-  setEmbargo(fromId, targetId, active) {
+  setEmbargo(fromId, targetId, active, notify = true) {
     if (!fromId || !targetId || fromId === targetId) return false;
+    const wasBlocked = notify && this.isTradeBlocked(fromId, targetId);
     const key = `${fromId}->${targetId}`;
     if (active) {
       this.embargoes.set(key, true);
-      return true;
+    } else {
+      this.embargoes.delete(key);
     }
-    this.embargoes.delete(key);
-    return false;
+    if (notify) this.notifyTradeBlockadeChanged(fromId, targetId, wasBlocked);
+    return Boolean(active);
+  }
+
+  toggleEmbargo(fromId, targetId) {
+    return this.setEmbargo(fromId, targetId, !this.hasEmbargo(fromId, targetId));
+  }
+
+  setMutualEmbargo(idA, idB, active, wasBlocked) {
+    this.setEmbargo(idA, idB, active, false);
+    this.setEmbargo(idB, idA, active, false);
+    this.notifyTradeBlockadeChanged(idA, idB, wasBlocked);
+  }
+
+  notifyTradeBlockadeChanged(idA, idB, wasBlocked) {
+    try {
+      const blocked = this.isTradeBlocked(idA, idB);
+      if (blocked !== wasBlocked) this.onTradeBlockadeChanged?.(idA, idB, blocked);
+    } catch (error) {
+      console.error('Nie udało się zaktualizować blokady handlu.', error);
+    }
   }
 
   hasEmbargo(fromId, targetId) {
@@ -139,14 +161,14 @@ export class DiplomacyManager {
 
   markWar(idA, idB, nowSec) {
     if (this.isAllied(idA, idB, nowSec)) return;
+    const wasBlocked = this.isTradeBlocked(idA, idB);
     const rel = this.getRelation(idA, idB);
     rel.status = 'war';
     rel.allianceEndsAt = 0;
     rel.attitude = Math.max(-100, rel.attitude - 35);
     rel.lastProposalAt = nowSec;
     // Wojna automatycznie nakłada wzajemne embargo
-    this.setEmbargo(idA, idB, true);
-    this.setEmbargo(idB, idA, true);
+    this.setMutualEmbargo(idA, idB, true, wasBlocked);
   }
 
   adjustAttitude(idA, idB, delta) {
@@ -156,13 +178,13 @@ export class DiplomacyManager {
   }
 
   formAlliance(idA, idB, nowSec) {
+    const wasBlocked = this.isTradeBlocked(idA, idB);
     const rel = this.getRelation(idA, idB);
     rel.status = 'ally';
     rel.allianceEndsAt = nowSec + ALLIANCE_DURATION_SEC;
     rel.attitude = Math.min(100, Math.max(45, rel.attitude + 22));
     // Zawarcie sojuszu znosi wzajemne embargo
-    this.setEmbargo(idA, idB, false);
-    this.setEmbargo(idB, idA, false);
+    this.setMutualEmbargo(idA, idB, false, wasBlocked);
     this.pendingOffers = this.pendingOffers.filter(
       (o) => !((o.fromId === idA && o.toId === idB) || (o.fromId === idB && o.toId === idA))
     );
