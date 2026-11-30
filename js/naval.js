@@ -1154,6 +1154,33 @@ export class NavalManager {
     }
   }
 
+  isHostileShipForPatrol(sim, patrolOwnerId, shipOwnerId) {
+    return shipOwnerId > 0 && shipOwnerId !== patrolOwnerId &&
+      !sim.diplomacy.isAllied(patrolOwnerId, shipOwnerId, sim.elapsedSeconds);
+  }
+
+  findPatrolTransport(sim, ownerId, x, y, radius) {
+    let nearest = null;
+    let nearestDistSq = radius ** 2;
+    for (const transport of this.transports) {
+      if (!this.isHostileShipForPatrol(sim, ownerId, transport.ownerId) ||
+          !(sim.factions.get(transport.ownerId)?.tileCount > 0)) continue;
+      const distSq = (transport.x - x) ** 2 + (transport.y - y) ** 2;
+      if (distSq <= nearestDistSq) {
+        nearest = transport;
+        nearestDistSq = distSq;
+      }
+    }
+    return nearest;
+  }
+
+  sinkPatrolTransport(transport) {
+    const index = this.transports.indexOf(transport);
+    if (index < 0) return false;
+    this.transports.splice(index, 1);
+    return true;
+  }
+
   stepTradeShips(sim, tickDt, playerId) {
     if (this.tradeRoutes.length === 0) return;
     const nowSec = sim.elapsedSeconds;

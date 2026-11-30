@@ -2032,7 +2032,7 @@ body[data-state='running'] .hud-bottom-left {
 .fw-dock-top {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(78px, auto) repeat(8, minmax(0, 1fr));
+  grid-template-columns: minmax(78px, auto) repeat(9, minmax(0, 1fr));
   gap: 5px;
   align-items: stretch;
 }
@@ -2732,6 +2732,11 @@ body[data-state='running'] .hud-bottom-left {
 
 .diplomacy-popover[hidden] {
   display: none;
+}
+
+.air-patrol-popover {
+  width: min(230px, calc(100vw - 20px));
+  pointer-events: auto;
 }
 
 .dip-header {

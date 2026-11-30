@@ -4,6 +4,7 @@ import {
   drawResourceBuilding25D,
   drawFort25D,
   drawMilitaryBase25D,
+  drawAirbase25D,
   drawGrandCity25D,
   drawHandshakeBadge25D,
   drawLandmark25D,
@@ -20,6 +21,7 @@ import {
   MILITARY_BASE_MIN_DIST,
   MILITARY_BASE_RADIUS,
   MINE_BLAST_RADIUS,
+  PATROL_RADIUS,
   PLAYER_ID,
   formatTroops,
 } from './simulation.js';
@@ -406,7 +408,7 @@ export class MapRenderer {
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
    *   animTimeSec?: number,
-   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase',
+   *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase',
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
    */
@@ -499,6 +501,7 @@ export class MapRenderer {
       this.drawFortRangeCirclesLayer(ctx, simulation, camera, viewBounds, animTimeSec);
       this.drawTrainsLayer(ctx, simulation, camera, viewBounds);
       this.drawNavalLayer(ctx, simulation, camera, animTimeSec, viewBounds);
+      this.drawAirPatrolsLayer(ctx, simulation, camera, viewBounds);
     }
 
     // 6. Warstwa historycznych lokacji mapy + stref ochronnych (w COUNTDOWN) + obiekty 2.5D
@@ -1574,6 +1577,12 @@ export class MapRenderer {
         drawMilitaryBase25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec);
       }
 
+      for (const base of faction.airbases) {
+        if (!inView(base.x, base.y)) continue;
+        const pos = camera.worldToScreen(base.x, base.y);
+        drawAirbase25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec);
+      }
+
       // Fabryki 2.5D (z animowanym dymem z kominów)
       const factories = faction.factories || [];
       for (let i = 0; i < factories.length; i += 1) {
@@ -1891,6 +1900,70 @@ export class MapRenderer {
     }
 
     ctx.restore();
+  }
+
+  drawAirPatrolsLayer(ctx, simulation, camera, viewBounds) {
+    if (simulation.airPatrols.length === 0) return;
+    ctx.save();
+    try {
+      const { minX, maxX, minY, maxY } = viewBounds;
+      const inView = (x, y, margin = 0) => x >= minX - margin && x <= maxX + margin &&
+        y >= minY - margin && y <= maxY + margin;
+
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([6, 5]);
+      for (const plane of simulation.airPatrols) {
+        if (plane.ownerId !== PLAYER_ID || plane.mode === 'returning' ||
+            !inView(plane.targetX, plane.targetY, PATROL_RADIUS)) continue;
+        const center = camera.worldToScreen(plane.targetX, plane.targetY);
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, PATROL_RADIUS * camera.zoom, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      for (const plane of simulation.airPatrols) {
+        if (!inView(plane.x, plane.y)) continue;
+        const pos = camera.worldToScreen(plane.x, plane.y);
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(plane.angle);
+        ctx.beginPath();
+        ctx.moveTo(9, 0);
+        ctx.lineTo(1, -2);
+        ctx.lineTo(-4, -8);
+        ctx.lineTo(-6, -8);
+        ctx.lineTo(-4, -2);
+        ctx.lineTo(-8, -3);
+        ctx.lineTo(-8, 3);
+        ctx.lineTo(-4, 2);
+        ctx.lineTo(-6, 8);
+        ctx.lineTo(-4, 8);
+        ctx.lineTo(1, 2);
+        ctx.closePath();
+        ctx.fillStyle = plane.ownerId === PLAYER_ID ? '#e0f2fe' : simulation.factions.get(plane.ownerId)?.colorHex ?? '#e0f2fe';
+        ctx.strokeStyle = '#172c42';
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.strokeStyle = '#ffb55e';
+      const naval = simulation.naval;
+      for (const ship of [...naval.transports, ...naval.tradeShips]) {
+        const ownerId = ship.ownerId ?? ship.ownerFactionId;
+        if (!inView(ship.x, ship.y) || !simulation.isShipDetectedByPatrol(PLAYER_ID, ownerId, ship.x, ship.y)) continue;
+        const pos = camera.worldToScreen(ship.x, ship.y);
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, 13, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować patroli lotniczych.', error);
+    } finally {
+      ctx.restore();
+    }
   }
 
   drawMinesLayer(ctx, simulation, camera, viewBounds) {

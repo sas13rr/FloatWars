@@ -269,6 +269,12 @@ class FloatWarsApp {
       onSpeedBadgeClick: () => this.openEscapeModal(),
       onStepSoloSpeed: (delta, wrap = false) => this.stepSoloSpeed(delta, wrap),
       onTogglePlacement: (mode) => this.togglePlacementMode(mode),
+      onDispatchAirPatrol: (x, y) => {
+        const result = this.simulation.launchAirPatrol(PLAYER_ID, x, y);
+        this.hud.sync(this.simulation, this.placementMode, true);
+        this.needsRender = true;
+        return result;
+      },
       onCancelPlacement: () => this.setPlacementMode('none'),
       onArmyPercentChange: (pct) => this.setArmySendPercent(pct),
       onSoldierRatioChange: (ratio) => this.setSoldierRatio(ratio),
@@ -328,7 +334,7 @@ class FloatWarsApp {
     /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
     this.state = 'menu';
     this.matchState = 'MENU';
-    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase'} */
+    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase'} */
     this.placementMode = 'none';
     this.isEscapeModalOpen = false;
     this.selectedMapId = DEFAULT_MAP_ID;
@@ -532,7 +538,7 @@ class FloatWarsApp {
   }
 
   /**
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase'} mode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase'} mode
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
@@ -573,7 +579,8 @@ class FloatWarsApp {
       targetMode === 'farm' ||
       targetMode === 'port' ||
       targetMode === 'mine' ||
-      targetMode === 'militaryBase'
+      targetMode === 'militaryBase' ||
+      targetMode === 'airbase'
     ) {
       const normMode = targetMode === 'farm' ? 'factory' : targetMode;
       if (normMode === 'port' && !canBuildPort(player.techs)) {
@@ -2048,6 +2055,7 @@ class FloatWarsApp {
           port: 'Port (na wybrzeżu)',
           mine: 'Minę',
           militaryBase: 'Bazę wojskową',
+          airbase: 'Lotnisko',
           capital: 'Stolicę',
         };
         this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;
@@ -2253,7 +2261,9 @@ class FloatWarsApp {
     const worldPos = this.camera.screenToWorld(local.x, local.y);
     const faction = this.simulation.getFactionAt(worldPos.x, worldPos.y);
 
-    if (faction && faction.type === 'nation') {
+    if (faction?.id === PLAYER_ID) {
+      this.hud.openAirPatrol(worldPos, clientX, clientY, this.simulation);
+    } else if (faction?.type === 'nation') {
       this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation);
     } else {
       this.hud.closeDiplomacy();

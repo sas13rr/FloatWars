@@ -423,6 +423,34 @@ export function drawPort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec 
   return 11;
 }
 
+export function drawAirbase25D(ctx, cx, cy, u, ownerColor, animTimeSec) {
+  ctx.save();
+  try {
+    const rect = (x, y, w, h, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(cx + x * u), Math.round(cy + y * u), Math.round(w * u), Math.round(h * u));
+    };
+
+    drawStonePlinth(ctx, cx, cy, u, 8, false);
+    rect(-8, -4, 16, 5, '#39424c');
+    rect(-7, -4, 14, 3, '#586574');
+    for (let x = -6; x <= 5; x += 3) rect(x, -3, 2, 1, '#e5e9d8');
+    rect(-7, -9, 8, 5, '#2e3f50');
+    rect(-6, -8, 5, 3, '#8eacc2');
+    rect(-6, -9, 6, 1, '#bbd7e5');
+    rect(-5, -7, 3, 2, '#35516a');
+    rect(3, -11, 3, 7, '#c2c8ce');
+    rect(5, -10, 1, 6, '#758092');
+    rect(2, -13, 5, 3, '#305b73');
+    rect(3, -13, 3, 1, '#8ce4ff');
+    drawAnimatedPennant(ctx, Math.round(cx + 6 * u), Math.round(cy - 5 * u), Math.max(1, u * 0.72), ownerColor, animTimeSec);
+  } catch (error) {
+    console.error('Nie udało się narysować Lotniska.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
 /**
  * Fabryka 2.5D FloatWars (hala przemysłowa z dachem szedowym, rozświetlonymi oknami,
  * dwoma kominami i subtelnym animowanym dymkiem).

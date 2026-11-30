@@ -58,6 +58,13 @@ export const MILITARY_BASE_MIN_DIST = 15;
 export const MILITARY_BASE_RADIUS = 40;
 const MILITARY_BASE_BONUS = 0.10;
 const MILITARY_BASE_MAX_STACK = 2;
+const AIRBASE_COST = 14000;
+const AIRBASE_LIMIT = 2;
+const AIRBASE_MAX_PLANES = 3;
+export const PATROL_RADIUS = 30;
+const PATROL_SINK_CHANCE = 0.20;
+const PLANE_UPKEEP_PER_SEC = 1;
+const PLANE_SPEED = 55;
 const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
   {
@@ -385,6 +392,7 @@ export class GameSimulation {
 
     this.factions = new Map();
     this.attacks = [];
+    this.airPatrols = [];
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
@@ -550,6 +558,7 @@ export class GameSimulation {
 
     this.factions.clear();
     this.attacks = [];
+    this.airPatrols = [];
     this.events = [];
     this.floatingTexts = [];
     this.combatTracers = [];
@@ -867,6 +876,7 @@ export class GameSimulation {
       grandCities: [],
       forts: [],
       militaryBases: [],
+      airbases: [],
       factories,
       farms: factories, // alias kompatybilności
       ports: [],
@@ -1718,6 +1728,7 @@ export class GameSimulation {
       faction.grandCities,
       faction.forts,
       faction.militaryBases,
+      faction.airbases,
       faction.factories,
       faction.ports,
     ];
@@ -1918,6 +1929,7 @@ export class GameSimulation {
 
   getBuildingCostForFaction(faction, type) {
     if (type === 'mine') return MINE_COST;
+    if (type === 'airbase') return AIRBASE_COST;
     if (type === 'militaryBase') return MILITARY_BASE_COST;
     const normType = type === 'farm' ? 'factory' : type;
     if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
@@ -1929,6 +1941,7 @@ export class GameSimulation {
 
   getBuildingLimitForFaction(faction, type) {
     if (type === 'mine') return faction?.id === PLAYER_ID ? MAX_MINES_PER_FACTION : 0;
+    if (type === 'airbase') return AIRBASE_LIMIT;
     if (type === 'militaryBase') return MILITARY_BASE_LIMIT;
     if (!faction) return 1;
     return computeBuildingLimit(type, faction.tileCount);
@@ -1936,6 +1949,7 @@ export class GameSimulation {
 
   getBuildingCountForFaction(faction, type) {
     if (!faction) return 0;
+    if (type === 'airbase') return faction.airbases.length;
     if (type === 'militaryBase') return faction.militaryBases.length;
     if (type === 'mine') {
       let count = 0;
@@ -3296,6 +3310,130 @@ export class GameSimulation {
     return { canBuildAirfield: hasBase, canBuildDefenseShips: hasBase };
   }
 
+  getPatrolDispatch(factionId, gridX, gridY) {
+    const x = Math.floor(gridX);
+    const y = Math.floor(gridY);
+    const faction = this.factions.get(factionId);
+    if (!this.active || this.matchResult !== 'none' || !faction || this.getFactionAt(x, y)?.id !== factionId) {
+      return { ok: false, message: 'Wskaż punkt na własnym terenie' };
+    }
+
+    const airbases = faction.airbases.filter((base) => this.getFactionAt(base.x, base.y)?.id === factionId);
+    if (airbases.length === 0) return { ok: false, message: 'Zbuduj Lotnisko' };
+    if (faction.gold <= 0) return { ok: false, message: 'Brak złota na utrzymanie patrolu' };
+    let nearest = null;
+    let nearestDistSq = Infinity;
+    for (const base of airbases) {
+      const activePlanes = this.airPatrols.filter((plane) => plane.airbaseId === base.id).length;
+      if (activePlanes >= AIRBASE_MAX_PLANES) continue;
+      const distSq = (base.x - x) ** 2 + (base.y - y) ** 2;
+      if (distSq < nearestDistSq) {
+        nearest = base;
+        nearestDistSq = distSq;
+      }
+    }
+    if (!nearest) return { ok: false, message: 'Wszystkie samoloty są w locie' };
+    return { ok: true, base: nearest, x, y };
+  }
+
+  launchAirPatrol(factionId, gridX, gridY) {
+    try {
+      const dispatch = this.getPatrolDispatch(factionId, gridX, gridY);
+      if (!dispatch.ok) return dispatch;
+      const { base, x, y } = dispatch;
+      const phase = Math.atan2(base.y - y, base.x - x);
+      const plane = {
+        ownerId: factionId, airbaseId: base.id, targetX: x, targetY: y,
+        x: base.x, y: base.y, phase, angle: 0, scanElapsed: 0, mode: 'outbound',
+      };
+      this.airPatrols.push(plane);
+      return { ok: true, plane };
+    } catch (error) {
+      console.error('Nie udało się wysłać patrolu.', error);
+      return { ok: false, message: 'Nie udało się wysłać patrolu' };
+    }
+  }
+
+  moveAirPatrolToward(plane, x, y, maxDistance) {
+    const dx = x - plane.x;
+    const dy = y - plane.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > 0) plane.angle = Math.atan2(dy, dx);
+    if (distance <= maxDistance) {
+      plane.x = x;
+      plane.y = y;
+      return true;
+    }
+    plane.x += dx * maxDistance / distance;
+    plane.y += dy * maxDistance / distance;
+    return false;
+  }
+
+  stepAirPatrols(tickDt) {
+    const upkeep = PLANE_UPKEEP_PER_SEC * tickDt;
+    const travel = PLANE_SPEED * tickDt;
+    for (let i = this.airPatrols.length - 1; i >= 0; i -= 1) {
+      const plane = this.airPatrols[i];
+      const faction = this.factions.get(plane.ownerId);
+      const base = faction?.airbases.find((airbase) => airbase.id === plane.airbaseId);
+      if (!base || this.getFactionAt(base.x, base.y)?.id !== plane.ownerId) {
+        this.airPatrols.splice(i, 1);
+        continue;
+      }
+
+      if (plane.mode !== 'returning') {
+        if (faction.gold < upkeep) plane.mode = 'returning';
+        else faction.gold -= upkeep;
+      }
+      if (plane.mode === 'returning') {
+        if (this.moveAirPatrolToward(plane, base.x, base.y, travel)) this.airPatrols.splice(i, 1);
+        continue;
+      }
+
+      if (plane.mode === 'outbound') {
+        const x = plane.targetX + Math.cos(plane.phase) * PATROL_RADIUS;
+        const y = plane.targetY + Math.sin(plane.phase) * PATROL_RADIUS;
+        if (this.moveAirPatrolToward(plane, x, y, travel)) plane.mode = 'patrolling';
+        continue;
+      }
+
+      plane.phase = (plane.phase + travel / PATROL_RADIUS) % (2 * Math.PI);
+      plane.x = plane.targetX + Math.cos(plane.phase) * PATROL_RADIUS;
+      plane.y = plane.targetY + Math.sin(plane.phase) * PATROL_RADIUS;
+      plane.angle = plane.phase + Math.PI / 2;
+      plane.scanElapsed += tickDt;
+      if (plane.scanElapsed + 1e-9 < 1) continue;
+      plane.scanElapsed = Math.max(0, plane.scanElapsed - 1);
+
+      const transport = this.naval.findPatrolTransport(this, plane.ownerId, plane.targetX, plane.targetY, PATROL_RADIUS);
+      if (!transport || this.rng() >= PATROL_SINK_CHANCE || !this.naval.sinkPatrolTransport(transport)) continue;
+      if (plane.ownerId === PLAYER_ID) this.pushEvent('✈ Patrol zatopił wrogi desant!', 'info');
+      if (transport.ownerId === PLAYER_ID) this.pushEvent('✈ Wrogi patrol zatopił twój desant!', 'warning');
+    }
+  }
+
+  isShipDetectedByPatrol(observerId, shipOwnerId, x, y) {
+    return this.airPatrols.some((plane) => plane.ownerId === observerId && plane.mode === 'patrolling' &&
+      (x - plane.targetX) ** 2 + (y - plane.targetY) ** 2 <= PATROL_RADIUS ** 2) &&
+      this.naval.isHostileShipForPatrol(this, observerId, shipOwnerId);
+  }
+
+  importAirPatrols(records) {
+    this.airPatrols = [];
+    if (!Array.isArray(records)) return;
+    for (const plane of records) {
+      const faction = this.factions.get(plane?.ownerId);
+      const base = faction?.airbases.find((airbase) => airbase.id === plane.airbaseId);
+      if (!base || this.getFactionAt(base.x, base.y)?.id !== plane.ownerId ||
+          !['outbound', 'patrolling', 'returning'].includes(plane.mode) ||
+          ![plane.x, plane.y, plane.targetX, plane.targetY, plane.angle, plane.phase, plane.scanElapsed].every(Number.isFinite) ||
+          plane.targetX < 0 || plane.targetX >= this.width || plane.targetY < 0 || plane.targetY >= this.height ||
+          plane.scanElapsed < 0 || plane.scanElapsed >= 1) continue;
+      if (this.airPatrols.filter((active) => active.airbaseId === base.id).length >= AIRBASE_MAX_PLANES) continue;
+      this.airPatrols.push({ ...plane });
+    }
+  }
+
   getMilitaryBaseFrontBonus(faction, { x, y }) {
     const radiusSq = MILITARY_BASE_RADIUS ** 2;
     const count = this.getActiveMilitaryBases(faction).filter((base) =>
@@ -3368,6 +3506,9 @@ export class GameSimulation {
       if (owner.militaryBases.some((base) => (gx - base.x) ** 2 + (gy - base.y) ** 2 < MILITARY_BASE_MIN_DIST ** 2)) {
         return { ok: false, message: 'Zbyt blisko Bazy wojskowej', requiredDist: MILITARY_BASE_MIN_DIST };
       }
+      if (owner.airbases.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko Lotniska', requiredDist: otherDist };
+      }
       return null;
     };
 
@@ -3437,11 +3578,15 @@ export class GameSimulation {
       }
       const isCapital = type === 'capital';
       const isMilitaryBase = type === 'militaryBase';
-      if (!isCapital && !isMilitaryBase && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
+      const isAirbase = type === 'airbase';
+      if (!isCapital && !isMilitaryBase && !isAirbase && !Object.hasOwn(BUILDING_BASE_COSTS, type)) {
         return { ok: false, message: 'Nieznany typ budynku' };
       }
       if (isMilitaryBase && !getTechModifiers(faction.techs).canBuildMilitaryBase) {
         return { ok: false, reason: 'tech-locked', message: 'Odblokuj „Militaryzację” w Badaniach [T]' };
+      }
+      if (isAirbase && !this.getMilitaryBaseUnlocks(faction).canBuildAirfield) {
+        return { ok: false, reason: 'requires-military-base', message: 'Lotnisko wymaga Bazy wojskowej' };
       }
       if (type === 'port' && !faction.techs.has('naval_ports')) {
         return {
@@ -3552,6 +3697,13 @@ export class GameSimulation {
       if (factionId === PLAYER_ID) {
         this.stats.buildingsBuilt += 1;
         this.pushEvent('Zbudowano Bazę wojskową.', 'city');
+      }
+    } else if (type === 'airbase') {
+      record.name = 'Lotnisko';
+      faction.airbases.push(record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        this.pushEvent('Zbudowano Lotnisko. Wybierz „Patrol tutaj” na własnym terenie.', 'city');
       }
     } else if (type === 'factory') {
       record.name = `Fabryka #${faction.factories.length + 1}`;
@@ -3843,6 +3995,14 @@ export class GameSimulation {
   handleBuildingCaptureAt(x, y, attacker, defender) {
     let statsChanged = false;
 
+    const airbaseIndex = defender.airbases.findIndex((airbase) => airbase.x === x && airbase.y === y);
+    if (airbaseIndex !== -1) {
+      const [airbase] = defender.airbases.splice(airbaseIndex, 1);
+      this.airPatrols = this.airPatrols.filter((plane) => plane.airbaseId !== airbase.id);
+      statsChanged = true;
+      if (defender.id === PLAYER_ID) this.pushEvent('Utracono Lotnisko.', 'warning');
+    }
+
     const baseIndex = defender.militaryBases.findIndex((base) => base.x === x && base.y === y);
     if (baseIndex !== -1) {
       defender.militaryBases.splice(baseIndex, 1);
@@ -4122,6 +4282,7 @@ export class GameSimulation {
     });
 
     this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
+    this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
     this.runTickSubsystem('Domykanie enklaw', () => {
       this.enclaveSweepTick += 1;
       if (this.enclaveSweepTick >= 8) {
@@ -4605,6 +4766,8 @@ export class GameSimulation {
       victim.factories.length = 0;
     }
     victim.militaryBases.length = 0;
+    victim.airbases.length = 0;
+    if (this.airPatrols.length > 0) this.airPatrols = this.airPatrols.filter((plane) => plane.ownerId !== victim.id);
     if (victim.ports && victim.ports.length > 0) {
       for (let i = 0; i < victim.ports.length; i += 1) {
         // Jeśli pokonany bot miał startowy Port, a jeszcze nie trafił w ręce zdobywcy — przekaż go!
@@ -4690,6 +4853,7 @@ export class GameSimulation {
         })),
         factories: f.factories.map((fa) => ({ ...fa })),
         militaryBases: f.militaryBases.map((base) => ({ ...base })),
+        airbases: f.airbases.map((airbase) => ({ ...airbase })),
         ports: (f.ports || []).map((p) => ({ ...p })),
         constructed: readConstructedCounts(f),
         capitalId: f.capitalId,
@@ -4749,6 +4913,7 @@ export class GameSimulation {
         initialTroops: Math.round(a.initialTroops),
       })),
       diplomacy: this.diplomacy.exportState(),
+      airPatrols: this.airPatrols.map((plane) => ({ ...plane })),
       railways: this.railways.exportState(),
       naval: this.naval.exportState(),
     };
@@ -4927,6 +5092,13 @@ export class GameSimulation {
           .map((base) => ({ ...base }));
       }
       rec.farms = rec.factories;
+      if (Array.isArray(raw.airbases)) {
+        rec.airbases = raw.airbases.filter((base) => typeof base?.id === 'string' &&
+          Number.isInteger(base.x) && base.x >= 0 && base.x < this.width &&
+          Number.isInteger(base.y) && base.y >= 0 && base.y < this.height &&
+          grid[base.y * this.width + base.x] !== TERRAIN.WATER)
+          .slice(0, AIRBASE_LIMIT).map((base) => ({ ...base }));
+      }
       rec.ports = Array.isArray(raw.ports) ? raw.ports.map((p) => ({ ...p })) : [];
       rec.constructed = readConstructedCounts(raw);
       rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
@@ -5005,6 +5177,7 @@ export class GameSimulation {
     this.diplomacy.importState(payload.diplomacy);
     this.railways.importState(payload.railways);
     this.naval.importState(payload.naval);
+    this.importAirPatrols(payload.airPatrols);
     this.railways.stopBlockedTrains(this);
     this.naval.stopBlockedTradeRoutes(this);
     for (const transport of this.naval.transports) this.naval.returnTransportIfAllied(this, transport);

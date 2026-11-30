@@ -917,6 +917,10 @@
                   <span class="fw-tile-head"><span class="hud-action-title">Baza wojskowa</span></span>
                   <span id="hud-build-military-base-meta" class="hud-action-meta">🔒 Militaryzacja</span>
                 </button>
+                <button id="hud-build-airbase-btn" type="button" class="fw-tile-btn" title="Wymaga Bazy wojskowej" disabled>
+                  <span class="fw-tile-head"><span class="hud-action-title">Lotnisko</span></span>
+                  <span id="hud-build-airbase-meta" class="hud-action-meta">🔒 Baza wojskowa</span>
+                </button>
               </div>
 
               <button
@@ -1115,6 +1119,10 @@
       </aside>
 
       <!-- 6. Right-Click Contextual Diplomacy Popover -->
+      <aside id="air-patrol-popover" class="diplomacy-popover air-patrol-popover" role="dialog" aria-label="Lotnictwo" hidden>
+        <button id="air-patrol-btn" type="button" class="primary-cta" aria-describedby="air-patrol-status">Patrol tutaj</button>
+        <small id="air-patrol-status"></small>
+      </aside>
       <aside
         id="diplomacy-popover"
         class="diplomacy-popover"

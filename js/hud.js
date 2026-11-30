@@ -35,7 +35,8 @@ export class GameHud {
    * @param {{
    *   onPauseToggle: () => void,
    *   onOpenMenu: () => void,
-   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase') => void,
+   *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase') => void,
+   *   onDispatchAirPatrol: (x: number, y: number) => { ok: boolean, message?: string },
    *   onCancelPlacement: () => void,
    *   onArmyPercentChange: (pct: number) => void,
    *   onSoldierRatioChange: (ratio: number) => void,
@@ -127,6 +128,8 @@ export class GameHud {
     this.buildMineMetaEl = document.getElementById('hud-build-mine-meta');
     this.buildMilitaryBaseBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-military-base-btn'));
     this.buildMilitaryBaseMetaEl = document.getElementById('hud-build-military-base-meta');
+    this.buildAirbaseBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-airbase-btn'));
+    this.buildAirbaseMetaEl = document.getElementById('hud-build-airbase-meta');
 
     // Zwijana Tabela Liderów (Top 5) i premie Dużych Miast w lewym górnym rogu
     this.leaderboardEl = document.getElementById('hud-leaderboard');
@@ -190,6 +193,10 @@ export class GameHud {
 
     // Panel Dyplomacji pod PPM
     this.dipPopoverEl = document.getElementById('diplomacy-popover');
+    this.airPatrolPopoverEl = document.getElementById('air-patrol-popover');
+    this.airPatrolBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('air-patrol-btn'));
+    this.airPatrolStatusEl = document.getElementById('air-patrol-status');
+    this.airPatrolPoint = null;
     this.dipFlagEl = document.getElementById('dip-flag');
     this.dipNameEl = document.getElementById('dip-name');
     this.dipArmyEl = document.getElementById('dip-army');
@@ -482,6 +489,30 @@ export class GameHud {
         this.buildMilitaryBaseBtn.blur();
       } catch (error) {
         console.error('Nie udało się włączyć trybu budowy Bazy wojskowej.', error);
+      }
+    });
+
+    this.buildAirbaseBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        this.setMobileBuildDrawerOpen(false);
+        this.callbacks.onTogglePlacement('airbase');
+        this.buildAirbaseBtn.blur();
+      } catch (error) {
+        console.error('Nie udało się włączyć trybu budowy Lotniska.', error);
+      }
+    });
+
+    this.airPatrolBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        if (!this.airPatrolPoint) return;
+        const { x, y } = this.airPatrolPoint;
+        const result = this.callbacks.onDispatchAirPatrol(x, y);
+        if (result.ok) this.closeDiplomacy();
+        else if (this.airPatrolStatusEl) this.airPatrolStatusEl.textContent = result.message;
+      } catch (error) {
+        console.error('Nie udało się wydać rozkazu patrolu.', error);
       }
     });
 
@@ -1009,6 +1040,7 @@ export class GameHud {
     const nation = sim.factions.get(nationId);
     if (!nation || nation.type !== 'nation' || nation.tileCount <= 0) return;
 
+    this.closeDiplomacy();
     this.closeTechModal();
     this.closeCityUpgradePopover();
     this.hideTooltip();
@@ -1045,15 +1077,46 @@ export class GameHud {
     this.dipPopoverEl.style.top = `${Math.round(top)}px`;
   }
 
+  openAirPatrol(worldPos, clientX, clientY, sim) {
+    if (!this.airPatrolPopoverEl) return;
+    try {
+      this.closeDiplomacy();
+      this.closeTechModal();
+      this.closeCityUpgradePopover();
+      this.hideTooltip();
+      this.airPatrolPoint = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
+      this.syncAirPatrolPopover(sim);
+      this.airPatrolPopoverEl.hidden = false;
+      const { offsetWidth, offsetHeight } = this.airPatrolPopoverEl;
+      const left = Math.max(10, Math.min(clientX + 12, window.innerWidth - offsetWidth - 10));
+      const top = Math.max(10, Math.min(clientY - 24, window.innerHeight - offsetHeight - 132));
+      this.airPatrolPopoverEl.style.left = `${left}px`;
+      this.airPatrolPopoverEl.style.top = `${top}px`;
+    } catch (error) {
+      this.closeDiplomacy();
+      console.error('Nie udało się otworzyć menu patrolu.', error);
+    }
+  }
+
+  syncAirPatrolPopover(sim) {
+    if (!this.airPatrolPoint || !this.airPatrolBtn || !this.airPatrolStatusEl) return;
+    const { x, y } = this.airPatrolPoint;
+    const dispatch = sim.getPatrolDispatch(PLAYER_ID, x, y);
+    this.airPatrolBtn.disabled = !dispatch.ok;
+    this.airPatrolStatusEl.textContent = dispatch.ok ? 'Utrzymanie samolotu: 1 zł/s' : dispatch.message;
+  }
+
   closeDiplomacy() {
     this.openDiplomacyNationId = null;
+    this.airPatrolPoint = null;
+    if (this.airPatrolPopoverEl) this.airPatrolPopoverEl.hidden = true;
     if (this.dipPopoverEl) {
       this.dipPopoverEl.hidden = true;
     }
   }
 
   isDiplomacyOpen() {
-    return this.openDiplomacyNationId !== null;
+    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null;
   }
 
   setDiplomacyFeedback(msg, tone = 'ok') {
@@ -1418,7 +1481,7 @@ export class GameHud {
   /**
    * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
    * @param {import('./simulation.js').GameSimulation} sim
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase'} placementMode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase'} placementMode
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
@@ -1628,6 +1691,22 @@ export class GameHud {
       this.buildMilitaryBaseMetaEl.textContent = hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Militaryzacja';
     }
 
+    if (this.buildAirbaseBtn && this.buildAirbaseMetaEl) {
+      const type = 'airbase';
+      const unlocked = sim.getMilitaryBaseUnlocks(player).canBuildAirfield;
+      const cost = sim.getBuildingCostForFaction(player, type);
+      const limit = sim.getBuildingLimitForFaction(player, type);
+      const count = sim.getBuildingCountForFaction(player, type);
+      const canBuild = unlocked && player.gold >= cost && count < limit;
+      const isActive = placementMode === type;
+      this.buildAirbaseBtn.classList.toggle('is-affordable', canBuild);
+      this.buildAirbaseBtn.classList.toggle('is-active-mode', isActive);
+      this.buildAirbaseBtn.disabled = !canBuild && !isActive;
+      this.buildAirbaseBtn.title = unlocked ? 'Do 3 samolotów patrolowych na Lotnisko' : 'Wymaga Bazy wojskowej';
+      this.buildAirbaseMetaEl.textContent = unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa';
+    }
+    this.syncAirPatrolPopover(sim);
+
     // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
     const hasCapital = Boolean(player.capital);
     const totalPop = player.soldiers + player.workers;
@@ -1678,6 +1757,7 @@ export class GameHud {
         port: 'Port — kliknij własne wybrzeże',
         mine: 'Mina — kliknij własne pole',
         militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',
+        airbase: 'Lotnisko — wskaż miejsce na swoim terenie',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {
