@@ -148,8 +148,8 @@ export function computeBuildingCost(type, existingCount, costMult = 1.0) {
 export function computeBuildingLimit(type, tileCount) {
   const normType = type === 'farm' ? 'factory' : type;
   const step = BUILDING_TILE_LIMIT_STEP[normType] || 1800;
-  const extra = Math.floor(Math.max(0, tileCount) / step);
-  return Math.min(12, 1 + extra);
+  const extra = Math.floor((Number(tileCount) || 0) / step);
+  return Math.max(1, Math.min(12, 1 + extra));
 }
 
 /**
@@ -3048,39 +3048,43 @@ export class GameSimulation {
   // --- Budynki: Miasto, Fort, Gospodarstwo, Stolica ---
 
   isSpotClearOfFactionBuildings(faction, gx, gy, buildingType = 'city') {
-    const normType = buildingType === 'farm' ? 'factory' : buildingType;
-    const isFort = normType === 'fort';
-    const stdSq = BUILDING_MIN_SPACING * BUILDING_MIN_SPACING;
-    const fortOtherSq = FORT_MIN_SPACING_OTHER * FORT_MIN_SPACING_OTHER;
-    const fortFortSq = FORT_MIN_SPACING_FORT * FORT_MIN_SPACING_FORT;
+    const isFort = buildingType === 'fort';
+    const otherDist = isFort ? FORT_MIN_SPACING_OTHER : BUILDING_MIN_SPACING;
+    const fortDist = isFort ? FORT_MIN_SPACING_FORT : FORT_MIN_SPACING_OTHER;
+    const otherDistSq = otherDist ** 2;
+    const fortDistSq = fortDist ** 2;
 
-    const otherReqSq = isFort ? fortOtherSq : stdSq;
-    const fortReqSq = isFort ? fortFortSq : fortOtherSq;
+    const isTooClose = (building) => (gx - building.x) ** 2 + (gy - building.y) ** 2 < otherDistSq;
+    const checkBuildings = (owner) => {
+      if (
+        (owner.capital && isTooClose(owner.capital)) ||
+        (owner.historicalCap && isTooClose(owner.historicalCap))
+      ) {
+        return { ok: false, message: 'Zbyt blisko Stolicy', requiredDist: otherDist };
+      }
+      if (owner.cities.some(isTooClose) || owner.grandCities?.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko innego Miasta', requiredDist: otherDist };
+      }
+      for (const b of owner.forts) {
+        if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < fortDistSq) {
+          return { ok: false, message: 'Zbyt blisko innego Fortu', requiredDist: fortDist };
+        }
+      }
+      if (owner.factories.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko innej Fabryki', requiredDist: otherDist };
+      }
+      if (owner.ports?.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko innego Portu', requiredDist: otherDist };
+      }
+      return null;
+    };
 
-    if (faction.capital) {
-      if ((gx - faction.capital.x) ** 2 + (gy - faction.capital.y) ** 2 < otherReqSq) {
-        return { ok: false, message: 'Zbyt blisko Stolicy' };
-      }
-    }
-    for (const b of faction.cities) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < otherReqSq) {
-        return { ok: false, message: 'Zbyt blisko innego Miasta' };
-      }
-    }
-    for (const b of faction.forts) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < fortReqSq) {
-        return { ok: false, message: 'Zbyt blisko innego Fortu' };
-      }
-    }
-    for (const b of faction.factories) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < otherReqSq) {
-        return { ok: false, message: 'Zbyt blisko innej Fabryki' };
-      }
-    }
-    for (const b of faction.ports || []) {
-      if ((gx - b.x) ** 2 + (gy - b.y) ** 2 < otherReqSq) {
-        return { ok: false, message: 'Zbyt blisko innego Portu' };
-      }
+    const ownConflict = checkBuildings(faction);
+    if (ownConflict) return ownConflict;
+    for (const owner of this.factions.values()) {
+      if (owner === faction || owner.tileCount <= 0) continue;
+      const conflict = checkBuildings(owner);
+      if (conflict) return conflict;
     }
     return { ok: true };
   }
@@ -3259,6 +3263,9 @@ export class GameSimulation {
     ) {
       return { ok: false, message: 'Wskaż punkt na własnym terytorium' };
     }
+
+    const spacing = this.isSpotClearOfFactionBuildings(faction, gx, gy, 'capital');
+    if (!spacing.ok) return spacing;
 
     faction.gold = Math.max(0, faction.gold - CAPITAL_REQ_GOLD);
 

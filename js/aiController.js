@@ -392,11 +392,12 @@ export class AIController {
       if (
         nation.homeLandmark &&
         sim.ownerGrid &&
-        sim.ownerGrid[nation.homeLandmark.y * sim.width + nation.homeLandmark.x] === nation.id
+        sim.ownerGrid[nation.homeLandmark.y * sim.width + nation.homeLandmark.x] === nation.id &&
+        sim.isSpotClearOfFactionBuildings(nation, nation.homeLandmark.x, nation.homeLandmark.y, 'capital').ok
       ) {
         spot = { x: nation.homeLandmark.x, y: nation.homeLandmark.y };
       } else {
-        spot = sim.findInteriorSpotForFaction(nation, 14, 'city');
+        spot = sim.findInteriorSpotForFaction(nation, 14, 'capital');
       }
       if (spot) {
         sim.foundCapitalForFaction(nation.id, spot.x, spot.y);
