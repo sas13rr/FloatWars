@@ -15,6 +15,7 @@ export const MAX_ASTAR_PER_TICK = 2;
 export const MIN_RAIL_DIST = 18;
 // Stan pociągu zapisuje prędkość bazową. Mnożnik obowiązuje przy ruchu.
 const RAIL_PACE_MULT = 0.85;
+const GRAIN_TRAIN_GOLD = 14;
 const BLOCKED_TRADE_RECHECK_SEC = 4;
 
 /**
@@ -356,6 +357,7 @@ export class RailwayManager {
    */
   connectFactory(sim, faction, factory) {
     if (!sim.mapData || !factory) return 0;
+    const cargo = factory.type === 'farm' ? 'grain' : 'industry';
     const maxRange = this.getMaxRailRange(sim.width, sim.height);
     const maxRangeSq = maxRange * maxRange;
     const minDistSq = MIN_RAIL_DIST * MIN_RAIL_DIST;
@@ -368,6 +370,7 @@ export class RailwayManager {
 
     for (let i = 0; i < stations.length; i += 1) {
       const st = stations[i];
+      if (cargo === 'grain' && st.type === 'capital') continue;
       const dx = st.x - factory.x;
       const dy = st.y - factory.y;
       const distSq = dx * dx + dy * dy;
@@ -393,6 +396,7 @@ export class RailwayManager {
         factoryX: factory.x,
         factoryY: factory.y,
         station: cand.station,
+        cargo,
         pairKey: cand.pairKey,
       });
       enqueued += 1;
@@ -414,9 +418,10 @@ export class RailwayManager {
 
     let enqueued = 0;
     for (const faction of sim.factions.values()) {
-      if (faction.tileCount <= 0 || !faction.factories || faction.factories.length === 0) continue;
-      for (let i = 0; i < faction.factories.length; i += 1) {
-        const factory = faction.factories[i];
+      if (faction.tileCount <= 0) continue;
+      const factories = faction.factories ?? [];
+      const sources = stationType === 'capital' ? factories : [...factories, ...(faction.farms ?? [])];
+      for (const factory of sources) {
         if (this.countFactoryTracks(factory.id) >= MAX_TRACKS_PER_FACTORY) continue;
 
         const dx = stationX - factory.x;
@@ -433,6 +438,7 @@ export class RailwayManager {
           ownerFactionId: faction.id,
           factoryX: factory.x,
           factoryY: factory.y,
+          cargo: factory.type === 'farm' ? 'grain' : 'industry',
           station: {
             key: stKey,
             type: stationType === 'capital' ? 'capital' : 'city',
@@ -463,8 +469,8 @@ export class RailwayManager {
       if (this.trackKeys.has(job.pairKey)) continue;
       const faction = sim.factions.get(job.ownerFactionId);
       if (!faction || faction.tileCount <= 0) continue;
-      const stillOwnsFactory = faction.factories.some((f) => f.id === job.factoryId);
-      if (!stillOwnsFactory) continue;
+      const sources = job.cargo === 'grain' ? faction.farms : faction.factories;
+      if (!sources?.some((source) => source.id === job.factoryId)) continue;
       if (this.countFactoryTracks(job.factoryId) >= MAX_TRACKS_PER_FACTORY) continue;
 
       processed += 1;
@@ -486,7 +492,8 @@ export class RailwayManager {
         job.factoryId,
         job.station,
         path,
-        sim.elapsedSeconds
+        sim.elapsedSeconds,
+        job.cargo
       );
       if (track.totalLen > maxRouteLen) continue;
 
@@ -529,7 +536,7 @@ export class RailwayManager {
     }
   }
 
-  createTrackRecord(ownerFactionId, factoryId, station, points, nowSec) {
+  createTrackRecord(ownerFactionId, factoryId, station, points, nowSec, cargo = 'industry') {
     const cumLens = new Float32Array(points.length);
     let totalLen = 0;
     cumLens[0] = 0;
@@ -544,6 +551,7 @@ export class RailwayManager {
       ownerFactionId,
       stationKey: station.key,
       stationType: station.type,
+      cargo,
       stationX: station.x,
       stationY: station.y,
       points,
@@ -564,6 +572,7 @@ export class RailwayManager {
       id: this.nextTrainId++,
       trackId: track.id,
       ownerFactionId: track.ownerFactionId,
+      cargo: track.cargo ?? 'industry',
       distance: 0,
       direction: 1,
       speed: 22,
@@ -603,6 +612,10 @@ export class RailwayManager {
   }
 
   isTrackTradeBlocked(sim, track) {
+    if (track.cargo === 'grain') {
+      const farm = sim.factions.get(track.ownerFactionId)?.farms.find((source) => source.id === track.factoryId);
+      if (!farm || sim.ownerGrid?.[farm.y * sim.width + farm.x] !== track.ownerFactionId) return true;
+    }
     return sim.diplomacy?.isTradeBlocked?.(track.ownerFactionId, this.getStationOwnerId(sim, track));
   }
 
@@ -699,7 +712,7 @@ export class RailwayManager {
         )
       );
 
-    const goldEarned = computeTrainDeliveryGold({
+    const goldEarned = track.cargo === 'grain' ? GRAIN_TRAIN_GOLD * (sim.season?.grainIncome ?? 1) : computeTrainDeliveryGold({
       isCapital: track.stationType === 'capital',
       isGrandCity: isGrandStation,
       isInternational,
@@ -741,6 +754,7 @@ export class RailwayManager {
         ownerFactionId: t.ownerFactionId,
         stationKey: t.stationKey,
         stationType: t.stationType,
+        cargo: t.cargo ?? 'industry',
         stationX: t.stationX,
         stationY: t.stationY,
         points: t.points,
@@ -757,6 +771,7 @@ export class RailwayManager {
         y: tr.y,
         angle: tr.angle,
       })),
+      pathQueue: this.pathQueue.map((job) => ({ ...job, station: { ...job.station } })),
     };
   }
 
@@ -786,6 +801,7 @@ export class RailwayManager {
           ownerFactionId: t.ownerFactionId,
           stationKey: t.stationKey,
           stationType: t.stationType || 'city',
+          cargo: t.cargo === 'grain' ? 'grain' : 'industry',
           stationX: t.stationX,
           stationY: t.stationY,
           points: t.points,
@@ -801,7 +817,17 @@ export class RailwayManager {
     if (Array.isArray(data.trains)) {
       for (let i = 0; i < data.trains.length; i += 1) {
         const tr = data.trains[i];
-        this.trains.push({ ...tr });
+        const track = this.tracks.find((record) => record.id === tr.trackId);
+        this.trains.push({ ...tr, cargo: track?.cargo ?? 'industry' });
+      }
+    }
+    if (Array.isArray(data.pathQueue)) {
+      for (const job of data.pathQueue) {
+        if (typeof job?.factoryId !== 'string' || typeof job.pairKey !== 'string' || typeof job.station?.key !== 'string' ||
+            ![job.ownerFactionId, job.factoryX, job.factoryY, job.station.x, job.station.y].every(Number.isInteger) ||
+            this.trackKeys.has(job.pairKey) || this.queuedKeys.has(job.pairKey)) continue;
+        this.pathQueue.push({ ...job, station: { ...job.station }, cargo: job.cargo === 'grain' ? 'grain' : 'industry' });
+        this.queuedKeys.add(job.pairKey);
       }
     }
     this.tracksVersion += 1;

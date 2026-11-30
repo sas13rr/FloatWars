@@ -482,6 +482,45 @@ export function drawRadar25D(ctx, cx, cy, u, ownerColor) {
   }
 }
 
+export function drawFarm25D(ctx, cx, cy, u, level, ownerColor) {
+  ctx.save();
+  try {
+    drawStonePlinth(ctx, cx, cy, u, 8, false);
+    ctx.translate(cx, cy);
+    ctx.scale(u, u);
+    ctx.fillStyle = '#66472c';
+    ctx.fillRect(-8, -4, 16, 5);
+    ctx.fillStyle = '#e9b955';
+    for (let row = 0; row <= level; row += 1) ctx.fillRect(1 + row * 2, -3, 0.9, 3.2);
+
+    ctx.fillStyle = '#d7b17b';
+    ctx.fillRect(-7, -8, 7, 7);
+    ctx.fillStyle = '#8b5f40';
+    ctx.fillRect(-2, -8, 2, 7);
+    ctx.beginPath();
+    ctx.moveTo(-8, -8);
+    ctx.lineTo(-5, -12);
+    ctx.lineTo(1, -8);
+    ctx.closePath();
+    ctx.fillStyle = '#a34d37';
+    ctx.fill();
+    ctx.fillStyle = ownerColor;
+    ctx.fillRect(-6, -6, 2, 1);
+
+    if (level === 3) {
+      ctx.fillStyle = '#a6a99b';
+      ctx.fillRect(3, -9, 3, 6);
+      ctx.fillStyle = '#d7d4be';
+      ctx.fillRect(3, -9, 1, 6);
+      ctx.fillRect(2.5, -10, 4, 1.5);
+    }
+  } catch (error) {
+    console.error('Nie udało się narysować Gospodarstwa.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
 /**
  * Fabryka 2.5D FloatWars (hala przemysłowa z dachem szedowym, rozświetlonymi oknami,
  * dwoma kominami i subtelnym animowanym dymkiem).
@@ -549,8 +588,6 @@ export function drawFactory25D(ctx, cx, cy, u, ownerColor = '#f0b443', animTimeS
 
   return 13;
 }
-
-export const drawFarm25D = drawFactory25D;
 
 export function drawResourceBuilding25D(ctx, cx, cy, u, type, ownerColor, animTimeSec, isHovered) {
   const px = (x, y, w, h, color) => {

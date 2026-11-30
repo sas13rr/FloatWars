@@ -298,6 +298,15 @@ class FloatWarsApp {
       onCancelNavalTransport: (transportId) => this.handleCancelNavalTransport(transportId),
       onUnlockTech: (techId) => this.handleUnlockTech(techId),
       onUpgradeCity: (cityId) => this.handleUpgradeCity(cityId),
+      onUpgradeFarm: (farmId) => {
+        if (this.state !== 'running') return { ok: false };
+        const result = this.simulation.upgradeFarm(PLAYER_ID, farmId);
+        if (result.ok) {
+          this.hud.sync(this.simulation, this.placementMode, true);
+          this.needsRender = true;
+        }
+        return result;
+      },
       onProposeAlliance: (nationId) => {
         const res = this.simulation.proposeAllianceToNation(nationId);
         this.hud.sync(this.simulation, this.placementMode, true);
@@ -599,7 +608,7 @@ class FloatWarsApp {
       targetMode === 'airbase' ||
       targetMode === 'radar'
     ) {
-      const normMode = targetMode === 'farm' ? 'factory' : targetMode;
+      const normMode = targetMode;
       if (normMode === 'port' && !canBuildPort(player.techs)) {
         this.showSpawnError(
           'Odblokuj badanie «Żegluga i Porty» [T] (wymaga 1 Miasta) lub podbij port szarego bota',
@@ -2076,7 +2085,7 @@ class FloatWarsApp {
           city: 'Miasto',
           fort: 'Fort',
           factory: 'Fabrykę',
-          farm: 'Fabrykę',
+          farm: 'Gospodarstwo',
           port: 'Port (na wybrzeżu)',
           mine: 'Minę',
           militaryBase: 'Bazę wojskową',
@@ -2243,6 +2252,23 @@ class FloatWarsApp {
     }
   }
 
+  findOwnFarmAtScreen(screenX, screenY) {
+    const player = this.simulation.getPlayerFaction();
+    if (!player?.farms.length) return null;
+    const unit = this.renderer.getCapitalPixelUnit(this.camera);
+    let best = null;
+    let distanceSq = Math.max(12, unit * 7) ** 2;
+    for (const farm of player.farms) {
+      if (this.simulation.getFactionAt(farm.x, farm.y)?.id !== player.id) continue;
+      const pos = this.camera.worldToScreen(farm.x, farm.y);
+      const hitSq = (screenX - pos.x) ** 2 + (screenY - pos.y + unit * 3) ** 2;
+      if (hitSq > distanceSq) continue;
+      best = farm;
+      distanceSq = hitSq;
+    }
+    return best;
+  }
+
   handleRunningMapClick(screenX, screenY) {
     if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
       return;
@@ -2290,6 +2316,17 @@ class FloatWarsApp {
         rect.top + screenY,
         this.simulation
       );
+      return;
+    }
+
+    const clickedFarm = this.findOwnFarmAtScreen(screenX, screenY);
+    if (clickedFarm) {
+      try {
+        const rect = this.canvas.getBoundingClientRect();
+        this.hud.openBuildingUpgradePopover(clickedFarm, rect.left + screenX, rect.top + screenY, this.simulation);
+      } catch (error) {
+        console.error('Nie udało się otworzyć rozbudowy Gospodarstwa.', error);
+      }
       return;
     }
 
@@ -3604,7 +3641,7 @@ window.__fwTest = async () => {
 window.__fwBalanceTest = (seed = 123) => {
   try {
     const labels = {
-      city: 'Miasto', fort: 'Fort', factory: 'Fabryka', port: 'Port', mine: 'Mina', radar: 'Radar',
+      city: 'Miasto', fort: 'Fort', farm: 'Gospodarstwo', factory: 'Fabryka', port: 'Port', mine: 'Mina', radar: 'Radar',
       militaryBase: 'Baza wojskowa', airbase: 'Lotnisko', capital: 'Stolica', grandCity: 'Duże Miasto',
       defenseShip: 'Okręt obronny',
     };

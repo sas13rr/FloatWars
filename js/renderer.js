@@ -1,6 +1,7 @@
 import {
   drawCrownIcon25D,
   drawFactory25D,
+  drawFarm25D,
   drawResourceBuilding25D,
   drawFort25D,
   drawMilitaryBase25D,
@@ -28,6 +29,7 @@ import {
   formatTroops,
 } from './simulation.js';
 import { DEFENSE_SHIP_RADIUS } from './naval.js';
+import { MIN_RAIL_DIST } from './railways.js';
 
 const MINIMAP_REFRESH_MS = 300;
 const MINIMAP_WIDTH = 160;
@@ -862,7 +864,7 @@ export class MapRenderer {
       const c1x = -locoL * 0.5 - gap - carL;
       ctx.fillStyle = '#334155';
       ctx.fillRect(c1x, -carW * 0.5, carL, carW);
-      ctx.fillStyle = '#d97706';
+      ctx.fillStyle = tr.cargo === 'grain' ? '#f6d365' : '#d97706';
       ctx.fillRect(c1x + 0.8 * scale, -carW * 0.32, carL - 1.6 * scale, carW * 0.64);
 
       // Lokomotywa
@@ -1217,10 +1219,11 @@ export class MapRenderer {
   /**
    * Rysuje koło maksymalnego zasięgu torów i przerywane linie połączeń z Fabryki do Miast/Stolic w zasięgu.
    */
-  drawFactoryRailPreviewAt(ctx, originWorldX, originWorldY, originScreenX, originScreenY, simulation, camera) {
+  drawFactoryRailPreviewAt(ctx, originWorldX, originWorldY, originScreenX, originScreenY, simulation, camera, citiesOnly = false) {
     if (!simulation || !simulation.railways || !camera) return 0;
     const maxRange = simulation.railways.getMaxRailRange(simulation.width, simulation.height);
     const maxRangeSq = maxRange * maxRange;
+    const minRangeSq = citiesOnly ? MIN_RAIL_DIST ** 2 : 100;
     const screenRange = Math.max(16, maxRange * camera.zoom);
 
     ctx.save();
@@ -1238,10 +1241,11 @@ export class MapRenderer {
     const inRange = [];
     for (let i = 0; i < stations.length; i += 1) {
       const st = stations[i];
+      if (citiesOnly && st.type === 'capital') continue;
       const dx = st.x - originWorldX;
       const dy = st.y - originWorldY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < 100 || distSq > maxRangeSq) continue;
+      if (distSq < minRangeSq || distSq > maxRangeSq) continue;
       inRange.push({ st, dist: Math.sqrt(distSq) });
     }
     inRange.sort((a, b) => a.dist - b.dist);
@@ -1333,7 +1337,8 @@ export class MapRenderer {
       }
 
       const isFort = mode === 'fort';
-      const isFactory = mode === 'factory' || mode === 'farm';
+      const isFarm = mode === 'farm';
+      const isFactory = mode === 'factory';
       const isMilitaryBase = mode === 'militaryBase';
       const distance = isMine ? MINE_BLAST_RADIUS : placement.requiredDist ?? (placement.relaxed
         ? (isFort ? FORT_RELAXED_DIST : BUILD_RELAXED_DIST)
@@ -1366,13 +1371,13 @@ export class MapRenderer {
         ctx.stroke();
       }
 
-      if (isFactory) {
+      if (isFactory || isFarm) {
         const stationCount = this.drawFactoryRailPreviewAt(
-          ctx, worldPos.x, worldPos.y, screenX, screenY, simulation, camera
+          ctx, worldPos.x, worldPos.y, screenX, screenY, simulation, camera, isFarm
         );
         if (placement.ok) {
           statusMsg = stationCount > 0
-            ? `Połączenia kolejowe: ${Math.min(3, stationCount)} / ${stationCount} w zasięgu`
+            ? `${isFarm ? 'Trasy zbożowe' : 'Połączenia kolejowe'}: ${Math.min(3, stationCount)} / ${stationCount} w zasięgu`
             : 'Brak Miast w zasięgu torów';
           statusTone = 'amber';
         }
@@ -1593,6 +1598,12 @@ export class MapRenderer {
         if (!inView(radar.x, radar.y)) continue;
         const pos = camera.worldToScreen(radar.x, radar.y);
         drawRadar25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex);
+      }
+
+      for (const farm of faction.farms) {
+        if (!inView(farm.x, farm.y)) continue;
+        const pos = camera.worldToScreen(farm.x, farm.y);
+        drawFarm25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, farm.level, faction.colorHex);
       }
 
       // Fabryki 2.5D (z animowanym dymem z kominów)

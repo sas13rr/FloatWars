@@ -39,6 +39,7 @@ export class GameHud {
    *   onOpenMenu: () => void,
    *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar') => void,
    *   onDispatchAirPatrol: (x: number, y: number) => { ok: boolean, message?: string },
+   *   onUpgradeFarm: (farmId: string) => { ok: boolean, message?: string, building?: { type: string } },
    *   onBuildDefenseShip: (portId: string) => { ok: boolean, message?: string },
    *   onDeployDefenseShip: (x: number, y: number) => { ok: boolean, message?: string },
    *   onCancelPlacement: () => void,
@@ -116,10 +117,11 @@ export class GameHud {
     );
     this.buildFortMetaEl = document.getElementById('hud-build-fort-meta');
     this.buildFactoryBtn = /** @type {HTMLButtonElement | null} */ (
-      document.getElementById('hud-build-factory-btn') || document.getElementById('hud-build-farm-btn')
+      document.getElementById('hud-build-factory-btn')
     );
-    this.buildFactoryMetaEl =
-      document.getElementById('hud-build-factory-meta') || document.getElementById('hud-build-farm-meta');
+    this.buildFactoryMetaEl = document.getElementById('hud-build-factory-meta');
+    this.buildFarmBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-build-farm-btn'));
+    this.buildFarmMetaEl = document.getElementById('hud-build-farm-meta');
     this.foundCapitalBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('hud-found-capital-btn')
     );
@@ -190,12 +192,15 @@ export class GameHud {
     this.cityUpgradePopoverEl = document.getElementById('city-upgrade-popover');
     this.cityUpgTitleEl = document.getElementById('city-upg-title');
     this.cityUpgLimitEl = document.getElementById('city-upg-limit');
+    this.cityUpgDescEl = document.getElementById('city-upg-desc');
+    this.farmUpgDescEl = document.getElementById('farm-upg-desc');
     this.cityUpgBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('btn-upgrade-grand-city')
     );
     this.cityUpgCloseBtn = document.getElementById('city-upg-close-btn');
     this.cityUpgFeedbackEl = document.getElementById('city-upg-feedback');
     this.openUpgradeCityId = null;
+    this.openUpgradeFarmId = null;
 
     // Panel Dyplomacji pod PPM
     this.dipPopoverEl = document.getElementById('diplomacy-popover');
@@ -512,6 +517,17 @@ export class GameHud {
       }
     });
 
+    this.buildFarmBtn?.addEventListener('click', (e) => {
+      try {
+        e.stopPropagation();
+        this.setMobileBuildDrawerOpen(false);
+        this.callbacks.onTogglePlacement('farm');
+        this.buildFarmBtn.blur();
+      } catch (error) {
+        console.error('Nie udało się włączyć trybu budowy Gospodarstwa.', error);
+      }
+    });
+
     this.buildRadarBtn?.addEventListener('click', (e) => {
       try {
         e.stopPropagation();
@@ -696,15 +712,21 @@ export class GameHud {
     });
 
     this.cityUpgBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.openUpgradeCityId == null || !this.callbacks.onUpgradeCity) return;
-      const res = this.callbacks.onUpgradeCity(this.openUpgradeCityId);
-      if (res && res.ok) {
-        this.closeCityUpgradePopover();
-      } else if (this.cityUpgFeedbackEl) {
-        this.cityUpgFeedbackEl.textContent = res?.message || 'Nie można ulepszyć miasta.';
-        this.cityUpgFeedbackEl.className = 'dip-feedback is-warn';
-        this.cityUpgFeedbackEl.hidden = false;
+      try {
+        e.stopPropagation();
+        if (!this.isCityUpgradeOpen()) return;
+        const farmId = this.openUpgradeFarmId;
+        const res = farmId != null ? this.callbacks.onUpgradeFarm(farmId)
+          : this.callbacks.onUpgradeCity?.(this.openUpgradeCityId);
+        if (res?.ok) {
+          if (farmId == null || res.building?.type === 'factory') this.closeCityUpgradePopover();
+        } else if (this.cityUpgFeedbackEl) {
+          this.cityUpgFeedbackEl.textContent = res?.message || 'Nie można ulepszyć budynku.';
+          this.cityUpgFeedbackEl.className = 'dip-feedback is-warn';
+          this.cityUpgFeedbackEl.hidden = false;
+        }
+      } catch (error) {
+        console.error('Nie udało się ulepszyć budynku.', error);
       }
     });
 
@@ -994,11 +1016,21 @@ export class GameHud {
   // --- Popover ulepszania zwykłego Miasta do Dużego Miasta ---
 
   openCityUpgradePopover(city, clientX, clientY, sim) {
-    if (!this.cityUpgradePopoverEl || !city || !sim) return;
+    this.openBuildingUpgradePopover(city, clientX, clientY, sim);
+  }
+
+  openBuildingUpgradePopover(building, clientX, clientY, sim) {
+    if (!this.cityUpgradePopoverEl || !building || !sim) return;
     this.closeDiplomacy();
     this.closeTechModal();
     this.hideTooltip();
-    this.openUpgradeCityId = city.id;
+    const isFarm = building.type === 'farm';
+    if (this.cityUpgDescEl) this.cityUpgDescEl.hidden = isFarm;
+    if (this.farmUpgDescEl) this.farmUpgDescEl.hidden = !isFarm;
+    this.openUpgradeCityId = isFarm ? null : building.id;
+    this.openUpgradeFarmId = isFarm ? building.id : null;
+    this.cityUpgradePopoverEl.setAttribute('aria-label', isFarm ? 'Rozbudowa Gospodarstwa' : 'Ulepszenie Miasta do Dużego Miasta');
+    if (this.cityUpgBtn) this.cityUpgBtn.title = '';
     this.lastSim = sim;
 
     if (this.cityUpgFeedbackEl) {
@@ -1029,16 +1061,38 @@ export class GameHud {
 
   closeCityUpgradePopover() {
     this.openUpgradeCityId = null;
+    this.openUpgradeFarmId = null;
     if (this.cityUpgradePopoverEl) {
       this.cityUpgradePopoverEl.hidden = true;
     }
   }
 
   isCityUpgradeOpen() {
-    return this.openUpgradeCityId !== null;
+    return this.openUpgradeCityId !== null || this.openUpgradeFarmId !== null;
   }
 
   syncCityUpgradePopover(sim) {
+    if (this.openUpgradeFarmId !== null) {
+      const { farm, cost, ok, converting, regenBonus, message } = sim.getFarmUpgradeInfo(PLAYER_ID, this.openUpgradeFarmId);
+      if (!farm) {
+        this.closeCityUpgradePopover();
+        return;
+      }
+      const levels = ['I', 'II', 'III'];
+      if (this.cityUpgTitleEl) this.cityUpgTitleEl.textContent = `Gospodarstwo · Poz. ${levels[farm.level - 1]}`;
+      if (this.cityUpgLimitEl) this.cityUpgLimitEl.textContent = `Regeneracja ludności +${Math.round(regenBonus * 100)}%`;
+      if (this.cityUpgBtn) {
+        const action = converting ? 'Przekształć w Fabrykę' : `Ulepsz do Poz. ${levels[farm.level]}`;
+        this.cityUpgBtn.textContent = `${action} (${formatGold(cost)} zł)`;
+        this.cityUpgBtn.disabled = !ok;
+        this.cityUpgBtn.title = message ?? '';
+      }
+      if (this.cityUpgFeedbackEl) {
+        this.cityUpgFeedbackEl.textContent = message ?? '';
+        this.cityUpgFeedbackEl.hidden = ok;
+      }
+      return;
+    }
     if (this.openUpgradeCityId == null || !this.cityUpgradePopoverEl || this.cityUpgradePopoverEl.hidden) {
       return;
     }
@@ -1682,7 +1736,7 @@ export class GameHud {
     const factoryLimit = sim.getBuildingLimitForFaction(player, 'factory');
     const factoryCount = (player.factories || []).length;
     const canFactory = player.gold >= factoryCost && factoryCount < factoryLimit;
-    const isFactoryMode = placementMode === 'factory' || placementMode === 'farm';
+    const isFactoryMode = placementMode === 'factory';
     if (this.buildFactoryBtn) {
       this.buildFactoryBtn.classList.toggle('is-affordable', canFactory);
       this.buildFactoryBtn.classList.toggle('is-active-mode', isFactoryMode);
@@ -1790,6 +1844,17 @@ export class GameHud {
       this.buildRadarBtn.disabled = !canBuild && !isActive;
       this.buildRadarMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
     }
+    if (this.buildFarmBtn && this.buildFarmMetaEl) {
+      const cost = sim.getBuildingCostForFaction(player, 'farm');
+      const count = sim.getBuildingCountForFaction(player, 'farm');
+      const limit = sim.getBuildingLimitForFaction(player, 'farm');
+      const affordable = player.gold >= cost && count < limit;
+      const isActive = placementMode === 'farm';
+      this.buildFarmBtn.classList.toggle('is-affordable', affordable);
+      this.buildFarmBtn.classList.toggle('is-active-mode', isActive);
+      this.buildFarmBtn.disabled = !affordable && !isActive;
+      this.buildFarmMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
+    }
     this.syncAirPatrolPopover(sim);
     this.syncDefenseShipOrder(sim);
 
@@ -1839,7 +1904,7 @@ export class GameHud {
         city: 'Miasto — kliknij własne terytorium',
         fort: 'Fort — kliknij własne terytorium',
         factory: 'Fabryka — kliknij własne terytorium',
-        farm: 'Fabryka — kliknij własne terytorium',
+        farm: 'Gospodarstwo — kliknij własne terytorium',
         port: 'Port — kliknij własne wybrzeże',
         mine: 'Mina — kliknij własne pole',
         militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',

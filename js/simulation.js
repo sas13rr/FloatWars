@@ -49,6 +49,10 @@ export const SIM_TICK_RATE = 20;
 export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
 const MATCH_PACE_MULT = 0.82;
 const ECONOMY_PACE_MULT = 0.88;
+const FARM_BASE_COST = 1600;
+const FARM_UPGRADE_COSTS = [2400, 3800];
+const FARM_TO_FACTORY_COST = 6500;
+const FARM_REGEN_BONUS = [0.04, 0.08, 0.14];
 const MINE_COST = 1500;
 const MINE_MAX_COST = 5000;
 const MINE_DISARM_COST = 150;
@@ -80,8 +84,8 @@ const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
   {
     id: 'spring', name: 'Wiosna', icon: '🌱', tint: [116, 181, 119, 22],
-    tooltip: '+15% regeneracji ludności, −10% prędkości pociągów',
-    regen: 1.15, railSpeed: 0.90,
+    tooltip: '+15% regeneracji ludności i dochodu ze zboża, −10% prędkości pociągów',
+    regen: 1.15, grainIncome: 1.15, railSpeed: 0.90,
   },
   {
     id: 'summer', name: 'Lato', icon: '☀️', tint: [244, 189, 89, 23],
@@ -133,7 +137,7 @@ export const BUILDING_BASE_COSTS = Object.freeze({
   city: 2400,
   fort: 1850,
   factory: 2200,
-  farm: 2200,
+  farm: FARM_BASE_COST,
   port: 2600,
 });
 const GOLD_FORMAT_UNITS = [
@@ -245,8 +249,7 @@ export function formatMatchTime(seconds) {
  * Skaluje cenę do 8× ceny bazowej przed naliczeniem rabatu z badań.
  */
 export function computeBuildingCost(type, existingCount, costMult = 1.0) {
-  const normType = type === 'farm' ? 'factory' : type;
-  const base = BUILDING_BASE_COSTS[normType] || 950;
+  const base = BUILDING_BASE_COSTS[type] || 950;
   const multiplier = Math.min(MAX_BUILDING_COST_MULT, BUILDING_COST_SCALING ** Math.max(0, existingCount));
   const raw = base * multiplier;
   return Math.round((raw * costMult) / 10) * 10;
@@ -256,8 +259,7 @@ export function computeBuildingCost(type, existingCount, costMult = 1.0) {
  * Oblicza maksymalną liczbę budynków danego typu na podstawie wielkości terytorium.
  */
 export function computeBuildingLimit(type, tileCount) {
-  const normType = type === 'farm' ? 'factory' : type;
-  const step = BUILDING_TILE_LIMIT_STEP[normType] || 1800;
+  const step = BUILDING_TILE_LIMIT_STEP[type] || 1800;
   const extra = Math.floor((Number(tileCount) || 0) / step);
   return Math.max(1, Math.min(12, 1 + extra));
 }
@@ -412,7 +414,7 @@ export function simulateEconomyBalance(config, seed = 123) {
     const leader = sim.getLeaderFaction();
     if (!leader || sim.matchResult !== 'none') throw new Error('Scenariusz balansu zakończył się przed pomiarem.');
     const prices = Object.fromEntries([
-      'city', 'fort', 'factory', 'port', 'mine', 'radar', 'militaryBase', 'airbase',
+      'city', 'fort', 'farm', 'factory', 'port', 'mine', 'radar', 'militaryBase', 'airbase',
     ].map((type) => [type, sim.getBuildingCostForFaction(leader, type)]));
     prices.capital = CAPITAL_REQ_GOLD;
     prices.grandCity = sim.getCityUpgradeCostForFaction(leader);
@@ -934,7 +936,6 @@ export class GameSimulation {
   }
 
   createFactionRecord(base) {
-    const factories = [];
     return {
       id: base.id,
       type: base.type,
@@ -974,10 +975,10 @@ export class GameSimulation {
       militaryBases: [],
       airbases: [],
       radars: [],
-      factories,
-      farms: factories, // alias kompatybilności
+      factories: [],
+      farms: [],
       ports: [],
-      constructed: { city: 0, fort: 0, factory: 0, port: 0 },
+      constructed: { city: 0, fort: 0, farm: 0, factory: 0, port: 0 },
       capitalId: base.capitalId || null,
       capital: base.capital || null,
       homeLandmark: base.homeLandmark || null,
@@ -1828,6 +1829,7 @@ export class GameSimulation {
       faction.airbases,
       faction.radars,
       faction.factories,
+      faction.farms,
       faction.ports,
     ];
     for (let l = 0; l < lists.length; l += 1) {
@@ -2026,17 +2028,16 @@ export class GameSimulation {
   }
 
   getBuildingCostForFaction(faction, type) {
-    const normType = type === 'farm' ? 'factory' : type;
-    if (Object.hasOwn(LINEAR_BUILDING_COSTS, normType)) {
-      const [base, max, limit] = LINEAR_BUILDING_COSTS[normType];
-      const owned = this.getBuildingCountForFaction(faction, normType);
+    if (Object.hasOwn(LINEAR_BUILDING_COSTS, type)) {
+      const [base, max, limit] = LINEAR_BUILDING_COSTS[type];
+      const owned = this.getBuildingCountForFaction(faction, type);
       return Math.round(base + (max - base) * Math.min(1, owned / (limit - 1)));
     }
-    if (!faction) return BUILDING_BASE_COSTS[normType] || 950;
+    if (!faction) return BUILDING_BASE_COSTS[type] || 950;
     const mods = getTechModifiers(faction.techs);
-    const owned = this.getBuildingCountForFaction(faction, normType);
-    const constructed = faction.constructed?.[normType] ?? 0;
-    return computeBuildingCost(normType, Math.min(owned, constructed), mods.buildingCostMult);
+    const owned = this.getBuildingCountForFaction(faction, type);
+    const constructed = faction.constructed?.[type] ?? 0;
+    return computeBuildingCost(type, Math.min(owned, constructed), mods.buildingCostMult);
   }
 
   getBuildingLimitForFaction(faction, type) {
@@ -2060,10 +2061,10 @@ export class GameSimulation {
       }
       return count;
     }
-    const normType = type === 'farm' ? 'factory' : type;
-    if (normType === 'city') return faction.cities.length;
-    if (normType === 'fort') return faction.forts.length;
-    if (normType === 'port') return (faction.ports || []).length;
+    if (type === 'farm') return faction.farms.length;
+    if (type === 'city') return faction.cities.length;
+    if (type === 'fort') return faction.forts.length;
+    if (type === 'port') return (faction.ports || []).length;
     return faction.factories.length;
   }
 
@@ -2365,8 +2366,12 @@ export class GameSimulation {
     faction.soldierGrowthPerSec = 0;
     faction.growthPerSec = 0;
     if (faction.soldiers + faction.workers < faction.maxPop) {
+      let farmBonus = 0;
+      for (const farm of faction.farms) {
+        if (this.ownerGrid[farm.y * this.width + farm.x] === faction.id) farmBonus += FARM_REGEN_BONUS[farm.level - 1];
+      }
       const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
-        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction));
+        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + farmBonus);
       faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, growthMult);
       faction.growthPerSec = faction.soldierGrowthPerSec +
         computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult);
@@ -3608,6 +3613,9 @@ export class GameSimulation {
       if (owner.factories.some(isTooClose)) {
         return { ok: false, message: 'Zbyt blisko innej Fabryki', requiredDist: otherDist };
       }
+      if (owner.farms.some(isTooClose)) {
+        return { ok: false, message: 'Zbyt blisko innego Gospodarstwa', requiredDist: otherDist };
+      }
       if (owner.ports?.some(isTooClose)) {
         return { ok: false, message: 'Zbyt blisko innego Portu', requiredDist: otherDist };
       }
@@ -3705,7 +3713,7 @@ export class GameSimulation {
       const faction = this.factions.get(factionId);
       if (!faction) return { ok: false, message: 'Nieznana frakcja' };
 
-      const type = rawType === 'farm' ? 'factory' : rawType;
+      const type = rawType;
       if (type === 'mine') {
         if (faction.type !== 'player') return { ok: false, message: 'Miny może stawiać tylko gracz' };
         const x = Math.floor(gridX);
@@ -3798,7 +3806,7 @@ export class GameSimulation {
     if (!placement.ok) return placement;
     const { x: gx, y: gy, cost } = placement;
     const faction = this.factions.get(factionId);
-    const type = rawType === 'farm' ? 'factory' : rawType;
+    const type = rawType;
 
     faction.gold -= cost;
     if (type === 'mine') {
@@ -3859,6 +3867,15 @@ export class GameSimulation {
         this.stats.buildingsBuilt += 1;
         this.pushEvent('Zbudowano Radar.', 'city');
       }
+    } else if (type === 'farm') {
+      record.name = 'Gospodarstwo';
+      record.level = 1;
+      faction.farms.push(record);
+      this.railways.connectFactory(this, faction, record);
+      if (factionId === PLAYER_ID) {
+        this.stats.buildingsBuilt += 1;
+        this.pushEvent('Zbudowano Gospodarstwo Poz. I.', 'city');
+      }
     } else if (type === 'factory') {
       record.name = `Fabryka #${faction.factories.length + 1}`;
       faction.factories.push(record);
@@ -3902,7 +3919,54 @@ export class GameSimulation {
   }
 
   buildPlayerFarm(gridX, gridY) {
-    return this.buildStructureForFaction(PLAYER_ID, 'factory', gridX, gridY);
+    return this.buildStructureForFaction(PLAYER_ID, 'farm', gridX, gridY);
+  }
+
+  getFarmUpgradeInfo(factionId, farmId) {
+    const faction = this.factions.get(factionId);
+    const farm = faction?.farms.find((building) => building.id === farmId);
+    if (!this.active || this.matchResult !== 'none' || !farm || this.getFactionAt(farm.x, farm.y)?.id !== factionId) {
+      return { ok: false, message: 'Gospodarstwo jest poza twoim terytorium' };
+    }
+    const converting = farm.level === FARM_REGEN_BONUS.length;
+    const cost = converting ? FARM_TO_FACTORY_COST : FARM_UPGRADE_COSTS[farm.level - 1];
+    const info = { farm, cost, converting, regenBonus: FARM_REGEN_BONUS[farm.level - 1] };
+    if (converting && this.getBuildingCountForFaction(faction, 'factory') >= this.getBuildingLimitForFaction(faction, 'factory')) {
+      return { ...info, ok: false, message: 'Osiągnięto limit Fabryk' };
+    }
+    if (faction.gold < cost) return { ...info, ok: false, message: `Wymagane ${formatGold(cost)} zł` };
+    return { ...info, ok: true };
+  }
+
+  upgradeFarm(factionId, farmId) {
+    try {
+      const info = this.getFarmUpgradeInfo(factionId, farmId);
+      if (!info.ok) return info;
+      const faction = this.factions.get(factionId);
+      const { farm, cost, converting } = info;
+      if (converting) {
+        const { id, x, y } = farm;
+        const factory = { id, type: 'factory', x, y, name: `Fabryka #${faction.factories.length + 1}` };
+        this.railways.removeFactory(id);
+        faction.farms.splice(faction.farms.indexOf(farm), 1);
+        faction.factories.push(factory);
+        faction.constructed.factory += 1;
+        faction.gold -= cost;
+        this.railways.connectFactory(this, faction, factory);
+        this.recomputeFactionStats(faction);
+        if (factionId === PLAYER_ID) this.pushEvent('Przekształcono Gospodarstwo w Fabrykę.', 'city');
+        return { ok: true, building: factory, cost };
+      }
+
+      faction.gold -= cost;
+      farm.level += 1;
+      this.recomputeFactionStats(faction);
+      if (factionId === PLAYER_ID) this.pushEvent(`Ulepszono Gospodarstwo do Poz. ${farm.level === 2 ? 'II' : 'III'}.`, 'city');
+      return { ok: true, building: farm, cost };
+    } catch (error) {
+      console.error('Nie udało się rozbudować Gospodarstwa.', error);
+      return { ok: false, message: 'Nie udało się rozbudować Gospodarstwa' };
+    }
   }
 
   buildPlayerPort(gridX, gridY) {
@@ -4148,6 +4212,18 @@ export class GameSimulation {
    */
   handleBuildingCaptureAt(x, y, attacker, defender) {
     let statsChanged = false;
+
+    for (let i = defender.farms.length - 1; i >= 0; i -= 1) {
+      const farm = defender.farms[i];
+      if (Math.abs(farm.x - x) > 2 || Math.abs(farm.y - y) > 2) continue;
+      defender.farms.splice(i, 1);
+      attacker.farms.push(farm);
+      this.railways.removeFactory(farm.id);
+      this.railways.connectFactory(this, attacker, farm);
+      statsChanged = true;
+      if (attacker.id === PLAYER_ID) this.pushEvent(`Przejęto Gospodarstwo od ${defender.name}!`, 'city');
+      else if (defender.id === PLAYER_ID) this.pushEvent(`Utracono Gospodarstwo (${attacker.name}).`, 'warning');
+    }
 
     const radarIndex = defender.radars.findIndex((radar) => radar.x === x && radar.y === y);
     if (radarIndex !== -1) {
@@ -4928,6 +5004,8 @@ export class GameSimulation {
       victim.factories.length = 0;
     }
     victim.militaryBases.length = 0;
+    for (const farm of victim.farms) this.railways.removeFactory(farm.id);
+    victim.farms.length = 0;
     victim.airbases.length = 0;
     victim.radars.length = 0;
     if (this.airPatrols.length > 0) this.airPatrols = this.airPatrols.filter((plane) => plane.ownerId !== victim.id);
@@ -5015,6 +5093,7 @@ export class GameSimulation {
           enemiesStopped: Math.round(ft.enemiesStopped || 0),
         })),
         factories: f.factories.map((fa) => ({ ...fa })),
+        farms: f.farms.map((farm) => ({ ...farm })),
         militaryBases: f.militaryBases.map((base) => ({ ...base })),
         airbases: f.airbases.map((airbase) => ({ ...airbase })),
         radars: f.radars.map((radar) => ({ ...radar })),
@@ -5261,7 +5340,13 @@ export class GameSimulation {
             grid[base.y * this.width + base.x] !== TERRAIN.WATER)
           .map((base) => ({ ...base }));
       }
-      rec.farms = rec.factories;
+      if (Array.isArray(raw.farms)) {
+        rec.farms = raw.farms.filter((farm) => farm?.type === 'farm' && typeof farm.id === 'string' &&
+          Number.isInteger(farm.level) && farm.level >= 1 && farm.level <= FARM_REGEN_BONUS.length &&
+          Number.isInteger(farm.x) && farm.x >= 0 && farm.x < this.width &&
+          Number.isInteger(farm.y) && farm.y >= 0 && farm.y < this.height &&
+          grid[farm.y * this.width + farm.x] !== TERRAIN.WATER).map((farm) => ({ ...farm }));
+      }
       if (Array.isArray(raw.airbases)) {
         rec.airbases = raw.airbases.filter((base) => typeof base?.id === 'string' &&
           Number.isInteger(base.x) && base.x >= 0 && base.x < this.width &&

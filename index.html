@@ -883,6 +883,10 @@
                   </span>
                   <span id="hud-build-factory-meta" class="hud-action-meta">2.2K zł · 0/1</span>
                 </button>
+                <button id="hud-build-farm-btn" type="button" class="fw-tile-btn" title="Gospodarstwo daje premię regeneracji i wysyła zboże do Miast" disabled>
+                  <span class="fw-tile-head"><span class="hud-action-title">Gospodarstwo</span></span>
+                  <span id="hud-build-farm-meta" class="hud-action-meta">1.6K zł · 0/1</span>
+                </button>
 
                 <button
                   id="hud-found-capital-btn"
@@ -1115,8 +1119,11 @@
             ×
           </button>
         </header>
-        <p class="city-upg-desc">
+        <p id="city-upg-desc" class="city-upg-desc">
           Przekształć w metropolię: <strong>2.75× limit populacji</strong>, wyższy dochód z pociągów i zasoby <strong>×1.5</strong> (nie zastępuje Stolicy).
+        </p>
+        <p id="farm-upg-desc" class="city-upg-desc" hidden>
+          Dostawy zboża do Miast dają 14 zł. Wiosną ich przychód rośnie o 15%.
         </p>
         <button id="btn-upgrade-grand-city" type="button" class="primary-cta city-upg-btn">
           Ulepsz do Dużego Miasta (5.5K zł)

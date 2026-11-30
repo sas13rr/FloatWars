@@ -25,6 +25,7 @@ export function readConstructedCounts(faction) {
     city: legacyCount(faction.cities),
     fort: legacyCount(faction.forts),
     factory: legacyCount(faction.factories),
+    farm: legacyCount(Array.isArray(faction.farms) ? faction.farms.filter((farm) => farm?.type === 'farm' && farm.level >= 1) : []),
     port: legacyCount(faction.ports),
   };
   try {

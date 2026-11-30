@@ -2032,7 +2032,7 @@ body[data-state='running'] .hud-bottom-left {
 .fw-dock-top {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(78px, auto) repeat(10, minmax(0, 1fr));
+  grid-template-columns: minmax(78px, auto) repeat(11, minmax(0, 1fr));
   gap: 5px;
   align-items: stretch;
 }
