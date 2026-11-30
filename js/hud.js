@@ -16,6 +16,8 @@ import {
 } from './techTree.js';
 import { formatAllianceTimer } from './diplomacy.js';
 
+const DOCK_VISIBILITY_CHECK_MS = 1000;
+
 /**
  * Kontroler HUD-u rozgrywki FloatWars (Cegła 3.5):
  * - Pasek Celu 75% (Kontrola świata + Lider + 30s Ochrony Startowej).
@@ -72,7 +74,10 @@ export class GameHud {
     this.shieldBadgeEl = document.getElementById('hud-shield-badge');
 
     // Dolny HUD Warfront / FrontWars
+    this.gameHud = document.getElementById('game-hud');
     this.frontHud = document.getElementById('frontwars-hud');
+    this.commandDock = this.frontHud?.querySelector('.fw-dock');
+    this.dockVisibilityTimer = null;
     this.allianceOffersEl = document.getElementById('hud-alliance-offers');
     this.eventLogEl = document.getElementById('hud-event-log');
     this.attacksListEl = document.getElementById('hud-attacks-list');
@@ -622,31 +627,67 @@ export class GameHud {
   }
 
   setVisible(isRunning) {
-    if (this.matchTopRight) this.matchTopRight.hidden = !isRunning;
-    if (this.worldControlBar) this.worldControlBar.hidden = !isRunning;
-    if (this.frontHud) this.frontHud.hidden = !isRunning;
-    if (this.leaderboardEl) this.leaderboardEl.hidden = !isRunning;
     if (isRunning) {
-      const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
-      this.setLeaderboardCollapsed(isMobile);
-      this.setMobileBuildDrawerOpen(false);
-    } else {
-      if (this.cityBonusesEl) this.cityBonusesEl.hidden = true;
-      if (this.placementBannerEl) this.placementBannerEl.hidden = true;
-      if (this.navalAlertsEl) {
-        this.navalAlertsEl.hidden = true;
-        this.navalAlertsEl.innerHTML = '';
-        this.navalAlertNodes.clear();
+      if (this.dockVisibilityTimer === null) {
+        this.dockVisibilityTimer = window.setInterval(() => this.ensureDockVisible(), DOCK_VISIBILITY_CHECK_MS);
       }
-      this.setMobileBuildDrawerOpen(false);
-      this.closeTechModal();
-      this.closeDiplomacy();
-      this.closeCityUpgradePopover();
-      this.hideTooltip();
-      this.hideEndgameModal();
-      this.shownEndgameResult = 'none';
-      this.lastLeaderboardSyncSec = -1;
-      this.lastPlacementMode = null;
+    } else {
+      window.clearInterval(this.dockVisibilityTimer);
+      this.dockVisibilityTimer = null;
+    }
+    try {
+      if (this.matchTopRight) this.matchTopRight.hidden = !isRunning;
+      if (this.worldControlBar) this.worldControlBar.hidden = !isRunning;
+      if (this.frontHud) this.frontHud.hidden = !isRunning;
+      if (this.leaderboardEl) this.leaderboardEl.hidden = !isRunning;
+      if (isRunning) {
+        this.setLeaderboardCollapsed(window.innerWidth <= 768);
+        this.setMobileBuildDrawerOpen(false);
+      } else {
+        if (this.cityBonusesEl) this.cityBonusesEl.hidden = true;
+        if (this.placementBannerEl) this.placementBannerEl.hidden = true;
+        if (this.navalAlertsEl) {
+          this.navalAlertsEl.hidden = true;
+          this.navalAlertsEl.innerHTML = '';
+          this.navalAlertNodes.clear();
+        }
+        this.setMobileBuildDrawerOpen(false);
+        this.closeTechModal();
+        this.closeDiplomacy();
+        this.closeCityUpgradePopover();
+        this.hideTooltip();
+        this.hideEndgameModal();
+        this.shownEndgameResult = 'none';
+        this.lastLeaderboardSyncSec = -1;
+        this.lastPlacementMode = null;
+      }
+    } catch (error) {
+      console.error('Nie udało się ustawić widoczności HUD-u.', error);
+    }
+    if (isRunning) this.ensureDockVisible();
+  }
+
+  ensureDockVisible() {
+    try {
+      if (document.body.dataset.state !== 'running' || !this.commandDock) return;
+      for (const element of [this.gameHud, this.frontHud, this.commandDock]) {
+        if (!element) continue;
+        if (element.hidden) element.hidden = false;
+        const style = window.getComputedStyle(element);
+        if (style.display === 'none') element.style.removeProperty('display');
+        if (style.visibility !== 'visible') element.style.removeProperty('visibility');
+        if (element.style.opacity === '0' || style.opacity === '0') {
+          element.style.removeProperty('opacity');
+        }
+      }
+      const viewport = window.visualViewport;
+      if (viewport && this.gameHud) {
+        const viewportBottom = viewport.offsetTop + viewport.height;
+        const bottomInset = Math.max(0, this.gameHud.getBoundingClientRect().bottom - viewportBottom);
+        this.gameHud.style.setProperty('--hud-viewport-bottom', `${bottomInset}px`);
+      }
+    } catch (error) {
+      console.error('Nie udało się przywrócić dolnego doku.', error);
     }
   }
 
@@ -1310,6 +1351,14 @@ export class GameHud {
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
+    try {
+      this.syncDom(sim, placementMode, force);
+    } catch (error) {
+      console.error('Nie udało się zaktualizować HUD-u.', error);
+    }
+  }
+
+  syncDom(sim, placementMode, force) {
     if (!sim || !sim.active) return;
     this.lastSim = sim;
 

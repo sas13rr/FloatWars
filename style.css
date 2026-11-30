@@ -1073,6 +1073,7 @@ body[data-state='searching'] .searching-spinner {
 .hud-layer {
   position: fixed;
   inset: 0;
+  height: 100dvh;
   z-index: 10;
   pointer-events: none;
   opacity: 0;
@@ -1686,8 +1687,10 @@ body[data-state='running'] .hud-bottom-left {
 
 /* Bottom-Center Warfront / FrontWars Gameplay HUD */
 .hud-bottom-center {
+  --hud-dock-gap: 14px;
+  position: absolute;
   left: 50%;
-  bottom: 14px;
+  bottom: calc(var(--hud-dock-gap) + var(--hud-viewport-bottom, 0px));
   transform: translateX(-50%);
   width: min(780px, calc(100% - 472px));
   min-width: 660px;
@@ -3375,9 +3378,9 @@ body[data-state='running'] .hud-bottom-left {
   }
 
   .hud-bottom-center {
+    --hud-dock-gap: 58px;
     left: 10px;
     right: 10px;
-    bottom: 58px;
     width: auto;
     min-width: 0;
   }
@@ -3604,9 +3607,9 @@ body[data-state='running'] .hud-bottom-left {
   }
 
   .hud-bottom-center {
+    --hud-dock-gap: 8px;
     left: 8px;
     right: 8px;
-    bottom: 8px;
     width: auto;
     min-width: 0;
   }

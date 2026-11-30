@@ -34,6 +34,8 @@ import {
   serializeMatchState,
 } from './saveManager.js';
 
+const VIEWPORT_RESIZE_DEBOUNCE_MS = 150;
+
 /**
  * Główny koordynator aplikacji FloatWars (Cegła 3):
  * - Spina przepływ Menu Główne -> Lobby (do 200 Botów, do 44 Nacji, 4 poziomy trudności AI)
@@ -136,7 +138,7 @@ class FloatWarsApp {
     this.lobbyBackBtn = document.getElementById('lobby-back-btn');
 
     // HUD gry
-    this.hudLayer = document.getElementById('hud-layer');
+    this.hudLayer = document.getElementById('game-hud');
     this.hudMenuBtn = document.getElementById('hud-menu-btn');
     this.hudMapName = document.getElementById('hud-map-name');
     this.hudMapMeta = document.getElementById('hud-map-meta');
@@ -515,16 +517,21 @@ class FloatWarsApp {
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
-    document.body.dataset.placement = mode;
-    if (mode !== 'none') {
-      this.hud.closeDiplomacy();
-      this.hud.closeTechModal();
-      this.hud.hideTooltip();
+    try {
+      document.body.dataset.placement = mode;
+      if (mode !== 'none') {
+        this.hud.closeDiplomacy();
+        this.hud.closeTechModal();
+        this.hud.hideTooltip();
+      }
+      this.updateReadoutPrompt();
+      if (this.simulation.active) {
+        this.hud.sync(this.simulation, this.placementMode, true);
+      }
+    } catch (error) {
+      console.error('Nie udało się zaktualizować trybu budowy.', error);
     }
-    this.updateReadoutPrompt();
-    if (this.simulation.active) {
-      this.hud.sync(this.simulation, this.placementMode, true);
-    }
+    if (mode === 'none') this.hud.ensureDockVisible();
     this.needsRender = true;
   }
 
@@ -2319,11 +2326,22 @@ class FloatWarsApp {
   }
 
   bindEvents() {
-    const resizeObserver = new ResizeObserver(() => {
-      this.syncCanvasSize();
-    });
+    let resizeTimer;
+    const scheduleResize = () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        try {
+          this.syncCanvasSize();
+        } catch (error) {
+          console.error('Nie udało się dopasować mapy do rozmiaru widoku.', error);
+        }
+        this.hud.ensureDockVisible();
+      }, VIEWPORT_RESIZE_DEBOUNCE_MS);
+    };
+    const resizeObserver = new ResizeObserver(scheduleResize);
     resizeObserver.observe(this.canvas);
-    window.addEventListener('resize', () => this.syncCanvasSize());
+    window.addEventListener('resize', scheduleResize);
+    window.visualViewport?.addEventListener('resize', scheduleResize);
 
     // Profil gracza
     this.playerNickInput?.addEventListener('input', () => {
