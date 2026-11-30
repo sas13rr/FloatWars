@@ -1,6 +1,7 @@
 import {
   drawCrownIcon25D,
   drawFactory25D,
+  drawResourceBuilding25D,
   drawFort25D,
   drawGrandCity25D,
   drawHandshakeBadge25D,
@@ -9,7 +10,7 @@ import {
   drawPlayerCity25D,
   drawPort25D,
 } from './buildingsRenderer.js';
-import { TERRAIN } from './mapsConfig.js';
+import { RES_INCOME, TERRAIN } from './mapsConfig.js';
 import {
   BUILD_RELAXED_DIST,
   BUILDING_MIN_SPACING,
@@ -25,8 +26,13 @@ const MINIMAP_HEIGHT = 100;
 const MINIMAP_WATER_RGB = [16, 36, 56];
 const MINIMAP_HIGHLAND_RGB = [88, 98, 90];
 const MINIMAP_LAND_RGB = [66, 84, 74];
-const DEPOSIT_MARKER_MIN_ZOOM = 1.25;
-const DEPOSIT_MARKER_COLORS = { coal: '#b9c6d1', oil: '#68d5e8', gold: '#ffd56c' };
+const RESOURCE_BUILDING_MIN_ZOOM = 0.82;
+const NEUTRAL_RESOURCE_COLOR = '#8492a0';
+const RESOURCE_MODELS = {
+  coal: { name: 'Kopalnia Węgla', label: 'Węgiel', height: 12 },
+  gold: { name: 'Kopalnia Złota', label: 'Złoto', height: 9 },
+  oil: { name: 'Szyb Naftowy', label: 'Ropa naftowa', height: 13 },
+};
 
 /**
  * Renderer FloatWars (Cegła 3.5):
@@ -501,13 +507,15 @@ export class MapRenderer {
       viewBounds
     );
 
+    let hoveredResource = null;
     // 7. Budynki wszystkich frakcji (Miasta, Duże Miasta, Forty, Fabryki, Porty, założone Stolice) + ostrzał obronny
     if (simulation && simulation.active) {
       this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds);
       this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
       this.drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds);
       this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
-      this.drawResourceDepositsLayer(ctx, simulation, camera, viewBounds);
+      const resourcePointer = options.placementMode && options.placementMode !== 'none' ? null : options.pointerScreen;
+      hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, resourcePointer);
       this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
       this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
     }
@@ -540,6 +548,7 @@ export class MapRenderer {
       }
     }
 
+    if (hoveredResource) this.drawResourceTooltip(ctx, hoveredResource);
     ctx.restore();
   }
 
@@ -1369,63 +1378,84 @@ export class MapRenderer {
     }
   }
 
-  drawResourceDepositsLayer(ctx, simulation, camera, viewBounds) {
-    if (!simulation.resourceDeposits?.length || camera.zoom < camera.getFitZoom() * DEPOSIT_MARKER_MIN_ZOOM) return;
-    ctx.save();
+  drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, pointer) {
+    if (!simulation.resourceDeposits?.length || camera.zoom < camera.getFitZoom() * RESOURCE_BUILDING_MIN_ZOOM) {
+      return null;
+    }
     try {
+      const u = Math.max(1.15, this.getCapitalPixelUnit(camera) * 0.82);
+      const visible = [];
+      let hovered = null;
+      let bestDist = Infinity;
       for (const { type, x, y } of simulation.resourceDeposits) {
         if (x < viewBounds.minX || x > viewBounds.maxX || y < viewBounds.minY || y > viewBounds.maxY) continue;
-        const color = DEPOSIT_MARKER_COLORS[type];
-        if (!color) continue;
+        const model = RESOURCE_MODELS[type];
+        if (!model) continue;
         const position = camera.worldToScreen(x + 0.5, y + 0.5);
-        this.drawResourceMarker(ctx, Math.round(position.x), Math.round(position.y), type, color);
+        const cx = Math.round(position.x);
+        const cy = Math.round(position.y);
+        const ownerId = simulation.ownerGrid[y * simulation.width + x];
+        const color = simulation.factions.get(ownerId)?.colorHex || NEUTRAL_RESOURCE_COLOR;
+        const entry = { cx, cy, type, model, u, color };
+        visible.push(entry);
+
+        if (!pointer) continue;
+        const dx = pointer.x - cx;
+        const dy = pointer.y - cy;
+        if (dx < -7 * u || dx > 12 * u || dy < -model.height * u || dy > 4 * u) continue;
+        const dist = dx * dx + (dy + model.height * u * 0.45) ** 2;
+        if (dist < bestDist) {
+          hovered = entry;
+          bestDist = dist;
+        }
       }
+      for (const entry of visible) {
+        if (entry === hovered) continue;
+        drawResourceBuilding25D(ctx, entry.cx, entry.cy, u, entry.type, entry.color, animTimeSec, false);
+      }
+      if (hovered) {
+        drawResourceBuilding25D(ctx, hovered.cx, hovered.cy, u, hovered.type, hovered.color, animTimeSec, true);
+      }
+      return hovered;
     } catch (error) {
       console.error('Nie udało się narysować złóż.', error);
-    } finally {
-      ctx.restore();
+      return null;
     }
   }
 
-  drawResourceMarker(ctx, x, groundY, type, color) {
-    const y = groundY - 12;
-    ctx.fillStyle = '#142433';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(x - 3, y + 7);
-    ctx.lineTo(x, groundY);
-    ctx.lineTo(x + 3, y + 7);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x, y, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+  drawResourceTooltip(ctx, { cx, cy, type, model, u, color }) {
+    ctx.save();
+    try {
+      const titleFont = '700 13px Outfit, system-ui, sans-serif';
+      const detailFont = '500 11px Outfit, system-ui, sans-serif';
+      const detail = `${model.label} · +${RES_INCOME[type]} złota/s`;
+      ctx.font = titleFont;
+      const nameWidth = ctx.measureText(model.name).width;
+      ctx.font = detailFont;
+      const width = Math.ceil(Math.max(nameWidth, ctx.measureText(detail).width)) + 22;
+      const height = 44;
+      const left = Math.max(8, Math.min(this.viewWidth - width - 8, Math.round(cx - width / 2)));
+      const above = cy - model.height * u - height - 8;
+      const preferredY = above >= 70 ? above : cy + 5 * u + 10;
+      const top = Math.max(8, Math.min(this.viewHeight - height - 8, Math.round(preferredY)));
 
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    if (type === 'coal') {
-      ctx.moveTo(x - 5, y + 3);
-      ctx.lineTo(x - 4, y - 1);
-      ctx.lineTo(x - 1, y - 4);
-      ctx.lineTo(x + 3, y - 3);
-      ctx.lineTo(x + 5, y + 1);
-      ctx.lineTo(x + 2, y + 4);
-      ctx.closePath();
-      ctx.fill();
-    } else if (type === 'oil') {
-      ctx.moveTo(x, y - 5);
-      ctx.quadraticCurveTo(x + 4, y - 1, x + 4, y + 1);
-      ctx.quadraticCurveTo(x + 4, y + 4, x, y + 4);
-      ctx.quadraticCurveTo(x - 4, y + 4, x - 4, y + 1);
-      ctx.quadraticCurveTo(x - 4, y - 1, x, y - 5);
-      ctx.fill();
-    } else {
-      ctx.fillRect(x - 2, y - 4, 4, 3);
-      ctx.fillRect(x - 5, y, 4, 3);
-      ctx.fillRect(x + 1, y, 4, 3);
+      ctx.fillStyle = 'rgba(11, 21, 33, 0.97)';
+      ctx.fillRect(left, top, width, height);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left + 0.5, top + 0.5, width - 1, height - 1);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = titleFont;
+      ctx.fillStyle = '#f4f7fb';
+      ctx.fillText(model.name, left + 11, top + 7);
+      ctx.font = detailFont;
+      ctx.fillStyle = '#f3d480';
+      ctx.fillText(detail, left + 11, top + 25);
+    } catch (error) {
+      console.error('Nie udało się narysować opisu złoża.', error);
+    } finally {
+      ctx.restore();
     }
   }
 

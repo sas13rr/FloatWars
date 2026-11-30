@@ -461,6 +461,111 @@ export function drawFactory25D(ctx, cx, cy, u, ownerColor = '#f0b443', animTimeS
 
 export const drawFarm25D = drawFactory25D;
 
+export function drawResourceBuilding25D(ctx, cx, cy, u, type, ownerColor, animTimeSec, isHovered) {
+  const px = (x, y, w, h, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(cx + x * u), Math.round(cy + y * u), Math.max(1, Math.round(w * u)), Math.max(1, Math.round(h * u)));
+  };
+  const face = (color, points) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx + points[0][0] * u, cy + points[0][1] * u);
+    for (let i = 1; i < points.length; i += 1) {
+      ctx.lineTo(cx + points[i][0] * u, cy + points[i][1] * u);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+  const beam = (x1, y1, x2, y2, width, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, width * u);
+    ctx.beginPath();
+    ctx.moveTo(cx + x1 * u, cy + y1 * u);
+    ctx.lineTo(cx + x2 * u, cy + y2 * u);
+    ctx.stroke();
+  };
+
+  ctx.save();
+  try {
+    drawStonePlinth(ctx, cx, cy, u, 5.6);
+    const outline = '#111923';
+    const steel = isHovered ? '#b1beca' : '#7f91a2';
+
+    if (type === 'coal') {
+      // Głowica szybu i stalowa wieża wyciągowa.
+      beam(-4.7, -1, -4, -9.3, 1.5, outline);
+      beam(0.3, -1, -0.4, -9.3, 1.6, outline);
+      beam(-4, -8, 0, -2, 0.9, steel);
+      beam(-0.5, -8, -4.4, -2, 0.9, steel);
+      face('#9d6971', [[-5.4, -10], [-4, -11.5], [1.5, -11.5], [0.2, -10]]);
+      px(-5.4, -10, 5.6, 2.2, '#65454a');
+      face('#402d34', [[0.2, -10], [1.5, -11.5], [1.5, -9.3], [0.2, -7.8]]);
+      px(-3.2, -9.6, 1.7, 1.4, '#263743');
+      px(-2.9, -9.4, 0.8, 0.8, '#d1dae0');
+      px(-5.2, -2.6, 5.5, 2.9, outline);
+      px(-4.7, -2.4, 4.4, 0.8, '#536575');
+
+      // Kanciasta hałda z jaśniejszą, oświetloną skarpą.
+      face('#19232b', [[-1.1, 0.3], [0.4, -2], [1.8, -2.3], [3.1, -4.1], [4.7, -3.5], [6.4, 0.1]]);
+      face('#3b4854', [[-0.2, -0.2], [1.8, -2.3], [3.1, -4.1], [4.1, -3.8], [2.8, -0.8]]);
+      px(3.7, -2, 1, 0.8, '#67737d');
+    } else if (type === 'gold') {
+      // Skała i drewniane obramowanie wejścia do sztolni.
+      face('#3d3531', [[-6.2, 0.4], [-6.2, -3], [-4.2, -6.9], [-1.6, -8], [1.8, -7.3], [4.2, -5], [5, 0.2]]);
+      face('#a48b6a', [[-5.9, -2.9], [-4.2, -6.9], [-1.6, -8], [1.8, -7.3], [0.2, -5.7], [-3.8, -5.3]]);
+      face('#766353', [[-5.9, -2.9], [-3.8, -5.3], [0.2, -5.7], [2, -3.6], [2, 0.1], [-5.9, 0.2]]);
+      px(-4.5, -3.8, 5.4, 4.1, '#51392e');
+      px(-3.4, -3.8, 3.4, 4.1, '#12141a');
+      px(-2.8, -4.7, 2.4, 1.4, '#12141a');
+      px(-4.7, -4.8, 0.9, 5, '#c08e60');
+      px(0.3, -4.8, 0.8, 5, '#a2704f');
+      px(-4.8, -4.8, 5.9, 1, '#d0a071');
+
+      face('#b7852f', [[1.9, 0.2], [2.2, -1.9], [3.8, -2.7], [4.5, -0.7], [5.2, -1.5], [6.4, -0.8], [6.4, 0.3]]);
+      face('#ffd76a', [[2.2, -1.9], [3.8, -2.7], [4.5, -0.7], [3, -0.5]]);
+      px(5, -1.2, 1.1, 0.9, '#f7c556');
+      const shine = Math.max(0, Math.sin(animTimeSec * 2.9 + cx * 0.03)) ** 6;
+      if (shine > 0.1 || isHovered) {
+        const alpha = Math.max(shine * 0.75, isHovered ? 0.42 : 0);
+        const glint = `rgba(255, 246, 191, ${alpha.toFixed(2)})`;
+        px(2.7, -2.6, 2.5, 0.6, glint);
+        px(3.6, -3.5, 0.6, 2.4, glint);
+      }
+    } else if (type === 'oil') {
+      // Zwężana czarna kratownica z krzyżulcami.
+      beam(-4.9, 0, -2.6, -11.1, 1.6, outline);
+      beam(1.6, 0, -0.5, -11.1, 1.6, outline);
+      beam(-1.8, -11.5, -4, 0, 0.7, '#526474');
+      beam(-4.3, -0.5, 0.5, -4.4, 0.9, '#273543');
+      beam(0.6, -0.5, -3.6, -4.4, 0.9, '#273543');
+      beam(-3.7, -4.6, -0.1, -8.1, 0.9, '#273543');
+      beam(0, -4.6, -3, -8.1, 0.9, '#273543');
+      px(-4.2, -5, 5.2, 0.8, steel);
+      px(-3.7, -8.4, 4.4, 0.7, '#526474');
+      px(-3.1, -11.9, 3.1, 1.4, outline);
+      px(-2.8, -11.8, 2.4, 0.7, steel);
+
+      // Zbiornik z zaokrąglonym wiekiem i zacienioną prawą stroną.
+      px(2, -3.3, 4.7, 3.8, outline);
+      px(2.4, -3.1, 3.9, 2.9, '#84939b');
+      px(5.3, -3.1, 1, 2.9, '#536572');
+      ctx.fillStyle = '#c3cfd1';
+      ctx.beginPath();
+      ctx.ellipse(cx + 4.4 * u, cy - 3.1 * u, 2 * u, 0.9 * u, 0, 0, Math.PI * 2);
+      ctx.fill();
+      px(3.8, -3.8, 1.1, 0.8, '#526474');
+    }
+
+    const flagX = Math.round(cx + 5.7 * u);
+    const flagY = Math.round(cy - 0.6 * u);
+    drawAnimatedPennant(ctx, flagX, flagY, Math.max(1, u * 0.68), ownerColor, animTimeSec);
+  } catch (error) {
+    console.error('Nie udało się narysować budynku złoża.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
 /**
  * Rysuje małą, czytelną 3-paskową flagę Nacji (14×9 px) obok nazwy państwa.
  */
