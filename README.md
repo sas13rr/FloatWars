@@ -14,7 +14,7 @@ Beta 1.1 wzmacnia natarcie przy przewadze wojska, podkreśla obronną rolę wyż
 
 Beta 1.1.1 losuje zestaw garnizonów z rzeczywistych punktów na mapie. Każde z 205 miast w katalogu ma własny zabytek 2.5D.
 
-Beta 1.3 dodaje profil gracza, flagi ze zdjęć i aktualizację flag na żywo w Lobby, HUD i na mapie.
+Beta 1.3 dodaje profil gracza ze zmianą nicku, flagi ze zdjęć i aktualizację flag na żywo w Lobby, HUD i na mapie.
 
 **[▶️ Zagraj teraz](https://sas13rr.github.io/FloatWars/)**
 

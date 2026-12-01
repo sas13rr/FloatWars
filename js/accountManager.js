@@ -311,6 +311,7 @@ export class AccountManager {
         invalid_password: 'Nieprawidłowe obecne hasło.',
         nickname_taken: 'Ten nick jest już zajęty.',
         invalid_nickname: 'Nick musi mieć 3–20 znaków (litery, cyfry, _, ., -).',
+        invalid_new_password: 'Nowe hasło musi mieć 6–64 znaki i najwyżej 72 bajty.',
       };
       return { ok: false, error: Object.hasOwn(messages, data?.message) ? messages[data.message]
         : 'Operacja na profilu jest teraz niedostępna.' };
