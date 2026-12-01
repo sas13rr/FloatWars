@@ -7,6 +7,14 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     base: './',
+    build: {
+      rolldownOptions: {
+        input: {
+          game: path.resolve(__dirname, 'index.html'),
+          admin: path.resolve(__dirname, 'admin.html'),
+        },
+      },
+    },
     plugins: [
       react(),
       tailwindcss(),

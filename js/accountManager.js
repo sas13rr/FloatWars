@@ -320,16 +320,28 @@ export class AccountManager {
   }
 
   async loadCloudProfile() {
+    const revision = this.profileFlagRevision;
     const result = await this.profileRpc('fw_get_profile');
     if (result.ok && result.data) {
       this.persistSession({
         ...this.session,
         nickname: LOGIN_REGEX.test(result.data.nickname) ? result.data.nickname : this.session.login,
         canChangeNickname: result.data.nickname_available === true,
-        flag: normalizePlayerFlag(result.data.flag),
+        flag: revision === this.profileFlagRevision ? normalizePlayerFlag(result.data.flag) : this.session.flag,
       });
     }
     return result;
+  }
+
+  applyLiveProfileFlag(accountId, flag) {
+    try {
+      if (this.session?.userId !== accountId) return false;
+      const design = normalizePlayerFlag(flag);
+      if (!design) return false;
+      this.profileFlagRevision = (this.profileFlagRevision ?? 0) + 1;
+      this.persistSession({ ...this.session, flag: design });
+      return true;
+    } catch { return false; }
   }
 
   async saveProfileFlag(design) {

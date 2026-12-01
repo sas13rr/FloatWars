@@ -41,7 +41,7 @@ import { APP_VERSION, CHANGELOG_SEEN_KEY, NEWS_SEEN_KEY, SoundManager, readSound
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
-import { OnlineClient, RECONNECT_TIMEOUT_MS } from './onlineClient.js';
+import { OnlineClient, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles } from './onlineClient.js';
 
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
@@ -547,6 +547,7 @@ class FloatWarsApp {
             this.guestFlag = flag;
           }
           this.lobbyManager.setFlag(flag, !session);
+          this.applyVisualProfileFlags();
           status.textContent = 'Flaga została zapisana.';
         } catch (error) {
           if (request !== revision) return;
@@ -595,6 +596,7 @@ class FloatWarsApp {
         this.playerNickInput.readOnly = Boolean(session?.userId);
       }
       this.syncProfileEditor?.(session);
+      this.applyVisualProfileFlags(this.onlineMatch ? this.online : null);
     } catch (error) {
       console.warn('Nie udało się wyświetlić profilu gracza.', error);
     }
@@ -1713,6 +1715,7 @@ class FloatWarsApp {
 
   renderAccountState() {
     const session = this.accountManager.getSession();
+    this.syncLiveProfileSubscription(session?.userId);
     const cloudInfo = getCloudStatusInfo();
 
     if (this.cloudStatusDot) {
@@ -2001,16 +2004,17 @@ class FloatWarsApp {
     const versions = room.roster.map(({ id, flag_version }) => [id, flag_version ?? null]);
     const key = JSON.stringify(versions);
     if (room.profileFlagsKey === key) return;
+    const revision = room.profileFlagsRevision;
     try {
       room.loadingProfileFlags = true;
       const { ok, data } = versions.some(([, version]) => version)
         ? await this.accountManager.profileRpc('fw_lobby_flags', { p_code: room.code })
         : { ok: true, data: [] };
-      if (!ok || this.online !== room || !Array.isArray(data)) return;
+      if (!ok || this.online !== room || !Array.isArray(data) || revision !== room.profileFlagsRevision) return;
       room.profileFlags = new Map(data.map(({ id, flag }) => [id, normalizePlayerFlag(flag)]));
       room.profileFlagsKey = key;
       if (this.state === 'lobby') this.renderLobbyState();
-      if (this.onlineMatch) this.applyOnlineProfileFlags(room);
+      if (this.onlineMatch) this.applyVisualProfileFlags(room);
     } catch (error) {
       console.warn('Nie udało się wczytać flag pokoju.', error);
     } finally {
@@ -2018,16 +2022,75 @@ class FloatWarsApp {
     }
   }
 
-  applyOnlineProfileFlags(room, manifest = room.manifest) {
+  syncLiveProfileSubscription(accountId) {
+    try {
+      if (accountId === this.liveProfileAccount) return;
+      this.stopLiveProfiles?.();
+      this.liveProfileAccount = accountId;
+      if (accountId) {
+        this.stopLiveProfiles = subscribeToLiveProfiles(this.accountManager, accountId,
+          (update) => this.receiveLiveProfile(update), () => this.refreshLiveProfiles());
+      } else {
+        this.stopLiveProfiles = null;
+      }
+      this.applyVisualProfileFlags(this.onlineMatch ? this.online : null);
+    } catch (error) {
+      console.warn('Nie udało się podpiąć aktualizacji flag.', error);
+    }
+  }
+
+  receiveLiveProfile({ accountId, flag }) {
+    try {
+      const design = normalizePlayerFlag(flag);
+      if (!design) return;
+      const own = this.accountManager.applyLiveProfileFlag(accountId, design);
+      if (own) {
+        this.lobbyManager.setFlag(design, false);
+        this.syncProfileEditor?.(this.accountManager.getSession());
+      }
+      const room = this.online;
+      const roomPlayer = room?.roster?.some((player) => player.id === accountId) ||
+        room?.manifest?.players?.some((player) => player.id === accountId);
+      if (roomPlayer) {
+        room.profileFlagsRevision = (room.profileFlagsRevision ?? 0) + 1;
+        room.profileFlags ??= new Map();
+        room.profileFlags.set(accountId, design);
+      }
+      if (!own && !roomPlayer) return;
+      if (this.state === 'lobby') this.renderLobbyState();
+      this.applyVisualProfileFlags(this.onlineMatch ? room : null);
+    } catch (error) {
+      console.warn('Nie udało się zaktualizować flagi gracza.', error);
+    }
+  }
+
+  async refreshLiveProfiles() {
+    try {
+      const result = await this.accountManager.loadCloudProfile();
+      const session = this.accountManager.getSession();
+      if (result.ok && session?.flag) this.receiveLiveProfile({ accountId: session.userId, flag: session.flag });
+      if (this.online) {
+        this.online.profileFlagsKey = null;
+        await this.syncRoomFlags(this.online);
+      }
+    } catch (error) {
+      console.warn('Nie udało się odświeżyć flag po połączeniu.', error);
+    }
+  }
+
+  applyVisualProfileFlags(room = null, manifest = room?.manifest) {
     try {
       const flags = new Map();
       for (const [index, player] of (manifest?.players ?? []).entries()) {
         const flag = room.profileFlags?.get(player.id);
         if (flag) flags.set(index + 1, flag);
       }
-      this.renderer.onlineFlags = flags;
-      this.hud.onlineFlags = flags;
-      this.hud.sync(this.simulation, this.placementMode, true);
+      const session = this.accountManager.getSession();
+      const localFlag = !manifest && session?.userId ? normalizePlayerFlag(session.flag) : null;
+      if (localFlag) flags.set(PLAYER_ID, localFlag);
+      this.renderer.playerFlagOverrides = flags;
+      this.hud.playerFlagOverrides = flags;
+      if (this.state === 'running') this.hud.syncLeaderboard(this.simulation, true);
       this.needsRender = true;
     } catch (error) {
       console.warn('Nie udało się wyświetlić flag pokoju.', error);
@@ -2149,7 +2212,8 @@ class FloatWarsApp {
     this.setAppState('running');
     this.hud.setMultiplayerSpeedVoting(false);
     this.renderer.syncTerritoryImageData(this.simulation);
-    this.applyOnlineProfileFlags(room, manifest);
+    this.applyVisualProfileFlags(room, manifest);
+    this.hud.sync(this.simulation, this.placementMode, true);
     return this.simulation.getOnlineStateHash();
   }
 
@@ -2180,10 +2244,9 @@ class FloatWarsApp {
     if (room) this.rememberOnlineRoom(null);
     this.online = null;
     this.onlineMatch = false;
-    this.renderer.onlineFlags.clear();
-    this.hud.onlineFlags = null;
     this.onlineTicked = false;
     setLocalPlayerId();
+    this.applyVisualProfileFlags();
     const code = this.cloudSaveRoomCode;
     this.cloudSaveRoomCode = null;
     if (!notifyServer || !code || !this.saveManager.isCloudMode()) return;

@@ -48,6 +48,100 @@ function realtimeEndpoint() {
   return endpoint;
 }
 
+const LIVE_PROFILE_TOPIC = 'realtime:fw:live-profile-updates';
+const LIVE_PROFILE_HEARTBEAT_MS = 25_000;
+const ACCOUNT_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export function subscribeToLiveProfiles(accountManager, accountId, onUpdate, onReady) {
+  let socket;
+  let retry;
+  let handshake;
+  let heartbeat;
+  let stopped = false;
+
+  function reconnect(previous) {
+    if (socket !== previous) return;
+    socket = undefined;
+    clearTimeout(handshake);
+    clearInterval(heartbeat);
+    previous?.close();
+    clearTimeout(retry);
+    if (!stopped && accountManager.getSession()?.userId === accountId) retry = setTimeout(connect, 2500);
+  }
+
+  async function connect() {
+    let active;
+    try {
+      const session = await accountManager.getCloudSession();
+      if (stopped) return;
+      if (session?.userId !== accountId) return reconnect(undefined);
+      let accessToken = session.accessToken;
+      let waiting = false;
+      let joined = false;
+      let ref = 1;
+      active = new WebSocket(realtimeEndpoint());
+      socket = active;
+      const send = (event, payload, topic = LIVE_PROFILE_TOPIC, messageRef = String(++ref)) => {
+        active.send(JSON.stringify({ event, payload, topic, ref: messageRef, join_ref: topic === LIVE_PROFILE_TOPIC ? '1' : null }));
+      };
+      handshake = setTimeout(() => reconnect(active), CLOUD_TEST_TIMEOUT_MS);
+      active.addEventListener('open', () => {
+        try {
+          if (socket !== active) return;
+          send('phx_join', {
+            config: { private: true, presence: { enabled: false }, broadcast: { self: false } },
+            access_token: accessToken,
+          }, LIVE_PROFILE_TOPIC, '1');
+        } catch { reconnect(active); }
+      });
+      active.addEventListener('message', ({ data }) => {
+        try {
+          if (socket !== active) return;
+          const message = JSON.parse(data);
+          if (message.topic === 'phoenix' && message.event === 'phx_reply') waiting = false;
+          if (message.topic !== LIVE_PROFILE_TOPIC) return;
+          if (['phx_error', 'phx_close'].includes(message.event) || message.payload?.status === 'error') {
+            reconnect(active);
+            return;
+          }
+          if (message.event === 'phx_reply' && message.ref === '1' && message.payload?.status === 'ok' && !joined) {
+            joined = true;
+            clearTimeout(handshake);
+            heartbeat = setInterval(async () => {
+              try {
+                if (waiting) return reconnect(active);
+                const current = await accountManager.getCloudSession();
+                if (socket !== active) return;
+                if (current?.userId !== accountId) return reconnect(active);
+                if (current.accessToken !== accessToken) {
+                  accessToken = current.accessToken;
+                  send('access_token', { access_token: accessToken });
+                }
+                waiting = true;
+                send('heartbeat', {}, 'phoenix');
+              } catch { reconnect(active); }
+            }, LIVE_PROFILE_HEARTBEAT_MS);
+            onReady?.();
+          }
+          const update = message.payload?.payload;
+          if (joined && message.event === 'broadcast' && message.payload?.event === 'flag_updated' &&
+              typeof update?.accountId === 'string' && ACCOUNT_UUID.test(update.accountId)) onUpdate(update);
+        } catch (error) {
+          console.warn('Nie udało się obsłużyć powiadomienia o fladze.', error);
+        }
+      });
+      active.addEventListener('close', () => reconnect(active));
+      active.addEventListener('error', () => reconnect(active));
+    } catch { reconnect(active); }
+  }
+
+  void connect();
+  return () => {
+    stopped = true;
+    reconnect(socket);
+  };
+}
+
 function checkRealtimeChannel(privateChannel, token) {
   return new Promise((resolve, reject) => {
     let socket;

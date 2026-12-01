@@ -947,7 +947,7 @@ export class GameHud {
           flag.alt = 'Flaga gracza';
           flag.width = 18;
           flag.height = 12;
-          flag.src = playerFlagImageSource(this.onlineFlags?.get(row.id) ?? row.flag);
+          flag.src = playerFlagImageSource(this.playerFlagOverrides?.get(row.id) ?? row.flag);
           marker = flag;
         } catch {
           // Zachowaj znacznik koloru, jeśli nie można wyświetlić flagi.

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Panel administratora — FloatWars</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body class="admin-page">
+    <main class="admin-shell">
+      <header class="admin-header">
+        <div>
+          <a class="admin-home" href="./">FloatWars</a>
+          <h1>Panel administratora</h1>
+        </div>
+        <button id="admin-lock" class="account-action-btn is-muted" type="button" hidden>Zablokuj panel</button>
+      </header>
+      <section id="admin-gate" class="admin-card" aria-labelledby="admin-gate-title">
+        <h2 id="admin-gate-title">Dostęp do panelu</h2>
+        <p id="admin-session-notice" class="admin-note">Zaloguj się na konto FloatWars w grze, aby zweryfikować dostęp administratora.</p>
+        <form id="admin-login-form" class="admin-fields" autocomplete="off">
+          <label for="admin-password">Hasło administratora
+            <input id="admin-password" class="text-input" type="password" required maxlength="72" />
+          </label>
+          <button class="primary-cta" type="submit">Odblokuj panel</button>
+          <p id="admin-login-status" class="admin-status" role="status"></p>
+        </form>
+      </section>
+      <div id="admin-dashboard" class="admin-dashboard" hidden>
+        <section class="admin-card" aria-labelledby="admin-lobbies-title">
+          <div class="admin-section-head">
+            <h2 id="admin-lobbies-title">Aktywni teraz</h2>
+            <button id="admin-refresh" class="account-action-btn" type="button">Odśwież</button>
+          </div>
+          <ul id="admin-lobbies" class="admin-list"></ul>
+        </section>
+        <section class="admin-card" aria-labelledby="admin-accounts-title">
+          <h2 id="admin-accounts-title">Konta w chmurze</h2>
+          <label class="admin-search" for="admin-search">Szukaj po nicku lub loginie
+            <input id="admin-search" class="text-input" type="search" />
+          </label>
+          <ul id="admin-accounts" class="admin-list"></ul>
+          <p id="admin-dashboard-status" class="admin-status" role="status"></p>
+        </section>
+      </div>
+    </main>
+    <dialog id="admin-action" class="admin-card admin-dialog" aria-labelledby="admin-action-title">
+      <form id="admin-action-form" class="admin-fields" autocomplete="off">
+        <h2 id="admin-action-title"></h2>
+        <div id="admin-flag-editor" class="admin-fields" hidden>
+          <img id="admin-flag-preview" class="admin-flag-preview" alt="Podgląd flagi" width="80" height="54" />
+          <label for="admin-photo">Zdjęcie jako flaga
+            <input id="admin-photo" class="text-input" type="file" accept="image/*" />
+          </label>
+          <div id="admin-vector-editor" class="admin-flag-controls">
+            <label for="admin-layout">Układ<select id="admin-layout" class="text-input"></select></label>
+            <label for="admin-symbol">Symbol<select id="admin-symbol" class="text-input"></select></label>
+            <label for="admin-color-1">Kolor 1<select id="admin-color-1" class="text-input"></select></label>
+            <label for="admin-color-2">Kolor 2<select id="admin-color-2" class="text-input"></select></label>
+            <label for="admin-color-3">Kolor 3<select id="admin-color-3" class="text-input"></select></label>
+          </div>
+        </div>
+        <label id="admin-new-password-field" for="admin-new-password" hidden>Nowe hasło
+          <input id="admin-new-password" class="text-input" type="password" minlength="6" maxlength="64" autocomplete="new-password" />
+        </label>
+        <p id="admin-action-status" class="admin-status" role="status"></p>
+        <div class="admin-actions">
+          <button id="admin-action-submit" class="primary-cta" type="submit">Zapisz</button>
+          <button id="admin-action-close" class="account-action-btn is-muted" type="button">Anuluj</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="./js/admin.js"></script>
+  </body>
+</html>

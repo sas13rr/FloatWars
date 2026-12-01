@@ -1,0 +1,273 @@
+import { AccountManager } from './accountManager.js';
+import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
+
+const INCORRECT_PASSWORD = 'Błędne hasło — spróbuj ponownie';
+const RESET_UNAVAILABLE = 'Reset hasła jest niedostępny na tym serwerze.';
+
+function initAdmin() {
+  const accountManager = new AccountManager();
+  const byId = (id) => document.getElementById(id);
+  const gate = byId('admin-gate');
+  const login = byId('admin-login-form');
+  const password = byId('admin-password');
+  const notice = byId('admin-session-notice');
+  const dashboard = byId('admin-dashboard');
+  const search = byId('admin-search');
+  const lock = byId('admin-lock');
+  const refresh = byId('admin-refresh');
+  const accountsList = byId('admin-accounts');
+  const lobbiesList = byId('admin-lobbies');
+  const action = byId('admin-action');
+  const actionForm = byId('admin-action-form');
+  const actionSubmit = byId('admin-action-submit');
+  const newPasswordField = byId('admin-new-password-field');
+  const newPassword = byId('admin-new-password');
+  const flagEditor = byId('admin-flag-editor');
+  const preview = byId('admin-flag-preview');
+  const photo = byId('admin-photo');
+  const layout = byId('admin-layout');
+  const symbol = byId('admin-symbol');
+  const colors = [1, 2, 3].map((number) => byId(`admin-color-${number}`));
+  let overview = null;
+  let activeAction = null;
+  let adminPassword = '';
+  let gateRevision = 0;
+
+  const text = (tag, content, className = '') => {
+    const node = document.createElement(tag);
+    node.textContent = content;
+    if (className) node.className = className;
+    return node;
+  };
+  const setStatus = (name, message = '', isError = false) => {
+    const node = byId(`admin-${name}-status`);
+    node.textContent = message;
+    node.classList.toggle('is-error', isError);
+  };
+  const fillOptions = (select, options) => {
+    for (const [value, label] of options) select.add(new Option(label, value));
+  };
+  fillOptions(layout, [['h3', 'Paski poziome'], ['v3', 'Paski pionowe'], ['bicolor', 'Dwukolorowy']]);
+  fillOptions(symbol, [['none', 'Brak'], ['star', 'Gwiazda'], ['cross', 'Krzyż'], ['crown', 'Korona'], ['shield', 'Tarcza']]);
+  colors.forEach((select) => fillOptions(select, FLAG_PALETTE));
+
+  function renderAccounts() {
+    const filter = search.value.trim().toLocaleLowerCase('pl');
+    const list = document.createDocumentFragment();
+    for (const player of overview?.accounts ?? []) {
+      const nickname = player.nickname || player.login;
+      if (!`${nickname} ${player.login}`.toLocaleLowerCase('pl').includes(filter)) continue;
+      const row = text('li', '', 'admin-person');
+      const identity = text('div', '', 'admin-identity');
+      const image = document.createElement('img');
+      image.alt = `Flaga: ${nickname}`;
+      image.width = 48;
+      image.height = 32;
+      image.src = playerFlagImageSource(player.flag);
+      const names = text('div', '');
+      names.append(text('strong', nickname));
+      if (nickname !== player.login) names.append(text('small', player.login));
+      identity.append(image, names);
+      const controls = text('div', '', 'admin-actions');
+      for (const [mode, label] of [['flag', 'Zmień flagę'], ['reset', 'Resetuj hasło']]) {
+        const button = text('button', label, 'account-action-btn');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          try { openAction(player, mode); }
+          catch { setStatus('dashboard', 'Nie udało się otworzyć formularza.', true); }
+        });
+        controls.append(button);
+      }
+      row.append(identity, controls);
+      list.append(row);
+    }
+    if (!list.childElementCount) list.append(text('li', 'Brak pasujących kont.'));
+    accountsList.replaceChildren(list);
+  }
+
+  function renderOverview() {
+    const list = document.createDocumentFragment();
+    for (const room of overview.lobbies) {
+      const status = room.status === 'running' ? 'Mecz trwa' : 'Oczekiwanie w lobby';
+      const row = text('li', '', 'admin-room');
+      row.append(text('strong', `Pokój ${room.code}`), text('span', `${status} · ${room.player_count}/${room.max_players} graczy`));
+      list.append(row);
+    }
+    if (!list.childElementCount) list.append(text('li', 'Brak aktywnych pokojów.'));
+    lobbiesList.replaceChildren(list);
+    renderAccounts();
+  }
+
+  function lockDashboard(message = '') {
+    gateRevision += 1;
+    adminPassword = '';
+    overview = null;
+    action.close();
+    accountsList.replaceChildren();
+    lobbiesList.replaceChildren();
+    search.value = '';
+    dashboard.hidden = lock.hidden = true;
+    gate.hidden = false;
+    password.value = '';
+    setStatus('dashboard');
+    setStatus('login', message, Boolean(message));
+  }
+
+  async function fetchOverview(pass) {
+    const result = await accountManager.profileRpc('fw_admin_get_overview', { p_admin_pass: pass });
+    if (!result.ok || !Array.isArray(result.data?.accounts) || !Array.isArray(result.data?.lobbies)) {
+      throw new Error('Nie udało się pobrać danych panelu. Odblokuj panel ponownie.');
+    }
+    return result.data;
+  }
+
+  function openAction(player, mode) {
+    if (mode === 'reset' && overview.reset_available === false) {
+      setStatus('dashboard', RESET_UNAVAILABLE, true);
+      return;
+    }
+    actionForm.reset();
+    activeAction = { player, mode, flag: normalizePlayerFlag(player.flag) || DEFAULT_PLAYER_FLAG, revision: 0 };
+    const isFlag = mode === 'flag';
+    flagEditor.hidden = !isFlag;
+    newPasswordField.hidden = isFlag;
+    newPassword.required = !isFlag;
+    actionSubmit.disabled = false;
+    const nickname = player.nickname || player.login;
+    byId('admin-action-title').textContent = isFlag ? `Flaga gracza ${nickname}` : `Reset hasła gracza ${nickname}`;
+    actionSubmit.textContent = isFlag ? 'Zapisz flagę' : 'Potwierdź reset';
+    const design = activeAction.flag.image ? DEFAULT_PLAYER_FLAG : activeAction.flag;
+    layout.value = design.layout;
+    symbol.value = design.symbol;
+    colors.forEach((select, index) => { select.value = design.colors[index]; });
+    colors[2].disabled = design.layout === 'bicolor';
+    preview.src = playerFlagImageSource(activeAction.flag);
+    setStatus('action');
+    action.showModal();
+  }
+
+  notice.hidden = Boolean(accountManager.getSession()?.userId);
+  login.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const submit = login.querySelector('button');
+    const pass = password.value;
+    const revision = ++gateRevision;
+    password.value = '';
+    submit.disabled = true;
+    setStatus('login');
+    try {
+      if (!accountManager.getSession()?.userId) throw new Error(notice.textContent);
+      const verified = await accountManager.profileRpc('fw_admin_verify', { p_admin_pass: pass });
+      if (!verified.ok) throw new Error(verified.error);
+      if (verified.data !== true) throw new Error(INCORRECT_PASSWORD);
+      const data = await fetchOverview(pass);
+      if (revision !== gateRevision) return;
+      overview = data;
+      adminPassword = pass;
+      renderOverview();
+      gate.hidden = true;
+      dashboard.hidden = lock.hidden = false;
+    } catch (error) {
+      if (revision === gateRevision) lockDashboard(error.message || 'Nie udało się odblokować panelu.');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  lock.addEventListener('click', () => lockDashboard());
+  window.addEventListener('pagehide', () => lockDashboard());
+  search.addEventListener('input', () => {
+    try { renderAccounts(); }
+    catch { setStatus('dashboard', 'Nie udało się wyświetlić kont.', true); }
+  });
+  refresh.addEventListener('click', async () => {
+    const pass = adminPassword;
+    if (!pass) return;
+    refresh.disabled = true;
+    setStatus('dashboard');
+    try {
+      const updated = await fetchOverview(pass);
+      if (adminPassword !== pass) return;
+      overview = updated;
+      renderOverview();
+    } catch (error) {
+      if (adminPassword === pass) lockDashboard(error.message);
+    } finally { refresh.disabled = false; }
+  });
+  byId('admin-action-close').addEventListener('click', () => action.close());
+  action.addEventListener('close', () => {
+    activeAction = null;
+    newPassword.value = '';
+    photo.value = '';
+  });
+  byId('admin-vector-editor').addEventListener('change', () => {
+    if (!activeAction || activeAction.saving) return;
+    try {
+      activeAction.revision += 1;
+      activeAction.flag = { layout: layout.value, symbol: symbol.value, colors: colors.map((select) => select.value) };
+      colors[2].disabled = layout.value === 'bicolor';
+      preview.src = playerFlagImageSource(activeAction.flag);
+      actionSubmit.disabled = false;
+      setStatus('action');
+    } catch { setStatus('action', 'Nie udało się przygotować flagi.', true); }
+  });
+  photo.addEventListener('change', async () => {
+    const current = activeAction;
+    const file = photo.files?.[0];
+    if (!current || current.saving || !file) return;
+    const revision = ++current.revision;
+    actionSubmit.disabled = true;
+    photo.value = '';
+    setStatus('action', 'Przetwarzanie zdjęcia…');
+    try {
+      const flag = await makePhotoFlag(file);
+      if (current !== activeAction || revision !== current.revision) return;
+      current.flag = flag;
+      preview.src = playerFlagImageSource(flag);
+      setStatus('action', 'Podgląd zdjęcia gotowy.');
+    } catch {
+      if (current === activeAction && revision === current.revision) setStatus('action', 'Nie udało się wczytać zdjęcia.', true);
+    } finally {
+      if (current === activeAction && revision === current.revision) actionSubmit.disabled = false;
+    }
+  });
+  actionForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const pass = adminPassword;
+    const current = activeAction;
+    if (!pass || !current || actionSubmit.disabled) return;
+    current.saving = true;
+    actionSubmit.disabled = true;
+    const body = { p_admin_pass: pass, p_account_id: current.player.id };
+    try {
+      const isFlag = current.mode === 'flag';
+      if (isFlag) body.p_flag = current.flag;
+      else {
+        body.p_new_password = newPassword.value;
+        newPassword.value = '';
+      }
+      // Zatwierdzony zapis flagi wysyła broadcast z Supabase w tej samej transakcji.
+      const result = await accountManager.profileRpc(isFlag ? 'fw_admin_set_player_flag' : 'fw_admin_reset_password', body);
+      if (adminPassword !== pass || current !== activeAction) return;
+      if (!result.ok || result.data !== true) throw new Error(result.error || 'Serwer odrzucił zmianę.');
+      if (isFlag) {
+        current.player.flag = body.p_flag;
+        renderAccounts();
+      }
+      action.close();
+      setStatus('dashboard', isFlag ? 'Flaga została zapisana i wysłana do gry.' : 'Hasło zostało zresetowane.');
+    } catch (error) {
+      if (current === activeAction) setStatus('action', error.message || 'Nie udało się zapisać zmiany.', true);
+    } finally {
+      current.saving = false;
+      if (current === activeAction) actionSubmit.disabled = false;
+    }
+  });
+}
+
+try {
+  initAdmin();
+} catch (error) {
+  console.error('Nie udało się uruchomić panelu administratora.', error);
+  const status = document.getElementById('admin-login-status');
+  if (status) status.textContent = 'Nie udało się uruchomić panelu administratora.';
+}

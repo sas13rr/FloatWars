@@ -65,7 +65,7 @@ export class MapRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.photoFlags = new Map();
-    this.onlineFlags = new Map();
+    this.playerFlagOverrides = new Map();
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.dpr = 1;
     this.viewWidth = 1280;
@@ -1801,7 +1801,7 @@ export class MapRenderer {
       const lineGap = Math.round(nameSize * 0.62);
 
       const isHuman = faction.type === 'player';
-      const playerFlag = isHuman ? this.onlineFlags.get(faction.id) ?? faction.flag : undefined;
+      const playerFlag = isHuman ? this.playerFlagOverrides.get(faction.id) ?? faction.flag : undefined;
       const hasFlag = isHuman || (isNation && faction.flagColors);
       const boxW = Math.max(54, nameText.length * (nameSize * 0.56) + (hasFlag ? 20 : 8));
       const boxH = Math.round(nameSize + troopSize + 8);
