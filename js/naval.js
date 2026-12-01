@@ -532,94 +532,271 @@ function samplePolyline(points, cumLens, totalLen, distance) {
   };
 }
 
-/**
- * Sprawdza, czy dana frakcja posiada dostęp do wybrzeża i zwraca punkt wypłynięcia najbliżej celu (targetX, targetY).
- * Preferuje własny Port jeśli jest blisko linii brzegowej.
- */
-export function findFactionCoastalDeparture(sim, faction, targetX, targetY) {
-  if (!sim || !sim.mapData || !faction || faction.tileCount <= 0) return null;
-  const grid = sim.mapData.grid;
-  const w = sim.width;
-  const h = sim.height;
+const LANDING_NEIGHBORS = [
+  [-1, -1], [0, -1], [1, -1],
+  [-1, 0], [1, 0],
+  [-1, 1], [0, 1], [1, 1],
+];
+const LANDING_CLICK_SNAP_RADIUS = 20;
+const LANDING_INLAND_RADIUS = 72;
+const LANDING_PORT_PREFERENCE = 35 * 10; // Koszt w dziesiątych częściach piksela.
+const LANDING_WATER_MAPS = new WeakMap();
 
-  // 1. Sprawdź własne Porty jako priorytetowe (szybkie) punkty zaokrętowania
-  let bestPort = null;
-  let bestPortDist = Infinity;
-  const ports = faction.ports || [];
-  for (let i = 0; i < ports.length; i += 1) {
-    const p = ports[i];
-    if (sim.ownerGrid[p.y * w + p.x] !== faction.id) continue;
-    const d = gridDistance(p.x - targetX, p.y - targetY);
-    if (d < bestPortDist) {
-      bestPortDist = d;
-      bestPort = p;
-    }
-  }
+/** Akweny i brzegi zależą od terenu. Własność pól jest sprawdzana przy każdym desancie. */
+function getLandingWaterMap(grid, width, height) {
+  const cached = LANDING_WATER_MAPS.get(grid);
+  if (cached?.width === width && cached?.height === height) return cached;
 
-  // 2. Przeszukaj przybrzeżne piksele na krawędzi terytorium frakcji
-  let bestCoast = null;
-  let bestCoastDist = Infinity;
+  const basins = new Uint32Array(grid.length);
+  const shore = new Uint8Array(grid.length);
+  const queue = new Uint32Array(grid.length);
+  let basin = 0;
 
-  const checkPixel = (idx) => {
-    const x = idx % w;
-    const y = (idx - x) / w;
-    if (!isCoastalLandCell(grid, w, h, x, y, 1)) return;
-    const d = gridDistance(x - targetX, y - targetY);
-    if (d < bestCoastDist) {
-      bestCoastDist = d;
-      bestCoast = { x, y };
-    }
-  };
+  for (let start = 0; start < grid.length; start += 1) {
+    if (grid[start] !== TERRAIN.WATER || basins[start]) continue;
+    basins[start] = ++basin;
+    queue[0] = start;
+    let end = 1;
 
-  // Najpierw borderList (bardzo szybkie), a dla całkowitej niezawodności (np. gdy cała wyspa należy do frakcji
-  // i piksel nadbrzeżny graniczy tylko z wodą, nie z wrogim lądem!) sprawdź również próbkę w prostokącie lub pełną granicę
-  const border = faction.borderList || [];
-  const stride = border.length > 2400 ? Math.ceil(border.length / 2400) : 1;
-  for (let i = 0; i < border.length; i += stride) {
-    checkPixel(border[i]);
-  }
-
-  // Jeśli borderList nie zawierała wybrzeża (bo cała wyspa gracza jest otoczona wodą i nie ma sąsiadów lądowych),
-  // przeskanuj lekko terytorium frakcji wokół centroidu
-  if (!bestCoast) {
-    const owner = sim.ownerGrid;
-    const step = faction.tileCount > 2500 ? 2 : 1;
-    for (let y = 0; y < h; y += step) {
-      const row = y * w;
-      for (let x = 0; x < w; x += step) {
-        const idx = row + x;
-        if (owner[idx] !== faction.id) continue;
-        if (isCoastalLandCell(grid, w, h, x, y, 1)) {
-          const d = gridDistance(x - targetX, y - targetY);
-          if (d < bestCoastDist) {
-            bestCoastDist = d;
-            bestCoast = { x, y };
-          }
+    for (let head = 0; head < end; head += 1) {
+      const current = queue[head];
+      const x = current % width;
+      const y = Math.floor(current / width);
+      for (const [dx, dy] of LANDING_NEIGHBORS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const next = ny * width + nx;
+        if (basins[next]) continue;
+        if (grid[next] !== TERRAIN.WATER) {
+          shore[next] = 1;
+          continue;
         }
+        basins[next] = basin;
+        queue[end++] = next;
       }
     }
   }
 
-  // Jeśli własny Port jest nie dalej niż 1.25× najkrótszy brzeg (lub max +35 px), użyj go bezpośrednio!
-  if (bestPort && (!bestCoast || bestPortDist <= bestCoastDist + 35)) {
-    return { x: bestPort.x, y: bestPort.y, nearPort: true, portId: bestPort.id };
+  const shores = [];
+  for (let idx = 0; idx < shore.length; idx += 1) {
+    if (shore[idx]) shores.push(idx);
   }
+  const waterMap = { width, height, basins, shore, shores };
+  LANDING_WATER_MAPS.set(grid, waterMap);
+  return waterMap;
+}
 
-  if (!bestCoast) return null;
+function getShoreWaters({ width, height, basins }, landIndex) {
+  const x = landIndex % width;
+  const y = Math.floor(landIndex / width);
+  const waters = [];
+  for (const [dx, dy] of LANDING_NEIGHBORS) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+    const next = ny * width + nx;
+    if (basins[next]) waters.push(next);
+  }
+  return waters;
+}
 
-  // Sprawdź czy w promieniu bonusu znajduje się własny Port (+35% prędkości desantu)
-  let nearPort = false;
-  const rSq = PORT_DEPARTURE_BONUS_RADIUS * PORT_DEPARTURE_BONUS_RADIUS;
-  for (let i = 0; i < ports.length; i += 1) {
-    const dx = ports[i].x - bestCoast.x;
-    const dy = ports[i].y - bestCoast.y;
-    if (dx * dx + dy * dy <= rSq) {
-      nearPort = true;
-      break;
+/** Przy kliknięciu w wodę wybierz najbliższy brzeg tego samego akwenu. */
+export function snapNavalLandingTarget(grid, width, height, x, y) {
+  const waterMap = getLandingWaterMap(grid, width, height);
+  const basin = waterMap.basins[y * width + x];
+  if (!basin) return null;
+  let best = null;
+  let bestDistance = LANDING_CLICK_SNAP_RADIUS ** 2 + 1;
+  for (let ny = Math.max(0, y - LANDING_CLICK_SNAP_RADIUS); ny <= Math.min(height - 1, y + LANDING_CLICK_SNAP_RADIUS); ny += 1) {
+    for (let nx = Math.max(0, x - LANDING_CLICK_SNAP_RADIUS); nx <= Math.min(width - 1, x + LANDING_CLICK_SNAP_RADIUS); nx += 1) {
+      const landIndex = ny * width + nx;
+      const distance = (nx - x) ** 2 + (ny - y) ** 2;
+      if (!waterMap.shore[landIndex] || distance >= bestDistance) continue;
+      if (!getShoreWaters(waterMap, landIndex).some((idx) => waterMap.basins[idx] === basin)) continue;
+      best = { x: nx, y: ny };
+      bestDistance = distance;
     }
   }
+  return best;
+}
 
-  return { x: bestCoast.x, y: bestCoast.y, nearPort, portId: null };
+function collectLandingDepartures(sim, attacker, waterMap) {
+  const { width, height, shores, basins } = waterMap;
+  const ports = [];
+  const portShore = new Set();
+  for (const port of attacker.ports ?? []) {
+    if (sim.ownerGrid[port.y * width + port.x] !== attacker.id) continue;
+    const portBasins = new Set();
+    for (let y = Math.max(0, port.y - PORT_COAST_RADIUS); y <= Math.min(height - 1, port.y + PORT_COAST_RADIUS); y += 1) {
+      for (let x = Math.max(0, port.x - PORT_COAST_RADIUS); x <= Math.min(width - 1, port.x + PORT_COAST_RADIUS); x += 1) {
+        const idx = y * width + x;
+        if (!waterMap.shore[idx] || sim.ownerGrid[idx] !== attacker.id) continue;
+        portShore.add(idx);
+        for (const water of getShoreWaters(waterMap, idx)) portBasins.add(basins[water]);
+      }
+    }
+    ports.push({ x: port.x, y: port.y, basins: portBasins });
+  }
+
+  const departures = new Map();
+  const accessibleBasins = new Set();
+  for (const land of shores) {
+    if (sim.ownerGrid[land] !== attacker.id) continue;
+    const preferred = portShore.has(land);
+    for (const water of getShoreWaters(waterMap, land)) {
+      if (!departures.has(water) || (preferred && !departures.get(water).preferred)) {
+        departures.set(water, { land, preferred });
+      }
+      accessibleBasins.add(basins[water]);
+    }
+  }
+  return { departures, accessibleBasins, ports };
+}
+
+function findLandingShore(waterMap, ownerGrid, targetOwnerId, start, accessibleBasins, clickedBasin) {
+  const { width, height, basins, shore } = waterMap;
+  const startX = start % width;
+  const startY = Math.floor(start / width);
+  const queue = [start];
+  const visited = new Set(queue);
+  let hasCoast = false;
+  let layerEnd = queue.length;
+  let nearest = null;
+  let nearestDistance = Infinity;
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const land = queue[head];
+    const x = land % width;
+    const y = Math.floor(land / width);
+    if (shore[land]) {
+      hasCoast = true;
+      const waters = getShoreWaters(waterMap, land).filter((water) =>
+        accessibleBasins.has(basins[water]) && (!clickedBasin || basins[water] === clickedBasin));
+      if (land === start) {
+        return { x, y, waters, hasCoast }; // Wskazany brzeg pozostaje celem.
+      }
+      const distance = (x - startX) ** 2 + (y - startY) ** 2;
+      if (waters.length && distance < nearestDistance) {
+        nearest = { x, y, waters };
+        nearestDistance = distance;
+      }
+    }
+
+    if (!nearest) {
+      for (const [dx, dy] of LANDING_NEIGHBORS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height ||
+            Math.max(Math.abs(nx - startX), Math.abs(ny - startY)) > LANDING_INLAND_RADIUS) continue;
+        const next = ny * width + nx;
+        if (visited.has(next) || basins[next] || ownerGrid[next] !== targetOwnerId) continue;
+        visited.add(next);
+        queue.push(next);
+      }
+    }
+
+    if (head + 1 === layerEnd) {
+      if (nearest) return nearest;
+      layerEnd = queue.length;
+    }
+  }
+  return { hasCoast };
+}
+
+/** Wieloźródłowe A* na pikselach wody z kolejnością zgodną z mapą i stałym kosztem skosu. */
+function findLandingWaterPath({ basins, width, height }, departures, landing) {
+  const goalBasins = new Set(landing.waters.map((water) => basins[water]));
+  const goals = new Set(landing.waters);
+  const heap = new WaterPathHeap();
+  const costs = new Int32Array(basins.length).fill(0x7fffffff);
+  const parents = new Int32Array(basins.length);
+  const estimate = (x, y) => {
+    const dx = Math.max(0, Math.abs(x - landing.x) - 1);
+    const dy = Math.max(0, Math.abs(y - landing.y) - 1);
+    return 10 * Math.max(dx, dy) + 4 * Math.min(dx, dy);
+  };
+
+  for (const [idx, { preferred }] of departures) {
+    if (!goalBasins.has(basins[idx])) continue;
+    const cost = preferred ? 0 : LANDING_PORT_PREFERENCE;
+    costs[idx] = cost;
+    parents[idx] = -1;
+    heap.push({ idx, cost, f: cost + estimate(idx % width, Math.floor(idx / width)) });
+  }
+
+  while (heap.size > 0) {
+    const current = heap.pop();
+    if (current.cost !== costs[current.idx]) continue;
+    if (goals.has(current.idx)) return traceLandingWaterPath(current.idx, parents, width);
+
+    const x = current.idx % width;
+    const y = Math.floor(current.idx / width);
+    for (const [dx, dy] of LANDING_NEIGHBORS) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const next = ny * width + nx;
+      if (!basins[next]) continue;
+      const cost = current.cost + (dx && dy ? 14 : 10);
+      if (cost >= costs[next]) continue;
+      costs[next] = cost;
+      parents[next] = current.idx;
+      heap.push({ idx: next, cost, f: cost + estimate(nx, ny) });
+    }
+  }
+  return null;
+}
+
+function traceLandingWaterPath(end, parents, width) {
+  // Zapisuj tylko zmiany kierunku. Każdy połączony odcinek nadal biegnie po tych samych pikselach wody.
+  const path = [];
+  let previousDx;
+  let previousDy;
+  let index = end;
+  while (parents[index] !== -1) {
+    const parent = parents[index];
+    const x = index % width;
+    const y = Math.floor(index / width);
+    const dx = parent % width - x;
+    const dy = Math.floor(parent / width) - y;
+    if (dx !== previousDx || dy !== previousDy) path.push({ x, y });
+    previousDx = dx;
+    previousDy = dy;
+    index = parent;
+  }
+  path.push({ x: index % width, y: Math.floor(index / width) });
+  if (path.length === 1) path.push({ ...path[0] });
+  return { points: path.reverse(), start: index };
+}
+
+function planNavalLanding(sim, attacker, targetOwnerId, x, y, clickedWater) {
+  const { width, height, mapData, ownerGrid } = sim;
+  const waterMap = getLandingWaterMap(mapData.grid, width, height);
+  const { departures, accessibleBasins, ports } = collectLandingDepartures(sim, attacker, waterMap);
+  if (!departures.size) {
+    return { ok: false, reason: 'no-coast', message: 'Brak dostępu do morza — zajmij wybrzeże, aby wysłać desant' };
+  }
+
+  const clickedBasin = clickedWater === null ? 0 : waterMap.basins[clickedWater];
+  const target = Math.floor(y) * width + Math.floor(x);
+  const landingCoast = findLandingShore(waterMap, ownerGrid, targetOwnerId, target, accessibleBasins, clickedBasin);
+  if (!landingCoast.waters && !landingCoast.hasCoast) {
+    return { ok: false, reason: 'no-landing-shore', message: 'Brak wybrzeża przy celu — kliknij bliżej brzegu' };
+  }
+
+  const path = landingCoast.waters?.length && findLandingWaterPath(waterMap, departures, landingCoast);
+  if (!path) {
+    return { ok: false, reason: 'no-water-route', message: 'Brak dostępu do tego akwenu — kliknij bliżej wybrzeża' };
+  }
+
+  const { land } = departures.get(path.start);
+  const fromX = land % width;
+  const fromY = Math.floor(land / width);
+  const startBasin = waterMap.basins[path.start];
+  const nearPort = ports.some(({ x: portX, y: portY, basins }) =>
+    basins.has(startBasin) && (portX - fromX) ** 2 + (portY - fromY) ** 2 <= PORT_DEPARTURE_BONUS_RADIUS ** 2);
+  return { ok: true, waterPath: path.points, landingCoast, nearPort };
 }
 
 export class NavalManager {
@@ -697,7 +874,7 @@ export class NavalManager {
   /**
    * Wysyła Statek Transportowy z wybraną liczbą wojska na wybrzeże celu po drugiej stronie wody.
    */
-  launchTransport(sim, attacker, targetOwnerId, clickX, clickY, troops) {
+  launchTransport(sim, attacker, targetOwnerId, clickX, clickY, troops, clickedWater = null) {
     if (!sim || !sim.mapData || !attacker) {
       return { ok: false, reason: 'invalid', message: 'Nie można wysłać desantu' };
     }
@@ -711,60 +888,18 @@ export class NavalManager {
         message: `Limit aktywnych desantów morskich: maks. ${MAX_TRANSPORTS_PER_FACTION} statki naraz`,
       };
     }
-    const grid = sim.mapData.grid;
-    const w = sim.width;
-    const h = sim.height;
-
-    const departure = findFactionCoastalDeparture(sim, attacker, clickX, clickY);
-    if (!departure) {
-      return {
-        ok: false,
-        reason: 'no-coast',
-        message: 'Brak dostępu do morza — zajmij wybrzeże, aby wysłać desant',
-      };
+    let route;
+    try {
+      route = planNavalLanding(sim, attacker, targetOwnerId, clickX, clickY, clickedWater);
+    } catch (error) {
+      console.error('Nie udało się wyznaczyć trasy desantu.', error);
+      return { ok: false, reason: 'invalid', message: 'Nie udało się wyznaczyć trasy desantu' };
     }
+    if (!route.ok) return route;
 
-    const landingCoast = findNearestCoastPixel(
-      grid,
-      w,
-      h,
-      clickX,
-      clickY,
-      targetOwnerId,
-      sim.ownerGrid,
-      departure.x,
-      departure.y,
-      72
-    );
-    if (!landingCoast) {
-      return {
-        ok: false,
-        reason: 'no-landing-shore',
-        message: 'Brak dostępnego wybrzeża docelowego dla desantu',
-      };
-    }
-
-    const waterPath = findWaterPath(
-      grid,
-      w,
-      h,
-      departure.x,
-      departure.y,
-      landingCoast.x,
-      landingCoast.y,
-      2400
-    );
-    if (!waterPath || waterPath.length < 2) {
-      return {
-        ok: false,
-        reason: 'no-water-route',
-        message: 'Brak drogi wodnej do celu',
-      };
-    }
-
+    const { waterPath, landingCoast, nearPort } = route;
     const { cumLens, totalLen } = buildPolylineMetrics(waterPath);
-    const speed =
-      TRANSPORT_BASE_SPEED * (departure.nearPort ? PORT_SPEED_BONUS_MULT : 1.0);
+    const speed = TRANSPORT_BASE_SPEED * (nearPort ? PORT_SPEED_BONUS_MULT : 1.0);
     const targetFaction = targetOwnerId > 0 ? sim.factions.get(targetOwnerId) : null;
     const p0 = waterPath[0];
     const p1 = waterPath[1] || p0;
@@ -781,7 +916,7 @@ export class NavalManager {
       totalLen,
       distance: 0,
       speed,
-      fromPort: departure.nearPort,
+      fromPort: nearPort,
       x: p0.x,
       y: p0.y,
       angle: Math.atan2(p1.y - p0.y, p1.x - p0.x),

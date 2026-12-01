@@ -1,12 +1,14 @@
-# FloatWars · Beta 1.0.1
+# FloatWars · Beta 1.0.2
 
-![Wersja Beta 1.0.1](https://img.shields.io/badge/wersja-Beta%201.0.1-e8aa3b)
+![Wersja Beta 1.0.2](https://img.shields.io/badge/wersja-Beta%201.0.2-e8aa3b)
 ![Sterowanie na komputerze i telefonie](https://img.shields.io/badge/sterowanie-komputer%20%2F%20telefon-3178c6)
 [![Wdrożenie GitHub Pages](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml/badge.svg)](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml)
 
 FloatWars to przeglądarkowa strategia terytorialna czasu rzeczywistego w 2.5D. Rozwijaj gospodarkę, zawieraj sojusze i prowadź walkę na lądzie, na morzu i w powietrzu.
 
 Beta 1.0.1 odświeża Menu i HUD kolorowymi przyciskami 3D oraz animacjami okien, szuflady budowy i powiadomień.
+
+Beta 1.0.2 poprawia wybór trasy i kliknięcia celu przy desancie morskim.
 
 **[▶️ Zagraj teraz](https://sas13rr.github.io/FloatWars/)**
 

@@ -31,7 +31,7 @@ import { canUnlockTech, getTechModifiers } from './techTree.js';
 import { DiplomacyManager, TRAITOR_DURATION_SEC } from './diplomacy.js';
 import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
-import { NavalManager, gridDistance, isCoastalLandCell } from './naval.js';
+import { NavalManager, gridDistance, isCoastalLandCell, snapNavalLandingTarget } from './naval.js';
 import { decodeOwnerGridRLE, readConstructedCounts } from './saveManager.js';
 
 export { computeDynamicPointCount, generateRandomGarrisonCapitals };
@@ -2968,15 +2968,25 @@ export class GameSimulation {
       return { ok: false, message: 'Posterunek tylko broni złoża' };
     }
 
-    const gx = Math.floor(clickX);
-    const gy = Math.floor(clickY);
+    let gx = Math.floor(clickX);
+    let gy = Math.floor(clickY);
     if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) {
       return { ok: false, message: 'Kliknij ląd na mapie' };
     }
 
-    const idx = gy * this.width + gx;
-    if (this.mapData.grid[idx] === TERRAIN.WATER) {
-      return { ok: false, message: 'Kliknij wybrzeże lub ląd za wodą, aby wysłać desant morski' };
+    let idx = gy * this.width + gx;
+    const clickedWater = this.mapData.grid[idx] === TERRAIN.WATER ? idx : null;
+    if (clickedWater !== null) {
+      try {
+        const shore = snapNavalLandingTarget(this.mapData.grid, this.width, this.height, gx, gy);
+        if (!shore) return { ok: false, message: 'Brak wybrzeża przy celu — kliknij bliżej brzegu' };
+        gx = shore.x;
+        gy = shore.y;
+        idx = gy * this.width + gx;
+      } catch (error) {
+        console.error('Nie udało się wskazać wybrzeża dla desantu.', error);
+        return { ok: false, message: 'Nie udało się wskazać wybrzeża dla desantu' };
+      }
     }
 
     const targetOwnerId = this.ownerGrid[idx];
@@ -3072,7 +3082,7 @@ export class GameSimulation {
 
     // 2. Sprawdź, czy cel leży za barierą wodną (wyspa / inny kontynent) — także dla terenu neutralnego
     const borderSeeds = this.collectTargetBorderSeeds(attacker, targetOwnerId, gx, gy);
-    let wantsOverseasLanding = borderSeeds.length === 0;
+    let wantsOverseasLanding = clickedWater !== null || borderSeeds.length === 0;
     if (!wantsOverseasLanding && targetOwnerId === 0 && borderSeeds.length > 0 && borderSeeds[0].dist >= 8) {
       const bestIdx = borderSeeds[0].idx;
       const bestX = bestIdx % this.width;
@@ -3089,7 +3099,8 @@ export class GameSimulation {
         targetOwnerId,
         gx,
         gy,
-        remainingTroops
+        remainingTroops,
+        clickedWater
       );
       if (navalRes.ok) {
         attacker.soldiers = Math.max(0, attacker.soldiers - remainingTroops);
