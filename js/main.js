@@ -40,7 +40,8 @@ import { APP_VERSION, CHANGELOG_SEEN_KEY, SoundManager, readSoundPreference, wri
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
-import { OnlineClient } from './onlineClient.js';
+import { OnlineClient, RECONNECT_TIMEOUT_MS } from './onlineClient.js';
+
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
   SaveManager,
@@ -50,6 +51,7 @@ import {
   getSavedOnlinePlayers,
 } from './saveManager.js';
 
+const ONLINE_ROOM_SESSION_KEY = 'floatwars.online.room';
 const RESIZE_DEBOUNCE_MS = 150;
 const ARMY_WHEEL_STEP = 0.10;
 const LONG_PRESS_MS = 450;
@@ -599,6 +601,7 @@ class FloatWarsApp {
       this.setAppState('menu');
       await this.loadMap(this.selectedMapId, true);
       this.applyAmbientCameraPose(true);
+      this.restoreOnlineRoom();
     }
 
     requestAnimationFrame((ts) => this.loop(ts));
@@ -824,7 +827,10 @@ class FloatWarsApp {
   toggleSimulationPause() {
     if (this.state !== 'running' || !this.simulation.active) return;
     if (this.activeSpeedVote) return;
-    if (this.onlineMatch) return;
+    if (this.onlineMatch) {
+      if (!this.online?.isHost) return this.showOnlineProblem('Tylko Host może wstrzymać lub wznowić mecz.');
+      return this.online.setControl({ paused: !this.simulation.paused });
+    }
     this.simulation.togglePause();
     this.hud.sync(this.simulation, this.placementMode, true);
     this.updateReadoutPrompt();
@@ -959,6 +965,7 @@ class FloatWarsApp {
       ...options,
       mapId: options.mapId || this.selectedMapId,
     });
+    lobby.expectedMatchId = options.expectedMatchId;
     this.selectedMapId = lobby.mapId;
     this.playerSpawn = null;
     this.renderLobbyState();
@@ -1426,6 +1433,7 @@ class FloatWarsApp {
     const lobby = this.lobbyManager.getActiveLobby();
     const isRunning = this.state === 'running' && this.simulation.active;
     const isLobby = Boolean(lobby && lobby.mode !== 'solo');
+    const guestOnline = this.onlineMatch && !this.online?.isHost;
     const activeSpeedCfg = getGameSpeedConfig(
       isRunning ? this.simulation.gameSpeed : lobby?.settings.gameSpeed || 'normal'
     );
@@ -1451,16 +1459,19 @@ class FloatWarsApp {
         }
         if (this.escSpeedVoteHint) {
           this.escSpeedVoteHint.hidden = !isLobby;
+          this.escSpeedVoteHint.textContent = this.onlineMatch
+            ? 'Prędkość i pauzę meczu online ustala Host.'
+            : 'Zmiana prędkości w Lobby wymaga większości głosów (>50%, automatyczna pauza 15s, cooldown 120s).';
         }
         for (const btn of this.escSpeedButtons) {
           const sid = btn.getAttribute('data-speed') || 'normal';
           const isCurrent = sid === activeSpeedCfg.id;
           btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-          /** @type {HTMLButtonElement} */ (btn).disabled = isCurrent;
+          /** @type {HTMLButtonElement} */ (btn).disabled = isCurrent || guestOnline;
         }
         if (this.escSpeedFeedback) {
           const cdLeft = Math.ceil(this.speedVoteCooldownUntil - this.animTimeSec);
-          if (isLobby && cdLeft > 0) {
+          if (isLobby && !this.onlineMatch && cdLeft > 0) {
             this.escSpeedFeedback.textContent = `Cooldown głosowania prędkości: ${cdLeft}s`;
             this.escSpeedFeedback.className = 'esc-save-feedback is-error';
             this.escSpeedFeedback.hidden = false;
@@ -1474,8 +1485,9 @@ class FloatWarsApp {
 
     if (this.escSaveAccountBtn) {
       this.escSaveAccountBtn.hidden = !isRunning;
+      this.escSaveAccountBtn.disabled = guestOnline;
       if (isLobby && lobby.settings.saveMode === 'vote') {
-        this.escSaveAccountBtn.textContent = 'Głosuj za zapisem meczu';
+        this.escSaveAccountBtn.textContent = this.onlineMatch ? 'Rozpocznij głosowanie o zapis' : 'Głosuj za zapisem meczu';
       } else if (isLobby) {
         this.escSaveAccountBtn.textContent = 'Zapisz mecz (Host)';
       } else {
@@ -1483,7 +1495,7 @@ class FloatWarsApp {
       }
     }
     if (this.escExportFileBtn) {
-      this.escExportFileBtn.hidden = !isRunning;
+      this.escExportFileBtn.hidden = !isRunning || guestOnline;
     }
     if (this.escSaveFeedback) {
       this.escSaveFeedback.hidden = true;
@@ -1532,8 +1544,8 @@ class FloatWarsApp {
     this.needsRender = true;
   }
 
-  returnToMainMenu() {
-    this.leaveCloudSaveLobby();
+  returnToMainMenu({ leaveRoom = true } = {}) {
+    this.leaveCloudSaveLobby(leaveRoom);
     this.cancelPublicSearch();
     this.cancelSaveVote();
     this.cancelSpeedVote();
@@ -1704,6 +1716,9 @@ class FloatWarsApp {
 
   handlePauseSaveClick() {
     if (!this.simulation.active) return;
+    if (this.onlineMatch && !this.online?.isHost) {
+      return this.setSaveFeedback('Tylko Host może zapisać mecz lub rozpocząć głosowanie.', true);
+    }
     const lobby = this.lobbyManager.getActiveLobby();
     const isLobby = Boolean(lobby && lobby.mode !== 'solo');
     if (isLobby && lobby.settings.saveMode === 'vote') {
@@ -1716,7 +1731,7 @@ class FloatWarsApp {
 
   async ensureCloudSaveLobby(lobby) {
     const { code, isHost, settings } = lobby;
-    if (lobby.cloudSavedLobby) return this.saveManager.getLobbyStatus(code);
+    if (lobby.cloudSavedLobby || this.online?.manifest || lobby.expectedMatchId) return this.saveManager.getLobbyStatus(code);
     const { saveMode, maxPlayers } = settings;
     const key = `${code}:${saveMode}:${maxPlayers}`;
     if (!isHost || lobby.cloudSettingsKey === key) return this.saveManager.getLobbyStatus(code);
@@ -1745,6 +1760,46 @@ class FloatWarsApp {
     }
   }
 
+  async restoreOnlineRoom() {
+    if (!this.saveManager.isCloudMode()) return;
+    try {
+      const room = JSON.parse(sessionStorage.getItem(ONLINE_ROOM_SESSION_KEY) ?? 'null');
+      if (!room || room.userId !== this.accountManager.getSession()?.userId) return;
+      const deadline = performance.now() + RECONNECT_TIMEOUT_MS;
+      do {
+        const result = await this.saveManager.joinLobby(room.code, AbortSignal.timeout(4000));
+        if (this.state !== 'menu') return;
+        if (result.ok && (!room.matchId || result.data.settings?.matchId === room.matchId)) {
+          this.enterLobby({
+            mode: 'join', code: room.code, cloudStatus: result.data,
+            mapId: result.data.settings?.mapId, expectedMatchId: room.matchId,
+          });
+          return;
+        }
+        if (!result.temporary) break;
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      } while (this.state === 'menu' && performance.now() < deadline);
+      sessionStorage.removeItem(ONLINE_ROOM_SESSION_KEY);
+      this.showOnlineProblem('Nie udało się wrócić do pokoju online.');
+    } catch (error) {
+      console.warn('Nie udało się odczytać poprzedniego pokoju.', error);
+    }
+  }
+
+  rememberOnlineRoom(room) {
+    try {
+      if (room) {
+        sessionStorage.setItem(ONLINE_ROOM_SESSION_KEY, JSON.stringify({
+          code: room.code, userId: room.player.id, matchId: room.manifest?.matchId ?? room.expectedMatchId,
+        }));
+      } else {
+        sessionStorage.removeItem(ONLINE_ROOM_SESSION_KEY);
+      }
+    } catch (error) {
+      console.warn('Nie udało się zapisać danych powrotu do pokoju.', error);
+    }
+  }
+
   syncOnlineRoom(lobby, data, localId) {
     if (this.online?.code !== data.code) {
       this.online?.close();
@@ -1762,9 +1817,30 @@ class FloatWarsApp {
         onStart: (manifest, playerId) => this.loadOnlineMatch(room, lobby, manifest, playerId),
         onClock: () => this.stepOnlineRoom(room),
         onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
+        onExit: (message) => {
+          if (this.online !== room) return;
+          this.returnToMainMenu({ leaveRoom: false });
+          this.showOnlineProblem(message);
+        },
+        onControl: ({ paused, speed }) => {
+          if (this.online !== room || !this.onlineMatch) return;
+          this.simulation.setPaused(paused);
+          const config = this.simulation.setGameSpeed(speed);
+          if (this.escSpeedCurrent) this.escSpeedCurrent.textContent = `${config.label} (${config.name})`;
+          for (const button of this.escSpeedButtons) {
+            const selected = button.dataset.speed === config.id;
+            button.setAttribute('aria-pressed', String(selected));
+            button.disabled = !room.isHost || selected;
+          }
+          this.hud.sync(this.simulation, this.placementMode, true);
+          this.updateReadoutPrompt();
+          this.needsRender = true;
+        },
       });
       this.online = room;
       room.roster = data.players;
+      room.expectedMatchId = lobby.expectedMatchId;
+      this.rememberOnlineRoom(room);
       room.connect();
     } else {
       this.online.roster = data.players;
@@ -1776,8 +1852,21 @@ class FloatWarsApp {
     try {
       if (this.state === 'lobby') {
         if (this.lobbySubtitle) this.lobbySubtitle.textContent = message;
+      } else if (this.state === 'menu') {
+        document.getElementById('online-menu-toast')?.remove();
+        const toast = document.createElement('div');
+        toast.id = 'online-menu-toast';
+        toast.className = 'spawn-error-toast';
+        toast.setAttribute('role', 'status');
+        toast.textContent = message;
+        Object.assign(toast.style, {
+          left: '50%', top: '96px', zIndex: '200', maxWidth: 'calc(100vw - 24px)', whiteSpace: 'normal',
+        });
+        document.body.append(toast);
+        setTimeout(() => toast.remove(), 3500);
       } else {
         this.showSpawnError(message, window.innerWidth * 0.5, 96);
+        this.spawnErrorTimer = 3.5;
       }
     } catch (error) {
       console.warn('Nie udało się wyświetlić komunikatu online.', error);
@@ -1824,7 +1913,15 @@ class FloatWarsApp {
     if (this.state !== 'lobby' || this.lobbyManager.getActiveLobby() !== lobby) {
       throw new Error('Zamknięto lobby przed wczytaniem meczu online.');
     }
-    const checkpoint = manifest.saveId ? await this.saveManager.getSavedLobbyCheckpoint(room.code) : null;
+    let checkpoint = null;
+    if (manifest.saveId) {
+      const deadline = performance.now() + RECONNECT_TIMEOUT_MS;
+      do {
+        checkpoint = await this.saveManager.getSavedLobbyCheckpoint(room.code, AbortSignal.timeout(4000));
+        if (!checkpoint.temporary || room.closed) break;
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      } while (!room.closed && performance.now() < deadline);
+    }
     if (checkpoint && (!checkpoint.ok || checkpoint.data?.id !== manifest.saveId ||
         checkpoint.data?.map_id !== manifest.mapId)) {
       throw new Error(checkpoint.error || 'Stan zapisanego pokoju jest niezgodny.');
@@ -1858,6 +1955,7 @@ class FloatWarsApp {
       }, localId);
     }
     this.onlineMatch = true;
+    this.rememberOnlineRoom(room);
     const player = this.simulation.getPlayerFaction();
     const at = this.simulation.getFactionLabelPosition(player);
     if (at) this.camera.centerOn(at.x, at.y, true);
@@ -1890,15 +1988,22 @@ class FloatWarsApp {
     if (advanced) this.onlineTicked = true;
   }
 
-  leaveCloudSaveLobby() {
-    this.online?.close();
+  leaveCloudSaveLobby(notifyServer = true) {
+    const room = this.online;
+    room?.close();
+    if (room) this.rememberOnlineRoom(null);
     this.online = null;
     this.onlineMatch = false;
     this.onlineTicked = false;
     setLocalPlayerId();
     const code = this.cloudSaveRoomCode;
     this.cloudSaveRoomCode = null;
-    if (code && this.saveManager.isCloudMode()) this.cloudRoomLeaving = this.saveManager.leaveLobby(code);
+    if (!notifyServer || !code || !this.saveManager.isCloudMode()) return;
+    if (room?.manifest) {
+      if (room.isHost) this.cloudRoomLeaving = room.ending ?? room.end('host_left');
+    } else {
+      this.cloudRoomLeaving = this.saveManager.leaveLobby(code);
+    }
   }
 
   applyCloudLobbyStatus(lobby, data) {
@@ -1908,6 +2013,10 @@ class FloatWarsApp {
       const localId = this.accountManager.getSession()?.userId;
       if (!localId || !data.players.some((player) => player.id === localId)) return;
       this.cloudSaveRoomCode = data.code;
+      lobby.isHost = localId === data.host_id;
+      if (data.status === 'running') {
+        lobby.cloudSettingsKey = `${data.code}:${data.save_mode}:${data.max_players}`;
+      }
 
       const saved = data.settings?.saveId && Array.isArray(data.settings.savedPlayers);
       if (saved) {
@@ -1932,7 +2041,7 @@ class FloatWarsApp {
         ? this.lobbyManager.applyOnlinePresence(data.players, online.presence, localId, data.host_id)
         : JSON.stringify(lobby.players) !== JSON.stringify(roster);
       const oldMode = lobby.settings.saveMode;
-      if (!lobby.isHost) lobby.settings.saveMode = data.save_mode;
+      if (!lobby.isHost || data.status === 'running') lobby.settings.saveMode = data.save_mode;
       if (playersChanged && !online) lobby.players = roster;
       if (this.state === 'lobby' && (playersChanged || oldMode !== lobby.settings.saveMode)) this.renderLobbyState();
 
@@ -1982,7 +2091,7 @@ class FloatWarsApp {
 
   async startSaveVote() {
     const lobby = this.lobbyManager.getActiveLobby();
-    if (!lobby || this.cloudLobbyBusy) return;
+    if (!lobby || this.cloudLobbyBusy || (this.onlineMatch && !this.online?.isHost)) return;
     try {
       if (this.saveManager.isCloudMode()) {
         const session = this.accountManager.getSession();
@@ -2088,7 +2197,7 @@ class FloatWarsApp {
 
   stepSoloSpeed(delta, wrap = false) {
     if (this.state !== 'running' || !this.simulation.active) return null;
-    if (this.isLobbyMatch()) return null;
+    if (this.isLobbyMatch() && !this.online?.isHost) return null;
     const curIdx = Math.max(
       0,
       GAME_SPEED_LIST.findIndex((s) => s.id === this.simulation.gameSpeed)
@@ -2100,13 +2209,14 @@ class FloatWarsApp {
       nextIdx = Math.max(0, Math.min(GAME_SPEED_LIST.length - 1, nextIdx));
     }
     if (nextIdx === curIdx) return null;
-    return this.setSoloSpeed(GAME_SPEED_LIST[nextIdx].id);
+    const speed = GAME_SPEED_LIST[nextIdx].id;
+    return this.onlineMatch ? this.online?.setControl({ speed }) : this.setSoloSpeed(speed);
   }
 
   proposeSpeedVote(targetSpeedId) {
     if (this.onlineMatch) {
-      this.showOnlineProblem('Prędkość meczu online ustala gospodarz przed startem.');
-      return;
+      if (!this.online?.isHost) return this.showOnlineProblem('Tylko Host może zmienić prędkość meczu.');
+      return this.online.setControl({ speed: getGameSpeedConfig(targetSpeedId).id });
     }
     if (this.state !== 'running' || !this.simulation.active) return;
     if (!this.isLobbyMatch()) {

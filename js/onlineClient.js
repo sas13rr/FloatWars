@@ -4,9 +4,12 @@ export const INPUT_DELAY_TICKS = 3;
 export const HASH_CHECK_INTERVAL = 100;
 const FRAME_DURATION_MS = INPUT_DELAY_TICKS * 50;
 const CLOCK_INTERVAL_MS = 20;
-const PING_INTERVAL_MS = 25_000;
-const ROOM_TIMEOUT_MS = 15_000;
-const START_TIMEOUT_MS = 45_000;
+export const RECONNECT_TIMEOUT_MS = 15000;
+export const LOBBY_TTL_MINUTES = 120;
+const PING_INTERVAL_MS = 5000;
+const SOCKET_ATTEMPT_MS = 4000;
+const SYNC_INTERVAL_MS = 1200;
+const MAX_FRAME_TICKS = 24;
 const MAX_INPUTS_PER_PLAYER = 8;
 const EVENT_NAME = 'fw_online_v1';
 const ROOM_CODE = /^[A-Z]{8}$/;
@@ -146,38 +149,36 @@ function validInput(type, payload) {
 }
 
 export class OnlineClient {
-  constructor({ code, hostId, player, accountManager, onPresence, onStart, onClock, onProblem }) {
-    this.code = code;
+  constructor({ code, hostId, player, accountManager, onPresence, onStart, onClock, onProblem, onExit, onControl }) {
+    Object.assign(this, { code, hostId, player, accountManager, onPresence, onStart, onClock, onProblem, onExit, onControl });
     this.topic = `realtime:room:${code}`;
-    this.hostId = hostId;
-    this.player = player;
-    this.accountManager = accountManager;
-    this.onPresence = onPresence;
-    this.onStart = onStart;
-    this.onClock = onClock;
-    this.onProblem = onProblem;
     this.isHost = player.id === hostId;
     this.presence = new Map();
-    this.readyPlayers = new Map();
     this.hashes = new Map();
-    this.commands = [];
-    this.frames = [];
+    this.frames = new Map();
+    this.pendingCommands = [];
     this.tick = 0;
-    this.releasedTick = 0;
+    this.liveTick = 0;
     this.ref = 1;
   }
 
   async connect() {
+    if (this.closed || this.finished || this.socket) return;
+    this.clockTimer ??= setInterval(() => this.onClock(), CLOCK_INTERVAL_MS);
+    this.syncTimer ??= setInterval(() => this.sync(), SYNC_INTERVAL_MS);
+    const attempt = setTimeout(() => this.disconnect(this.socket), SOCKET_ATTEMPT_MS);
+    this.connectTimer = attempt;
     try {
-      if (!ROOM_CODE.test(this.code)) throw new Error('Nieprawidłowy kod pokoju.');
+      if (!ROOM_CODE.test(this.code)) return this.fail('Nieprawidłowy kod pokoju.');
       const session = await this.accountManager.getCloudSession();
-      if (this.closed) return;
-      if (session?.userId !== this.player.id) throw new Error('Zaloguj się ponownie, aby dołączyć online.');
+      if (this.closed || this.connectTimer !== attempt) return;
+      if (session?.userId !== this.player.id) return this.fail('Zaloguj się ponownie, aby dołączyć online.');
       this.accessToken = session.accessToken;
-      this.socket = new WebSocket(realtimeEndpoint());
-      this.connectTimer = setTimeout(() => this.fail('Nie udało się połączyć z Realtime.'), ROOM_TIMEOUT_MS);
-      this.socket.addEventListener('open', () => {
+      const socket = new WebSocket(realtimeEndpoint());
+      this.socket = socket;
+      socket.addEventListener('open', () => {
         try {
+          if (this.socket !== socket) return;
           this.send('phx_join', {
             config: {
               private: true,
@@ -187,15 +188,35 @@ export class OnlineClient {
             access_token: this.accessToken,
           }, this.topic, '1');
         } catch {
-          this.fail('Nie udało się otworzyć kanału pokoju.');
+          this.disconnect(socket);
         }
       });
-      this.socket.addEventListener('message', ({ data }) => this.receive(data));
-      this.socket.addEventListener('close', () => this.fail('Utracono połączenie z pokojem online.'));
-      this.socket.addEventListener('error', () => this.fail('Błąd połączenia z Supabase Realtime.'));
+      socket.addEventListener('message', ({ data }) => {
+        if (this.socket === socket) this.receive(data);
+      });
+      socket.addEventListener('close', () => this.disconnect(socket));
+      socket.addEventListener('error', () => this.disconnect(socket));
     } catch (error) {
-      this.fail(error.message || 'Nie udało się połączyć z pokojem.');
+      console.warn('Nie udało się połączyć z pokojem.', error);
+      this.disconnect(this.socket);
     }
+  }
+
+  disconnect(socket) {
+    if (this.closed || this.finished || this.socket !== socket) return;
+    this.socket = null;
+    this.connected = this.joined = this.replicationReady = this.awaitingHeartbeat = false;
+    clearTimeout(this.connectTimer);
+    this.connectTimer = null;
+    clearInterval(this.pingTimer);
+    socket?.close();
+    if (!this.reconnectDeadline) {
+      this.reconnectDeadline = performance.now() + RECONNECT_TIMEOUT_MS;
+      this.onProblem('Utracono połączenie. Łączenie z pokojem…');
+    }
+    if (performance.now() >= this.reconnectDeadline) return this.fail('Nie udało się ponownie połączyć z pokojem.');
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => this.connect(), 600);
   }
 
   send(event, payload, topic = this.topic, ref = String(++this.ref)) {
@@ -203,11 +224,12 @@ export class OnlineClient {
   }
 
   async ping() {
+    const socket = this.socket;
     try {
-      if (this.closed) return;
-      if (this.awaitingHeartbeat) return this.fail('Brak odpowiedzi Supabase Realtime.');
+      if (!socket || this.closed) return;
+      if (this.awaitingHeartbeat) return this.disconnect(socket);
       const session = await this.accountManager.getCloudSession();
-      if (this.closed) return;
+      if (this.socket !== socket) return;
       if (session?.userId !== this.player.id) return this.fail('Sesja online wygasła.');
       if (this.accessToken !== session.accessToken) {
         this.accessToken = session.accessToken;
@@ -216,28 +238,27 @@ export class OnlineClient {
       this.awaitingHeartbeat = true;
       this.send('heartbeat', {}, 'phoenix');
     } catch {
-      this.fail('Nie udało się odświeżyć połączenia Realtime.');
+      this.disconnect(socket);
     }
   }
 
   receive(raw) {
     try {
-      if (this.closed) return;
       const { topic, event, ref, payload } = JSON.parse(raw);
       if (topic === 'phoenix' && event === 'phx_reply') this.awaitingHeartbeat = false;
       if (topic !== this.topic) return;
       if (event === 'phx_reply' && ref === '1') {
-        if (payload.status !== 'ok') return this.fail('Brak dostępu do kanału Realtime tego pokoju.');
+        if (payload.status !== 'ok') return this.disconnect(this.socket);
         this.joined = true;
         this.trackPresence();
       } else if (event === 'system' && payload?.extension === 'system') {
-        if (payload.status === 'error') return this.fail('Nie udało się uruchomić Broadcast w Supabase.');
+        if (payload.status === 'error') return this.disconnect(this.socket);
         if (payload.status === 'ok' && payload.message === 'Replication connection established') {
           this.replicationReady = true;
           this.trackPresence();
         }
       } else if (event === 'phx_close' || event === 'phx_error') {
-        this.fail('Zamknięto kanał Realtime pokoju.');
+        this.disconnect(this.socket);
       } else if (event === 'presence_state' || event === 'presence_diff') {
         this.updatePresence(event, payload);
       } else if (event === 'broadcast' && payload?.event === EVENT_NAME) {
@@ -251,14 +272,21 @@ export class OnlineClient {
   trackPresence() {
     if (!this.joined || !this.replicationReady || this.connected) return;
     clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     this.connected = true;
+    if (this.reconnectDeadline) this.onProblem('Przywrócono połączenie z pokojem.');
+    this.reconnectDeadline = null;
+    this.nextRelease = performance.now();
     this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
     this.send('presence', { event: 'track', payload: { flag: this.player.flag } });
+    this.sync();
+    this.flushCommands();
   }
 
   updatePresence(event, payload) {
+    const previous = new Set(this.presence.keys());
     if (event === 'presence_state') this.presence.clear();
-    for (const [id, { metas }] of Object.entries(event === 'presence_state' ? payload : payload.joins)) {
+    for (const [id, { metas }] of Object.entries(event === 'presence_state' ? payload : payload.joins ?? {})) {
       const current = this.presence.get(id) ?? new Map();
       for (const meta of metas) current.set(meta.phx_ref, meta);
       this.presence.set(id, current);
@@ -269,60 +297,116 @@ export class OnlineClient {
       for (const meta of metas) current.delete(meta.phx_ref);
       if (!current.size) this.presence.delete(id);
     }
-    const online = new Map([...this.presence].map(([id, metas]) => [id, metas.values().next().value]));
-    this.onPresence(online);
-    if (this.manifest && !this.finished && this.manifest.players.some(({ id }) => !online.has(id))) {
-      this.fail('Gracz rozłączył się. Mecz online został zatrzymany.');
+    this.onPresence(new Map([...this.presence].map(([id, metas]) => [id, metas.values().next().value])));
+    if (!this.manifest || this.finished) return;
+    for (const { id, nick } of this.manifest.players) {
+      if (id === this.player.id || previous.has(id) === this.presence.has(id)) continue;
+      this.onProblem(`Gracz ${nick} ${this.presence.has(id) ? 'wrócił' : 'rozłączył się'}.`);
     }
   }
 
-  async broadcast(kind, body) {
-    try {
-      const session = await this.accountManager.getCloudSession();
-      if (this.closed) return false;
-      if (session?.userId !== this.player.id) throw new Error('Sesja online wygasła.');
-      const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/fw_online_broadcast`, {
-        method: 'POST',
-        headers: buildSupabaseHeaders(SUPABASE_ANON_KEY, { Authorization: `Bearer ${session.accessToken}` }),
-        body: JSON.stringify({ p_code: this.code, p_kind: kind, p_body: body }),
-        signal: AbortSignal.timeout(ROOM_TIMEOUT_MS),
-      });
-      if (!response.ok) throw new Error('Supabase odrzuciło wiadomość pokoju online.');
-      return true;
-    } catch (error) {
-      this.fail(error.message || 'Nie udało się wysłać polecenia online.');
-      return false;
+  async request(kind, body = {}, rpc = 'fw_online_session') {
+    const session = await this.accountManager.getCloudSession();
+    if (session?.userId !== this.player.id) throw new Error('Sesja online wygasła.');
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${rpc}`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(SUPABASE_ANON_KEY, { Authorization: `Bearer ${session.accessToken}` }),
+      body: JSON.stringify({ p_code: this.code, p_kind: kind, p_body: body }),
+      signal: AbortSignal.timeout(SOCKET_ATTEMPT_MS),
+    });
+    if (!response.ok) {
+      const error = new Error('Supabase odrzuciło operację w pokoju.');
+      error.retryable = response.status >= 500 || response.status === 429;
+      throw error;
     }
+    return response.json();
   }
 
   async start(manifest) {
     if (!this.isHost || !this.connected || this.closed || this.starting || this.manifest) return false;
-    this.starting = true;
-    this.lastProgress = performance.now();
-    this.startClock();
-    return this.broadcast('start', manifest);
+    this.starting = manifest;
+    try {
+      await this.request('start', manifest);
+      await this.sync();
+      return true;
+    } catch {
+      // Odpowiedź mogła zaginąć po zatwierdzeniu startu. Odczyt stanu rozstrzyga wynik.
+      await this.sync();
+      if (this.manifest) return true;
+      this.onProblem('Nie udało się potwierdzić startu. Spróbuj ponownie.');
+      return false;
+    } finally {
+      this.starting = null;
+    }
+  }
+
+  async sync() {
+    if (this.closed || this.finished || this.syncing || (this.isHost && !this.connected)) return;
+    this.syncing = true;
+    try {
+      const expected = this.manifest?.matchId ?? this.expectedMatchId;
+      const data = await this.request('sync', { tick: this.tick, ...(expected && { matchId: expected }) });
+      if (this.closed || !data) return;
+      this.syncFailedAt = null;
+      if (data.status === 'closed' && (data.reason !== 'finished' || !this.manifest)) {
+        const messages = {
+          expired: `Pokój wygasł po ${LOBBY_TTL_MINUTES} minutach.`,
+          host_left: 'Host opuścił pokój. Powrót do Menu.',
+          finished: 'Ten mecz już się zakończył.',
+          replaced: 'Pod tym kodem działa już inny mecz.',
+        };
+        return this.fail(messages[data.reason] ?? 'Pokój online został zamknięty.');
+      }
+      if (!data.manifest) {
+        if (expected || data.status === 'running') return this.fail('Nie można wznowić tego meczu online.');
+        return;
+      }
+      if (!this.manifest) await this.loadMatch(data.manifest);
+      if (this.closed || !this.loaded) return;
+      this.liveTick = Math.max(this.liveTick, data.tick);
+      this.applyControl(data.control);
+      const hashes = this.manifest.players.map(({ id }) => data.ready[id]);
+      if (hashes.every((hash) => HEX_HASH.test(hash ?? ''))) {
+        if (new Set(hashes).size !== 1 || hashes[0] !== this.initialHash) {
+          return this.fail('Desynchronizacja mapy startowej.');
+        }
+        this.ready = true;
+      }
+      if (!data.ready[this.player.id] && this.initialHash) {
+        await this.request('ready', { matchId: this.manifest.matchId, hash: this.initialHash });
+      }
+      for (const frame of data.frames) this.receiveFrame(frame);
+      this.flushCommands();
+    } catch (error) {
+      if (this.closed) return;
+      if (error.retryable === false) return this.fail('Pokój nie jest już dostępny dla tego konta.');
+      this.syncFailedAt ??= performance.now();
+      if (performance.now() - this.syncFailedAt >= RECONNECT_TIMEOUT_MS) {
+        return this.fail('Nie udało się przywrócić synchronizacji z pokojem.');
+      }
+    } finally {
+      this.syncing = false;
+    }
   }
 
   async loadMatch(manifest) {
     try {
-      if (this.manifest || !manifest?.matchId || !Number.isInteger(manifest.seed) ||
-          !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostId) return;
+      if (!manifest?.matchId || !Number.isInteger(manifest.seed) ||
+          !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostId) {
+        throw new Error('Nieprawidłowe dane meczu.');
+      }
       const checkpointTick = manifest.tick ?? 0;
       if (!Number.isSafeInteger(checkpointTick) || checkpointTick < 0 ||
           (!manifest.saveId && checkpointTick !== 0)) throw new Error('Nieprawidłowy tick startowy.');
-      this.tick = checkpointTick;
-      this.releasedTick = checkpointTick;
-      const index = manifest.players.findIndex(({ id }) => id === this.player.id);
-      if (index < 0) return this.fail('Mecz w tym pokoju już trwa.');
-      this.localPlayerId = index + 1;
       this.playerIds = new Map(manifest.players.map(({ id }, i) => [id, i + 1]));
-      if (this.playerIds.size !== manifest.players.length) return this.fail('Lista graczy online jest nieprawidłowa.');
+      this.localPlayerId = this.playerIds.get(this.player.id);
+      if (!this.localPlayerId || this.playerIds.size !== manifest.players.length) {
+        throw new Error('Nieprawidłowa lista graczy online.');
+      }
+      this.tick = checkpointTick;
       this.manifest = manifest;
-      this.lastProgress = performance.now();
-      this.startClock();
-      const hash = await this.onStart(manifest, this.localPlayerId);
-      if (this.closed) return;
-      await this.broadcast('ready', { matchId: manifest.matchId, hash });
+      this.initialHash = await this.onStart(manifest, this.localPlayerId);
+      this.loaded = true;
     } catch (error) {
       console.warn('Błąd wspólnego startu meczu.', error);
       this.fail('Nie udało się uruchomić wspólnego meczu online.');
@@ -332,58 +416,95 @@ export class OnlineClient {
   handleBroadcast(message) {
     const { senderId, kind, body } = message ?? {};
     if (!body) return;
-    if (kind === 'start' && senderId === this.hostId) {
-      this.loadMatch(body);
+    const fromHost = senderId === this.hostId;
+    if (fromHost && kind === 'start') {
+      this.sync();
       return;
     }
-    if (!this.manifest) {
-      if (kind === 'frame' && senderId === this.hostId) this.fail('Mecz w tym pokoju już trwa.');
-      return;
+    if (!this.manifest || body.matchId !== this.manifest.matchId) return;
+    if (fromHost && kind === 'frame') this.receiveFrame(body);
+    if (fromHost && kind === 'control') this.applyControl(body);
+    if (fromHost && kind === 'end') {
+      if (body.reason === 'host_left') return this.fail('Host opuścił pokój. Powrót do Menu.');
+      this.sync();
     }
     const playerId = this.playerIds.get(senderId);
-    if (!playerId || body.matchId !== this.manifest.matchId) return;
-    if (kind === 'ready' && HEX_HASH.test(body.hash)) {
-      this.readyPlayers.set(playerId, body.hash);
-      if (this.readyPlayers.size === this.playerIds.size) {
-        if (new Set(this.readyPlayers.values()).size !== 1) return this.fail('Desynchronizacja mapy startowej.');
-        this.ready = true;
-        this.lastProgress = performance.now();
-      }
-    }
-    if (kind === 'command' && this.isHost && this.ready) this.acceptCommand(playerId, body.command);
-    if (kind === 'frame' && senderId === this.hostId) this.receiveFrame(body);
-    if (kind === 'hash') this.compareHash(playerId, body.tick, body.hash);
+    if (kind === 'hash' && playerId) this.compareHash(playerId, body.tick, body.hash);
   }
 
-  acceptCommand(playerId, command) {
-    if (!command || command.playerId !== playerId || !Number.isSafeInteger(command.tick) ||
-        !validInput(command.type, command.payload)) return false;
-    if (this.commands.filter((item) => item.playerId === playerId).length >= MAX_INPUTS_PER_PLAYER) return false;
-    this.commands.push({
-      ...command,
-      tick: Math.max(this.tick, this.releasedTick) + INPUT_DELAY_TICKS,
-    });
-    return true;
+  applyControl(control) {
+    if (!this.loaded || !control || control.revision <= (this.control?.revision ?? -1)) return;
+    this.control = control;
+    this.nextRelease = performance.now();
+    this.onControl(control);
+  }
+
+  async setControl(change) {
+    if (!this.isHost || !this.ready || this.closed || this.finished || !this.connected || this.controlling) return false;
+    this.controlling = true;
+    try {
+      const data = await this.request('control', { ...change, matchId: this.manifest.matchId });
+      if (this.closed || data.status === 'closed') return false;
+      this.applyControl(data);
+      return true;
+    } catch {
+      this.sync();
+      this.onProblem('Nie udało się potwierdzić zmiany ustawień meczu.');
+      return false;
+    } finally {
+      this.controlling = false;
+    }
   }
 
   queue(type, payload) {
-    if (!this.ready || this.closed || this.finished || !validInput(type, payload)) return false;
-    const command = { tick: this.tick + INPUT_DELAY_TICKS, playerId: this.localPlayerId, type, payload };
-    if (this.isHost) return this.acceptCommand(this.localPlayerId, command);
-    this.broadcast('command', { matchId: this.manifest.matchId, command });
-    return true;
+    try {
+      if (!this.ready || !this.connected || this.closed || this.finished || this.control?.paused ||
+          this.pendingCommands.length >= MAX_INPUTS_PER_PLAYER || !validInput(type, payload)) return false;
+      this.pendingCommands.push({ id: crypto.randomUUID(), matchId: this.manifest.matchId, type, payload });
+      this.flushCommands();
+      return true;
+    } catch (error) {
+      console.warn('Nie udało się dodać polecenia online.', error);
+      return false;
+    }
   }
 
-  receiveFrame({ tick, commands }) {
-    const expected = (this.frames.at(-1)?.tick ?? this.tick) + INPUT_DELAY_TICKS;
-    if (!Number.isSafeInteger(tick) || tick < expected) return;
-    if (tick !== expected || !Array.isArray(commands) || commands.length > this.playerIds.size * MAX_INPUTS_PER_PLAYER ||
-        commands.some((item) => !item || item.tick !== tick || item.playerId < 1 || item.playerId > this.playerIds.size ||
-          !Number.isInteger(item.playerId) || !validInput(item.type, item.payload))) {
-      return this.fail('Desynchronizacja kolejki poleceń online.');
+  async flushCommands() {
+    if (!this.connected || this.sendingCommands || this.closed || this.finished) return;
+    this.sendingCommands = true;
+    try {
+      while (this.connected && !this.closed && this.pendingCommands.length) {
+        const command = this.pendingCommands[0];
+        try {
+          const result = await this.request('command', command);
+          this.pendingCommands.shift();
+          if (!result?.accepted && !this.closed) this.onProblem('Polecenie online jest teraz niedostępne.');
+        } catch (error) {
+          if (error.retryable !== false) break; // Ponowna próba zachowuje identyfikator komendy.
+          this.pendingCommands.shift();
+          if (!this.closed) this.onProblem('Serwer odrzucił polecenie online.');
+        }
+      }
+    } finally {
+      this.sendingCommands = false;
     }
-    this.frames.push({ tick, commands });
-    this.onClock();
+  }
+
+  receiveFrame({ from, tick, commands }) {
+    if (!Number.isSafeInteger(from) || from < this.tick || this.frames.has(from) ||
+        !Number.isSafeInteger(tick) || tick - from < INPUT_DELAY_TICKS || tick - from > MAX_FRAME_TICKS ||
+        (tick - from) % INPUT_DELAY_TICKS || !Array.isArray(commands) ||
+        commands.length > this.playerIds.size * MAX_INPUTS_PER_PLAYER) return;
+    const ids = new Set();
+    const ordered = commands.filter((item) => {
+      if (!item || item.tick !== tick || item.playerId < 1 || item.playerId > this.playerIds.size ||
+          !Number.isInteger(item.playerId) || typeof item.id !== 'string' || ids.has(item.id) ||
+          !validInput(item.type, item.payload)) return false;
+      ids.add(item.id);
+      return true;
+    }).sort((a, b) => a.tick - b.tick || a.playerId - b.playerId);
+    this.frames.set(from, { tick, commands: ordered });
+    this.liveTick = Math.max(this.liveTick, tick);
   }
 
   compareHash(playerId, tick, hash) {
@@ -397,40 +518,40 @@ export class OnlineClient {
 
   advance(sim, onResult) {
     try {
-      if (this.closed || this.finished || (!this.manifest && !this.starting)) return false;
-      // Ten zegar steruje tylko wysyłaniem ramek i limitami połączenia.
-      const now = performance.now();
-      if (now - this.lastProgress > (this.ready ? ROOM_TIMEOUT_MS : START_TIMEOUT_MS)) {
-        this.fail(this.ready ? 'Brak synchronizacji z gospodarzem pokoju.' : 'Nie wszyscy gracze wczytali mecz online.');
-        return false;
-      }
-
+      if (this.closed || this.finished || !this.loaded || !this.ready) return false;
       let advanced = false;
-      const frame = this.frames.shift();
-      if (frame) {
-        this.ready = true;
-        while (this.tick < frame.tick && !sim.onlineFinished) {
+      // Przy nadrabianiu po F5 przetwarzaj ograniczoną liczbę ramek w jednej iteracji.
+      for (let count = 0; count < 4 && !this.closed && !sim.onlineFinished; count += 1) {
+        const frame = this.frames.get(this.tick);
+        if (!frame) break;
+        this.frames.delete(this.tick);
+        while (this.tick < frame.tick && !this.closed && !sim.onlineFinished) {
           this.tick += 1;
-          sim.stepOnline(this.tick === frame.tick ? frame.commands : [], onResult);
+          const live = this.tick >= this.liveTick - HASH_CHECK_INTERVAL;
+          sim.stepOnline(this.tick === frame.tick ? frame.commands : [], live ? onResult : null);
           if (sim.simTickCount !== this.tick) return this.fail('Desynchronizacja licznika ticków online.');
-          if (this.tick % HASH_CHECK_INTERVAL === 0) {
+          if (live && this.tick % HASH_CHECK_INTERVAL === 0) {
             const hash = sim.getOnlineStateHash();
-            this.broadcast('hash', { matchId: this.manifest.matchId, tick: this.tick, hash });
+            this.compareHash(this.localPlayerId, this.tick, hash);
+            this.request('hash', { matchId: this.manifest.matchId, tick: this.tick, hash }, 'fw_online_broadcast')
+              .catch(() => {}); // Hash można porównać w następnym wspólnym punkcie kontrolnym.
             this.hashes.delete(this.tick - 3 * HASH_CHECK_INTERVAL);
           }
         }
         advanced = true;
-        this.lastProgress = now;
-        this.finished = sim.onlineFinished;
-        if (this.finished) clearInterval(this.clockTimer);
       }
-
-      const frameDue = this.ready && this.isHost && !this.finished && this.releasedTick === this.tick;
-      if (frameDue && now - (this.lastRelease ?? 0) >= FRAME_DURATION_MS / sim.speedMultiplier) {
-        this.releasedTick = this.tick + INPUT_DELAY_TICKS;
-        this.lastRelease = now;
-        const commands = this.commands.splice(0);
-        this.broadcast('frame', { matchId: this.manifest.matchId, tick: this.releasedTick, commands });
+      if (sim.onlineFinished) {
+        this.finished = true;
+        clearInterval(this.syncTimer);
+        clearInterval(this.clockTimer);
+        if (this.isHost) this.ending = this.end('finished');
+      } else if (this.isHost && this.connected && !this.control?.paused && !this.controlling && this.tick === this.liveTick) {
+        this.releaseFrame(sim.speedMultiplier);
+      }
+      if (!this.finished && this.tick < this.liveTick && !this.frames.has(this.tick) &&
+          performance.now() >= (this.nextReplayFetch ?? 0)) {
+        this.nextReplayFetch = performance.now() + 200;
+        this.sync();
       }
       return advanced;
     } catch (error) {
@@ -440,22 +561,56 @@ export class OnlineClient {
     }
   }
 
-  startClock() {
-    this.clockTimer ??= setInterval(() => this.onClock(), CLOCK_INTERVAL_MS);
+  async releaseFrame(speed) {
+    const now = performance.now();
+    const duration = FRAME_DURATION_MS / speed;
+    if (this.releasing || now < this.nextRelease + duration) return;
+    const from = this.tick;
+    const chunks = Math.min(MAX_FRAME_TICKS / INPUT_DELAY_TICKS, Math.floor((now - this.nextRelease) / duration));
+    this.releasing = true;
+    this.nextRelease = Math.max(now - duration, this.nextRelease + chunks * duration);
+    try {
+      const frame = await this.request('frame', {
+        matchId: this.manifest.matchId, from, tick: from + chunks * INPUT_DELAY_TICKS,
+      });
+      if (frame?.commands && !this.closed) this.receiveFrame(frame);
+    } catch {
+      this.sync();
+    } finally {
+      this.releasing = false;
+    }
+  }
+
+  async end(reason) {
+    if (!this.isHost || !this.manifest) return;
+    const body = { reason, matchId: this.manifest.matchId };
+    try {
+      await this.request('end', body);
+    } catch {
+      try {
+        await this.request('end', body);
+      } catch {
+        console.warn('Nie udało się potwierdzić zamknięcia pokoju.');
+      }
+    }
   }
 
   fail(message) {
-    if (this.closed) return;
+    if (this.closed) return false;
     this.close();
-    this.onProblem(message);
+    this.onExit(message);
+    return false;
   }
 
   close() {
     this.closed = true;
     this.connected = false;
     clearInterval(this.clockTimer);
+    clearInterval(this.syncTimer);
     clearTimeout(this.connectTimer);
+    clearTimeout(this.reconnectTimer);
     clearInterval(this.pingTimer);
     this.socket?.close();
+    this.socket = null;
   }
 }

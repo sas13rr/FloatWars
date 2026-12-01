@@ -286,7 +286,7 @@ export class SaveManager {
     return clean || '__guest__';
   }
 
-  async cloudRequest(path, { method = 'POST', body, prefer, ownerKey } = {}) {
+  async cloudRequest(path, { method = 'POST', body, prefer, ownerKey, signal } = {}) {
     try {
       const session = await this.accountManager?.getCloudSession();
       if (!session || (ownerKey && session.loginKey !== ownerKey)) {
@@ -297,7 +297,7 @@ export class SaveManager {
       });
       if (prefer) headers.Prefer = prefer;
       const res = await this.fetchImpl(`${this.supabaseUrl}/rest/v1/${path}`, {
-        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+        method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
       if (res.ok) return { ok: true, data, storage: 'cloud', accountId: session.userId };
@@ -313,9 +313,10 @@ export class SaveManager {
         vote_unavailable: 'Głosowanie nie jest już dostępne lub nie możesz w nim głosować.',
         invalid_save: 'Serwer odrzucił nieprawidłowy zapis meczu.',
       };
-      return { ok: false, error: errors[data?.message] || 'Nie udało się wykonać operacji w Supabase.' };
+      return { ok: false, temporary: res.status >= 500 || res.status === 429,
+        error: errors[data?.message] || 'Nie udało się wykonać operacji w Supabase.' };
     } catch {
-      return { ok: false, error: 'Brak połączenia z Supabase. Spróbuj ponownie.' };
+      return { ok: false, temporary: true, error: 'Brak połączenia z Supabase. Spróbuj ponownie.' };
     }
   }
 
@@ -329,16 +330,16 @@ export class SaveManager {
     });
   }
 
-  joinLobby(code) {
-    return this.cloudRequest('rpc/fw_join_lobby', { body: { p_code: code } });
+  joinLobby(code, signal) {
+    return this.cloudRequest('rpc/fw_join_lobby', { body: { p_code: code }, signal });
   }
 
   openSavedLobby(saveId) {
     return this.cloudRequest('rpc/fw_open_saved_lobby', { body: { p_save_id: saveId } });
   }
 
-  getSavedLobbyCheckpoint(code) {
-    return this.cloudRequest('rpc/fw_saved_lobby_checkpoint', { body: { p_code: code } });
+  getSavedLobbyCheckpoint(code, signal) {
+    return this.cloudRequest('rpc/fw_saved_lobby_checkpoint', { body: { p_code: code }, signal });
   }
 
   leaveLobby(code) {
