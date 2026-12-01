@@ -20,8 +20,16 @@
   --success-text: #74e3a5;
   --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-  --radius-panel: 12px;
+  --radius-panel: 16px;
   --radius-control: 8px;
+  --ui-panel-fill: linear-gradient(155deg, rgba(28, 48, 77, 0.96), rgba(11, 23, 42, 0.94) 74%);
+  --ui-panel-light: rgba(116, 188, 249, 0.32);
+  --ui-panel-shadow: 0 16px 40px rgba(2, 8, 24, 0.55), inset 0 1px 0 rgba(206, 232, 255, 0.1);
+  --ui-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ui-motion: 180ms;
+  --ui-hover-lift: -1px;
+  --ui-hover-scale: 1.02;
+  --ui-press-shift: 2px;
 }
 
 *,
@@ -476,10 +484,6 @@ input:focus-visible {
 
 .primary-cta:hover {
   background-color: var(--accent-gold-hover);
-}
-
-.primary-cta:active {
-  transform: translateY(1px);
 }
 
 .secondary-cta {
@@ -4280,30 +4284,129 @@ body[data-state='running'] .hud-bottom-left {
 }
 
 .release-news-modal {
-  gap: 18px;
-  padding: clamp(16px, 5vw, 26px);
+  width: min(540px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  gap: clamp(12px, 3vw, 20px);
+  padding: clamp(15px, 4vw, 28px);
   overflow: auto;
-  background: linear-gradient(155deg, #1d2c3e, #111923 70%);
+  overscroll-behavior: contain;
+  background:
+    radial-gradient(ellipse at 12% 0%, #226453 0%, transparent 58%),
+    radial-gradient(ellipse at 100% 0%, #47366f 0%, transparent 57%),
+    linear-gradient(155deg, #182d48, #10192d 68%);
+  border: 1px solid #6c93b5;
+  border-radius: 18px;
+  box-shadow: 0 28px 80px #040a18, inset 0 1px 0 #ffffff36;
   color: var(--text-primary);
+}
+
+.release-news-modal::backdrop {
+  background: rgba(4, 10, 25, 0.68);
+  backdrop-filter: blur(7px);
+}
+
+.release-news-header {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+}
+
+.release-news-header .escape-modal-title {
+  max-width: 24ch;
+  font-size: clamp(1.34rem, 3.8vw, 1.95rem);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.release-news-version {
+  display: inline-flex;
+  padding: 5px 11px;
+  border: 1px solid #daffbd;
+  border-radius: 999px;
+  color: #0e292c;
+  background: linear-gradient(110deg, #c4ff7b, #5ff1dd 70%, #9ed5ff);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 .release-news-list {
   display: grid;
-  gap: 9px;
+  gap: 8px;
   margin: 0;
-  padding-inline-start: 1.2em;
-  color: var(--text-secondary);
-  font-size: 0.9rem;
-  line-height: 1.4;
+  padding: 0;
+  list-style: none;
 }
 
-.release-news-list li::marker {
-  color: #f0b443;
+.release-news-list li {
+  --news-tile-color: #9af1b3;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid #a6d8ff3b;
+  border-left: 3px solid var(--news-tile-color);
+  border-radius: 12px;
+  background: linear-gradient(145deg, #2b4566b8, #142842eb);
+  box-shadow: 0 5px 12px #080f2059, inset 0 1px 0 #ffffff14;
+}
+
+.release-news-list li:nth-child(2) { --news-tile-color: #ffd26b; }
+.release-news-list li:nth-child(3) { --news-tile-color: #cfb3ff; }
+
+.release-news-list strong,
+.release-news-list li div > span {
+  display: block;
+}
+
+.release-news-list strong {
+  font-size: 0.96rem;
+  line-height: 1.15;
+}
+
+.release-news-list li div > span,
+.release-news-summary {
+  color: #c3d6e8;
+  font-size: 0.81rem;
+  line-height: 1.35;
+}
+
+.release-news-list li div > span {
+  margin-top: 3px;
+}
+
+.release-news-icon {
+  display: grid;
+  place-items: center;
+  width: 35px;
+  aspect-ratio: 1;
+  border: 1px solid var(--news-tile-color);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--news-tile-color) 20%, #132641);
+  font-size: 1rem;
+}
+
+.release-news-summary {
+  margin: 0;
+  padding-inline-start: 10px;
+  border-left: 2px solid #9ab6dc64;
+}
+
+.release-news-summary strong {
+  color: #e4effe;
 }
 
 .release-news-actions {
   display: flex;
-  justify-content: flex-end;
+}
+
+.release-news-actions .primary-cta {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
 }
 
 .changelog-versions {
@@ -4535,5 +4638,403 @@ body[data-state='running'] .hud-bottom-left {
 
   .searching-spinner {
     animation: none;
+  }
+}
+
+/* Wspólne wykończenie przycisków Menu, Lobby i HUD-u. */
+body :is(
+  .primary-cta, .secondary-cta, .ghost-btn, .join-submit-btn, .account-action-btn,
+  .release-news-pill, .player-flag-editor summary, .segment-btn, .code-action-btn,
+  .hud-menu-btn, .lb-header, .fw-tile-btn, .match-bar-btn, .match-speed-badge,
+  .match-speed-step-btn, .minimap-toggle-btn, .hud-icon-btn, .countdown-skip-btn,
+  .popover-close-btn, .dip-alliance-btn, .dip-embargo-btn, .dip-qc-btn, .dip-send-btn,
+  .offer-accept-btn, .offer-reject-btn, .placement-cancel-btn, .attack-cancel-btn,
+  .naval-alert-btn
+) {
+  color: var(--button-ink, #edf7ff);
+  background-image: linear-gradient(180deg, var(--button-top, #344f70), var(--button-fill, #203552));
+  border: 1px solid var(--button-line, #7899bd80);
+  border-bottom: 4px solid var(--button-edge, #111e35);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 #ffffff66, 0 3px 8px #03081650;
+  touch-action: manipulation;
+  transition:
+    translate var(--ui-motion) var(--ui-spring),
+    scale var(--ui-motion) var(--ui-spring),
+    filter var(--ui-motion) ease,
+    box-shadow var(--ui-motion) ease;
+
+  &:focus-visible {
+    outline: 2px solid #e8faff;
+    outline-offset: 3px;
+  }
+
+  &:is(:disabled, [aria-disabled='true']):not(.is-founded) {
+    filter: saturate(0.7);
+    opacity: 0.72;
+  }
+
+  @media (hover: hover) {
+    &:hover:not(:disabled, [aria-disabled='true']) {
+      translate: 0 var(--ui-hover-lift);
+      scale: var(--ui-hover-scale);
+      filter: brightness(1.09);
+    }
+  }
+
+  &:active:not(:disabled, [aria-disabled='true']) {
+    translate: 0 var(--ui-press-shift);
+    scale: 1;
+    border-bottom-width: 2px;
+    box-shadow: inset 0 1px 2px #09142730;
+  }
+}
+
+.primary-cta,
+.offer-accept-btn {
+  --button-top: #b6f981;
+  --button-fill: #52dc87;
+  --button-line: #d3ffab;
+  --button-edge: #21755b;
+  --button-ink: #102b23;
+}
+
+.secondary-cta,
+.join-submit-btn,
+.fw-tile-btn.fw-tech-btn,
+#esc-lobby-btn {
+  --button-top: #a4efff;
+  --button-fill: #5bc4f3;
+  --button-line: #d0f9ff;
+  --button-edge: #2b679b;
+  --button-ink: #112d43;
+}
+
+.fw-tile-btn {
+  --button-top: #51416c;
+  --button-fill: #342741;
+  --button-line: #b185677d;
+  --button-edge: #21182c;
+}
+
+.release-news-pill,
+.lb-header,
+.fw-mobile-build-btn,
+.fw-tile-btn:not(.fw-tech-btn):is(.is-ready, .is-founded, .is-affordable, .is-active-mode) {
+  --button-top: #ffe192;
+  --button-fill: #efa844;
+  --button-line: #ffe9b7;
+  --button-edge: #a5552e;
+  --button-ink: #312337;
+}
+
+.player-flag-editor summary,
+.dip-alliance-btn,
+.dip-embargo-btn,
+.dip-qc-btn,
+.dip-send-btn {
+  --button-top: #e4caff;
+  --button-fill: #b696f8;
+  --button-line: #f0deff;
+  --button-edge: #6740a2;
+  --button-ink: #261b40;
+}
+
+.popover-close-btn,
+.offer-reject-btn,
+.placement-cancel-btn,
+.attack-cancel-btn,
+.dip-alliance-btn.is-danger,
+.dip-qc-btn[data-qc='attack'],
+#lobby-back-btn,
+#esc-menu-btn,
+#endgame-menu-btn {
+  --button-top: #ffb19b;
+  --button-fill: #f77a76;
+  --button-line: #ffcebd;
+  --button-edge: #a83e53;
+  --button-ink: #421d31;
+}
+
+body .release-news-pill {
+  border-radius: 999px;
+  font-weight: 750;
+}
+
+.release-news-pill .changelog-unread:not([hidden]) {
+  background: #d74566;
+  box-shadow: 0 0 0 2px #fff4d6;
+}
+
+body .player-flag-editor summary {
+  padding: 1px 9px;
+  font-weight: 750;
+}
+
+.menu-modes .mode-btn-sub,
+body .fw-tile-btn :is(.hud-action-title, .hud-action-meta) {
+  color: inherit;
+}
+
+.fw-tile-btn.fw-tech-btn.is-locked-cap .hud-action-meta {
+  color: #224253;
+}
+
+.fw-tile-btn.fw-mobile-build-btn {
+  display: none;
+}
+
+.segment-btn[aria-pressed='true'],
+.fw-tile-btn.is-active-mode,
+.fw-tech-btn[aria-expanded='true'],
+.dip-embargo-btn.is-active {
+  outline: 2px solid #fff4c2;
+  outline-offset: -3px;
+}
+
+/* Półprzezroczyste panele z akcentami właściwymi dla ich funkcji. */
+:is(
+  .menu-center-panel, .lobby-panel, .searching-panel, .fw-dock, .hud-leaderboard,
+  .hud-map-badge, .match-top-bar, .hud-readout, .tech-modal-panel, .diplomacy-popover,
+  .city-upgrade-popover, .endgame-modal-panel, .escape-modal-panel:not(:where(.release-news-modal))
+) {
+  background: var(--ui-panel-fill);
+  border-color: var(--ui-panel-light);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--ui-panel-shadow);
+}
+
+.menu-overlay {
+  background-image:
+    radial-gradient(ellipse at 18% 28%, #225a5e45, transparent 56%),
+    radial-gradient(ellipse at 85% 70%, #51427757, transparent 58%);
+}
+
+.menu-topbar {
+  background-image: linear-gradient(105deg, #152e48f2, #111d33e8 55%, #2f2443ef);
+  border-bottom-color: #73cffe71;
+}
+
+.menu-center-panel {
+  background:
+    radial-gradient(ellipse at 0% 0%, #22635692, transparent 65%),
+    radial-gradient(ellipse at 100% 100%, #57488259, transparent 64%),
+    var(--ui-panel-fill);
+  border-top-color: #85dec785;
+}
+
+:is(.menu-center-panel, .menu-topbar, .fw-dock, .diplomacy-popover) {
+  backdrop-filter: blur(7px);
+}
+
+.hud-leaderboard,
+.fw-dock {
+  border-top-color: #f7c3738a;
+}
+
+.diplomacy-popover {
+  border-top-color: #ce9cf7a1;
+  max-width: calc(100vw - 20px);
+}
+
+.fw-gold-box {
+  border-color: #ffc96e87;
+  border-radius: 10px;
+  background: linear-gradient(155deg, #55402c, #30283b);
+  box-shadow: inset 0 1px 0 #ffda7a38;
+}
+
+.fw-gold-icon {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  flex: 0 0 23px;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  border-bottom: 2px solid #bd7537;
+  color: #562d28;
+  background: linear-gradient(155deg, #fff2aa, #ffc45b);
+  box-shadow: inset 0 1px 0 #fff8cc, 0 2px 6px #050d2350;
+}
+
+.event-log-item {
+  border-radius: 8px;
+  background-color: #11223a;
+  box-shadow: 0 4px 12px #040b1e69;
+}
+
+.event-log-item.is-diplomacy {
+  border-left-color: #c9a3ff;
+  color: #efdfff;
+}
+
+.event-log-item.is-tech {
+  border-left-color: #77dcf9;
+  color: #d2f7ff;
+}
+
+@media (min-width: 769px) {
+  .fw-dock-top {
+    grid-template-columns: minmax(78px, 1fr) repeat(6, minmax(0, 1fr));
+  }
+
+  .fw-tile-btn :is(.hud-action-title, .hud-action-meta) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 768px) {
+  .fw-tile-btn.fw-mobile-build-btn {
+    display: flex;
+  }
+
+  .hud-event-log {
+    max-width: calc(100% - 44px);
+  }
+
+  .event-log-item,
+  .spawn-error-toast {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .fw-build-drawer {
+    max-height: min(350px, 48dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--ui-panel-fill);
+    border-color: #e9b46b9c;
+    box-shadow: var(--ui-panel-shadow);
+  }
+
+  #game-hud:has(.fw-build-drawer.is-open) .hud-bottom-right {
+    visibility: hidden;
+  }
+}
+
+@media (max-width: 460px) {
+  .spawn-error-toast {
+    max-width: 244px;
+  }
+
+  .hud-menu-context {
+    display: none;
+  }
+
+  .world-control-bar {
+    padding-inline: 8px;
+  }
+
+  .world-control-header {
+    gap: 5px;
+  }
+
+  .world-control-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 0.7rem;
+    white-space: normal;
+  }
+
+  .world-shield-badge {
+    padding-inline: 5px;
+    font-size: 0.65rem;
+  }
+
+  .world-control-header:has(.world-shield-badge:not([hidden])) .world-control-leader {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .release-news-modal[open] {
+    animation: fw-news-in 500ms var(--ui-spring) both;
+  }
+
+  .release-news-modal[open]::backdrop {
+    animation: fw-backdrop-in 390ms ease-out both;
+  }
+
+  .release-news-modal[open] .release-news-list li {
+    animation: fw-panel-in 370ms var(--ui-spring) both;
+    animation-delay: 130ms;
+  }
+
+  .release-news-modal[open] .release-news-list li:nth-child(2) { animation-delay: 210ms; }
+  .release-news-modal[open] .release-news-list li:nth-child(3) { animation-delay: 290ms; }
+
+  .release-news-version {
+    animation: fw-version-pulse 2.8s ease-in-out infinite;
+  }
+
+  .release-news-pill:has(.changelog-unread:not([hidden])) {
+    animation: fw-news-pulse 2.8s ease-in-out infinite;
+  }
+
+  .release-news-actions .primary-cta::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(110deg, transparent 30%, #ffffff7c 50%, transparent 70%);
+    translate: -100% 0;
+    animation: fw-button-shine 3.6s ease-in-out 650ms infinite;
+  }
+
+  :is(
+    .escape-modal-backdrop:not([hidden]) > .escape-modal-panel,
+    .tech-modal-backdrop:not([hidden]) > .tech-modal-panel,
+    .endgame-modal:not([hidden]) > .endgame-modal-panel,
+    .diplomacy-popover:not([hidden]), .changelog-modal[open],
+    .lb-content:not([hidden]), .event-log-item,
+    .naval-alert-btn, .spawn-error-toast:not([hidden])
+  ) {
+    animation: fw-panel-in 260ms var(--ui-spring) both;
+  }
+
+  @media (max-width: 768px) {
+    .fw-build-drawer.is-open {
+      animation: fw-panel-in 280ms var(--ui-spring) both;
+    }
+  }
+}
+
+@keyframes fw-news-in {
+  from { opacity: 0; scale: 0.88; translate: 0 18px; }
+  to { opacity: 1; scale: 1; translate: 0 0; }
+}
+
+@keyframes fw-backdrop-in {
+  from { background-color: #040a1900; backdrop-filter: blur(0); }
+  to { background-color: #040a19ad; backdrop-filter: blur(7px); }
+}
+
+@keyframes fw-panel-in {
+  from { opacity: 0; translate: 0 10px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes fw-version-pulse {
+  0%, 100% { scale: 1; box-shadow: 0 0 0 0 #a1ffc85c; }
+  50% { scale: 1.035; box-shadow: 0 0 0 5px #a1ffc800; }
+}
+
+@keyframes fw-news-pulse {
+  0%, 100% { box-shadow: inset 0 1px 0 #ffffff66, 0 3px 8px #03081650, 0 0 0 0 #ffce7390; }
+  60% { box-shadow: inset 0 1px 0 #ffffff66, 0 3px 8px #03081650, 0 0 0 6px #ffce7300; }
+}
+
+@keyframes fw-button-shine {
+  0%, 7% { translate: -100% 0; }
+  37%, 100% { translate: 100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ui-motion: 0ms;
+    --ui-hover-lift: 0px;
+    --ui-hover-scale: 1;
+    --ui-press-shift: 0px;
   }
 }
