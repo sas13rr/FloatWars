@@ -288,6 +288,7 @@ export class SaveManager {
       const errors = {
         room_unavailable: 'Pokój nie istnieje lub nie masz do niego dostępu.',
         room_full: 'Pokój jest pełny.',
+        room_running: 'Mecz w tym pokoju już trwa.',
         host_save_only: 'W trybie Host mecz może zapisać tylko gospodarz.',
         vote_unavailable: 'Głosowanie nie jest już dostępne lub nie możesz w nim głosować.',
         invalid_save: 'Serwer odrzucił nieprawidłowy zapis meczu.',
