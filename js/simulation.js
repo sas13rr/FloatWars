@@ -4885,6 +4885,19 @@ export class GameSimulation {
     return result;
   }
 
+  resumeOnlineMatch(payload, mapData, playerCount, localPlayerId, tick) {
+    if (!asPlayer(PRIMARY_PLAYER_ID, () => this.loadFromSnapshot(payload, mapData))) return false;
+    for (let id = PRIMARY_PLAYER_ID; id <= playerCount; id += 1) {
+      if (this.factions.get(id)?.type !== 'player') return false;
+    }
+    this.onlinePlayerCount = playerCount;
+    this.onlineWinner = 0;
+    this.simTickCount = tick;
+    this.aiController.reset(new Map([...this.factions].filter(([id]) => id > playerCount)));
+    setLocalPlayerId(localPlayerId);
+    return true;
+  }
+
   applyOnlineCommand({ playerId, type, payload }) {
     const faction = this.factions.get(playerId);
     if (!faction || faction.type !== 'player' || faction.tileCount <= 0 || this.onlineFinished) {

@@ -1,4 +1,4 @@
-import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders } from './cloudConfig.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 
 export const INPUT_DELAY_TICKS = 3;
 export const HASH_CHECK_INTERVAL = 100;
@@ -34,65 +34,97 @@ const ACTION_ARGS = {
   'missile:launch': ['id', 's', 'n', 'n'],
 };
 
-/**
- * Po instalacji schematu z cloudConfig.js uruchom poniższy SQL w SQL Editor.
- * W ustawieniach Realtime wyłącz publiczny dostęp do kanałów. Każdy gracz używa
- * własnego konta FloatWars. Podpis nadawcy pochodzi z sesji Auth w RPC.
- *
- * begin;
- * create schema if not exists fw_online_private;
- * revoke all on schema fw_online_private from public, anon, authenticated;
- * grant usage on schema fw_online_private to authenticated;
- *
- * create or replace function fw_online_private.is_member(p_topic text)
- * returns boolean language sql stable security definer set search_path = '' as $$
- *   select exists (
- *     select 1 from public.fw_lobbies l
- *     where p_topic ~ '^room:[A-Z]{8}$' and l.code = substring(p_topic from 6)
- *       and (select auth.uid()) = any(l.members)
- *   );
- * $$;
- * revoke all on function fw_online_private.is_member(text) from public, anon, authenticated;
- * grant execute on function fw_online_private.is_member(text) to authenticated;
- *
- * drop policy if exists fw_realtime_read on realtime.messages;
- * create policy fw_realtime_read on realtime.messages for select to authenticated
- *   using (extension in ('presence', 'broadcast')
- *     and (select fw_online_private.is_member(realtime.topic())));
- * drop policy if exists fw_realtime_presence on realtime.messages;
- * create policy fw_realtime_presence on realtime.messages for insert to authenticated
- *   with check (extension = 'presence'
- *     and (select fw_online_private.is_member(realtime.topic())));
- *
- * create or replace function fw_online_private.relay(p_code text, p_kind text, p_body jsonb)
- * returns void language plpgsql security definer set search_path = '' as $$
- * declare
- *   uid uuid := auth.uid();
- *   room public.fw_lobbies;
- * begin
- *   if uid is null or p_kind is null or p_kind not in ('start','ready','frame','command','hash')
- *      or jsonb_typeof(p_body) is distinct from 'object' or octet_length(p_body::text) > 65536
- *   then raise exception 'invalid_online_message' using errcode = '22023'; end if;
- *   select * into room from public.fw_lobbies where code = p_code;
- *   if not found or not (uid = any(room.members))
- *      or (p_kind in ('start','frame') and uid <> room.host_id)
- *   then raise exception 'online_access_denied' using errcode = '42501'; end if;
- *   perform realtime.send(
- *     jsonb_build_object('senderId', uid, 'kind', p_kind, 'body', p_body),
- *     'fw_online_v1', 'room:' || room.code, true
- *   );
- * end $$;
- * revoke all on function fw_online_private.relay(text, text, jsonb) from public, anon, authenticated;
- * grant execute on function fw_online_private.relay(text, text, jsonb) to authenticated;
- *
- * create or replace function public.fw_online_broadcast(p_code text, p_kind text, p_body jsonb)
- * returns void language sql security invoker set search_path = '' as $$
- *   select fw_online_private.relay(p_code, p_kind, p_body);
- * $$;
- * revoke all on function public.fw_online_broadcast(text, text, jsonb) from public, anon, authenticated;
- * grant execute on function public.fw_online_broadcast(text, text, jsonb) to authenticated;
- * commit;
- */
+// Aktualne migracje prywatnych kanałów i wznowień są w cloudConfig.js (D2, D3).
+const DIAGNOSTIC_TOPIC = 'realtime:floatwars:diagnostics';
+const CLOUD_TEST_TIMEOUT_MS = 6000;
+
+function realtimeEndpoint() {
+  const endpoint = new URL(`${SUPABASE_URL}/realtime/v1/websocket`);
+  endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+  endpoint.search = new URLSearchParams({ apikey: SUPABASE_ANON_KEY, vsn: '1.0.0' });
+  return endpoint;
+}
+
+function checkRealtimeChannel(privateChannel, token) {
+  return new Promise((resolve, reject) => {
+    let socket;
+    let timer;
+    let done = false;
+    const finish = (error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket?.close();
+      if (error) reject(error);
+      else resolve();
+    };
+    const send = (event, payload, ref) => {
+      socket.send(JSON.stringify({ event, payload, ref, topic: DIAGNOSTIC_TOPIC, join_ref: '1' }));
+    };
+    try {
+      socket = new WebSocket(realtimeEndpoint());
+      timer = setTimeout(() => finish(new Error('Brak odpowiedzi kanału Realtime.')), CLOUD_TEST_TIMEOUT_MS);
+      socket.addEventListener('open', () => {
+        try {
+          send('phx_join', {
+            config: { private: privateChannel, presence: { enabled: false } },
+            ...(token ? { access_token: token } : {}),
+          }, '1');
+        } catch { finish(new Error('Nie udało się podpiąć kanału testowego.')); }
+      });
+      socket.addEventListener('message', ({ data }) => {
+        try {
+          const message = JSON.parse(data);
+          if (message.topic !== DIAGNOSTIC_TOPIC) return;
+          if (message.event === 'phx_error' || message.payload?.status === 'error') {
+            finish(new Error('Supabase odrzuciło kanał testowy.'));
+          } else if (message.event === 'phx_reply' && message.payload?.status === 'ok') {
+            if (message.ref === '1') send('phx_leave', {}, '2');
+            if (message.ref === '2') finish();
+          }
+        } catch { finish(new Error('Nie udało się obsłużyć odpowiedzi Realtime.')); }
+      });
+      socket.addEventListener('error', () => finish(new Error('Błąd połączenia Realtime.')));
+      socket.addEventListener('close', () => finish(new Error('Realtime zamknęło kanał przed potwierdzeniem.')));
+    } catch { finish(new Error('Nie udało się otworzyć połączenia Realtime.')); }
+  });
+}
+
+export async function runCloudTest() {
+  const checks = [];
+  let test = 'Konfiguracja';
+  try {
+    if (!isCloudConfigured()) throw new Error('Tryb lokalny. Brak poprawnych publicznych zmiennych Supabase.');
+    checks.push({ test, status: 'PASS' });
+    test = 'Ping Supabase';
+    const response = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {
+      headers: buildSupabaseHeaders(), signal: AbortSignal.timeout(CLOUD_TEST_TIMEOUT_MS),
+    }).catch(() => {
+      throw new Error('Nie udało się wykonać zapytania do Supabase.');
+    });
+    if (!response.ok) throw new Error(`Supabase zwróciło HTTP ${response.status}.`);
+    checks.push({ test, status: 'PASS' });
+    test = 'Podpięcie i odpięcie Realtime';
+    const account = globalThis.window?.__floatWars?.accountManager;
+    const session = await account?.getCloudSession();
+    const token = session?.accessToken || (SUPABASE_ANON_KEY.startsWith('eyJ') ? SUPABASE_ANON_KEY : null);
+    try {
+      await checkRealtimeChannel(Boolean(token), token);
+    } catch {
+      await checkRealtimeChannel(!token, token);
+    }
+    checks.push({ test, status: 'PASS' });
+  } catch (error) {
+    checks.push({ test, status: 'FAIL', message: error.message || 'Nie udało się sprawdzić chmury.' });
+  }
+  const ok = checks.every((check) => check.status === 'PASS');
+  const status = ok ? 'PASS' : 'FAIL';
+  console.table(checks);
+  console[ok ? 'log' : 'warn'](`${status} — diagnostyka chmury FloatWars.`);
+  return { ok, status, checks };
+}
+
+if (typeof window !== 'undefined') window.__fwCloudTest = runCloudTest;
 
 function validInput(type, payload) {
   const format = ACTION_ARGS[`${type}:${payload?.action}`];
@@ -142,10 +174,7 @@ export class OnlineClient {
       if (this.closed) return;
       if (session?.userId !== this.player.id) throw new Error('Zaloguj się ponownie, aby dołączyć online.');
       this.accessToken = session.accessToken;
-      const endpoint = new URL(`${SUPABASE_URL}/realtime/v1/websocket`);
-      endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-      endpoint.search = new URLSearchParams({ apikey: SUPABASE_ANON_KEY, vsn: '1.0.0' });
-      this.socket = new WebSocket(endpoint);
+      this.socket = new WebSocket(realtimeEndpoint());
       this.connectTimer = setTimeout(() => this.fail('Nie udało się połączyć z Realtime.'), ROOM_TIMEOUT_MS);
       this.socket.addEventListener('open', () => {
         try {
@@ -278,6 +307,11 @@ export class OnlineClient {
     try {
       if (this.manifest || !manifest?.matchId || !Number.isInteger(manifest.seed) ||
           !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostId) return;
+      const checkpointTick = manifest.tick ?? 0;
+      if (!Number.isSafeInteger(checkpointTick) || checkpointTick < 0 ||
+          (!manifest.saveId && checkpointTick !== 0)) throw new Error('Nieprawidłowy tick startowy.');
+      this.tick = checkpointTick;
+      this.releasedTick = checkpointTick;
       const index = manifest.players.findIndex(({ id }) => id === this.player.id);
       if (index < 0) return this.fail('Mecz w tym pokoju już trwa.');
       this.localPlayerId = index + 1;

@@ -459,6 +459,181 @@
  * commit;
  */
 
+/**
+ * D3 — uruchom po D2. Wznowienie przez zaproszenie zapisanych uczestników.
+ * begin;
+ * create or replace function fw_online_private.open_saved_lobby(p_save_id text)
+ * returns jsonb language plpgsql security definer set search_path = '' as $$
+ * declare
+ *   uid uuid := auth.uid();
+ *   saved public.fw_saves;
+ *   roster jsonb;
+ *   player_ids jsonb;
+ *   roster_size integer;
+ *   resume_tick numeric;
+ *   mode text;
+ *   slots integer;
+ *   room_settings jsonb;
+ * begin
+ *   select * into saved from public.fw_saves where id = p_save_id;
+ *   if uid is null or not found or saved.mode <> 'lobby'
+ *      or coalesce(saved.host_id, saved.account_id) <> uid
+ *   then raise exception 'saved_lobby_host_only' using errcode = '42501'; end if;
+ *
+ *   roster := coalesce(saved.payload->'online'->'players', saved.payload->'lobby'->'players');
+ *   if jsonb_typeof(roster) is distinct from 'array' or roster->0->>'id' is distinct from uid::text
+ *   then raise exception 'invalid_saved_lobby' using errcode = '22023'; end if;
+ *   roster_size := jsonb_array_length(roster);
+ *   if roster_size not between 2 and 100
+ *      or exists (select 1 from jsonb_array_elements(roster) p
+ *        where coalesce(p->>'id', '') !~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+ *      or roster_size <> (select count(distinct p->>'id') from jsonb_array_elements(roster) p)
+ *      or (select count(*) from public.fw_accounts a where roster @> jsonb_build_array(jsonb_build_object('id', a.id))) <> roster_size
+ *      or coalesce(saved.payload->>'seed', '') !~ '^[0-9]{1,10}$'
+ *      or (saved.payload->>'seed')::bigint > 4294967295
+ *      or coalesce(saved.payload->>'elapsedSeconds', '') !~ '^[0-9]+([.][0-9]+)?$'
+ *   then raise exception 'invalid_saved_lobby' using errcode = '22023'; end if;
+ *
+ *   if saved.payload->'online' ? 'tick' then
+ *     if coalesce(saved.payload->'online'->>'tick', '') !~ '^[0-9]{1,10}$'
+ *     then raise exception 'invalid_saved_lobby' using errcode = '22023'; end if;
+ *     resume_tick := (saved.payload->'online'->>'tick')::numeric;
+ *   else
+ *     resume_tick := round((saved.payload->>'elapsedSeconds')::numeric * 20);
+ *   end if;
+ *   if resume_tick not between 0 and 2147483647 then
+ *     raise exception 'invalid_saved_lobby' using errcode = '22023';
+ *   end if;
+ *   select jsonb_agg(p->>'id' order by position) into player_ids
+ *     from jsonb_array_elements(roster) with ordinality as players(p, position);
+ *   mode := case when saved.payload->'lobby'->'settings'->>'saveMode' = 'host' then 'host' else 'vote' end;
+ *   slots := roster_size;
+ *   room_settings := jsonb_build_object(
+ *     'saveId', saved.id, 'savedPlayers', player_ids, 'resumeTick', resume_tick,
+ *     'saveFingerprint', md5(saved.payload::text), 'mapId', saved.map_id,
+ *     'maxPlayers', slots, 'saveMode', mode
+ *   );
+ *   insert into public.fw_lobbies as room (code, host_id, members, save_mode, max_players, seed, settings)
+ *     values (saved.lobby_code, uid, array[uid], mode, slots, (saved.payload->>'seed')::bigint, room_settings)
+ *     on conflict (code) do update set settings = room.settings
+ *     where room.host_id = uid and room.status = 'waiting' and room.settings->>'saveId' = saved.id
+ *       and room.settings->>'saveFingerprint' = room_settings->>'saveFingerprint';
+ *   if not found then raise exception 'saved_lobby_code_busy' using errcode = '22023'; end if;
+ *   return fw_online_private.fw_lobby_status(saved.lobby_code);
+ * end $$;
+ *
+ * create or replace function fw_online_private.saved_lobby_checkpoint(p_code text)
+ * returns jsonb language plpgsql security definer set search_path = '' as $$
+ * declare
+ *   uid uuid := auth.uid();
+ *   room public.fw_lobbies;
+ *   saved public.fw_saves;
+ * begin
+ *   select * into room from public.fw_lobbies where code = p_code;
+ *   if uid is null or not found or not (uid = any(room.members))
+ *      or not ((room.settings->'savedPlayers') ? uid::text) or not (room.settings ? 'saveId')
+ *   then raise exception 'room_unavailable' using errcode = '42501'; end if;
+ *   select * into saved from public.fw_saves where id = room.settings->>'saveId'
+ *     and mode = 'lobby' and lobby_code = p_code and coalesce(host_id, account_id) = room.host_id;
+ *   if not found or md5(saved.payload::text) is distinct from room.settings->>'saveFingerprint'
+ *   then raise exception 'saved_lobby_changed' using errcode = '22023'; end if;
+ *   return jsonb_build_object('id', saved.id, 'map_id', saved.map_id,
+ *     'lobby_code', saved.lobby_code, 'payload', saved.payload);
+ * end $$;
+ *
+ * create or replace function public.fw_open_saved_lobby(p_save_id text)
+ * returns jsonb language sql security invoker set search_path = '' as $$
+ *   select fw_online_private.open_saved_lobby(p_save_id);
+ * $$;
+ * create or replace function public.fw_saved_lobby_checkpoint(p_code text)
+ * returns jsonb language sql security invoker set search_path = '' as $$
+ *   select fw_online_private.saved_lobby_checkpoint(p_code);
+ * $$;
+ * revoke all on function public.fw_open_saved_lobby(text), public.fw_saved_lobby_checkpoint(text),
+ *   fw_online_private.open_saved_lobby(text), fw_online_private.saved_lobby_checkpoint(text)
+ *   from public, anon, authenticated;
+ * grant execute on function public.fw_open_saved_lobby(text), public.fw_saved_lobby_checkpoint(text),
+ *   fw_online_private.open_saved_lobby(text), fw_online_private.saved_lobby_checkpoint(text)
+ *   to authenticated;
+ *
+ * create policy fw_realtime_diagnostics_read on realtime.messages for select to anon, authenticated
+ *   using (extension = 'broadcast' and (select realtime.topic()) = 'floatwars:diagnostics');
+ *
+ * create or replace function fw_online_private.fw_join_lobby(p_code text)
+ * returns jsonb language plpgsql security definer set search_path = '' as $$
+ * declare
+ *   uid uuid := auth.uid();
+ *   room public.fw_lobbies;
+ * begin
+ *   select * into room from public.fw_lobbies where code = p_code for update;
+ *   if uid is null or not found or not exists (select 1 from public.fw_accounts where id = uid)
+ *   then raise exception 'room_unavailable' using errcode = '42501'; end if;
+ *   if not (uid = any (room.members)) then
+ *     if room.settings ? 'saveId' and not ((room.settings->'savedPlayers') ? uid::text)
+ *     then raise exception 'room_unavailable' using errcode = '42501'; end if;
+ *     if room.status <> 'waiting' then raise exception 'room_running' using errcode = '22023'; end if;
+ *     if cardinality(room.members) >= room.max_players
+ *     then raise exception 'room_full' using errcode = '22023'; end if;
+ *     update public.fw_lobbies set members = array_append(members, uid) where code = p_code;
+ *   end if;
+ *   return fw_online_private.fw_lobby_status(p_code);
+ * end $$;
+ *
+ * create or replace function fw_online_private.relay(p_code text, p_kind text, p_body jsonb)
+ * returns void language plpgsql security definer set search_path = '' as $$
+ * declare
+ *   uid uuid := auth.uid();
+ *   room public.fw_lobbies;
+ * begin
+ *   if uid is null or p_kind is null or p_kind not in ('start','ready','frame','command','hash')
+ *      or jsonb_typeof(p_body) is distinct from 'object' or octet_length(p_body::text) > 65536
+ *   then raise exception 'invalid_online_message' using errcode = '22023'; end if;
+ *   select * into room from public.fw_lobbies where code = p_code;
+ *   if not found or not (uid = any(room.members))
+ *      or (p_kind in ('start','frame') and uid <> room.host_id)
+ *   then raise exception 'online_access_denied' using errcode = '42501'; end if;
+ *   if p_kind = 'start' then
+ *     if room.settings ? 'saveId' then
+ *       if p_body->>'saveId' is distinct from room.settings->>'saveId'
+ *          or p_body->>'tick' is distinct from room.settings->>'resumeTick'
+ *          or p_body->>'seed' is distinct from room.seed::text
+ *          or p_body->>'mapId' is distinct from room.settings->>'mapId'
+ *          or jsonb_typeof(p_body->'players') is distinct from 'array'
+ *       then raise exception 'invalid_saved_lobby' using errcode = '22023'; end if;
+ *       if (select jsonb_agg(player->>'id' order by position)
+ *           from jsonb_array_elements(p_body->'players') with ordinality as roster(player, position))
+ *           is distinct from room.settings->'savedPlayers'
+ *       then raise exception 'invalid_saved_lobby' using errcode = '22023'; end if;
+ *     elsif p_body ? 'saveId' then
+ *       raise exception 'invalid_saved_lobby' using errcode = '22023';
+ *     end if;
+ *     if jsonb_typeof(p_body->'seed') is distinct from 'number'
+ *        or (p_body->>'seed') !~ '^[0-9]{1,10}$'
+ *        or (p_body->>'seed')::bigint > 4294967295
+ *        or jsonb_typeof(p_body->'settings') is distinct from 'object'
+ *        or coalesce(p_body->>'mapId', '') !~ '^[a-z0-9-]{1,60}$'
+ *        or coalesce(p_body->>'matchId', '') !~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+ *     then raise exception 'invalid_online_start' using errcode = '22023'; end if;
+ *     update public.fw_lobbies
+ *     set seed = (p_body->>'seed')::bigint, status = 'running',
+ *         settings = settings || jsonb_build_object(
+ *           'matchId', p_body->>'matchId', 'mapId', p_body->>'mapId',
+ *           'botCount', p_body->'settings'->'botCount', 'nationCount', p_body->'settings'->'nationCount',
+ *           'difficulty', p_body->'settings'->'difficulty', 'gameSpeed', p_body->'settings'->'gameSpeed',
+ *           'seasonsEnabled', p_body->'settings'->'seasonsEnabled'
+ *         )
+ *     where code = p_code and status = 'waiting' and host_id = uid;
+ *     if not found then raise exception 'room_running' using errcode = '22023'; end if;
+ *   elsif room.status <> 'running' or room.settings->>'matchId' is distinct from p_body->>'matchId'
+ *   then raise exception 'invalid_online_match' using errcode = '22023'; end if;
+ *   perform realtime.send(
+ *     jsonb_build_object('senderId', uid, 'kind', p_kind, 'body', p_body),
+ *     'fw_online_v1', 'room:' || room.code, true
+ *   );
+ * end $$;
+ * commit;
+ */
+
 export const SUPABASE_URL = (import.meta.env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 export const SUPABASE_ANON_KEY = (import.meta.env?.VITE_SUPABASE_ANON_KEY || '').trim();
 export const ONLINE_SOON_LABEL = 'Online – w przyszłym patchu';

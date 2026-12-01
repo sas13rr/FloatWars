@@ -107,7 +107,7 @@ export function decodeOwnerGridRLE(rleArray, expectedLength) {
 /**
  * Buduje kompletny, serializowalny snapshot stanu meczu z obiektu Simulation.
  */
-export function serializeMatchState(simulation, { lobby = null, title = '' } = {}) {
+export function serializeMatchState(simulation, { lobby = null, title = '', onlinePlayers = null } = {}) {
   if (!simulation || !simulation.mapData) {
     throw new Error('Brak aktywnej symulacji do zapisania.');
   }
@@ -136,6 +136,12 @@ export function serializeMatchState(simulation, { lobby = null, title = '' } = {
     payload: {
       ...snapshot,
       ownerGridRLE: encodeOwnerGridRLE(simulation.ownerGrid),
+      ...(mode === 'lobby' && onlinePlayers ? {
+        online: {
+          tick: simulation.simTickCount,
+          players: onlinePlayers.map(({ id, nick, flag }) => ({ id, nick, flag: flag ?? null })),
+        },
+      } : {}),
       lobby: lobby
         ? {
             mode: lobby.mode,
@@ -154,6 +160,16 @@ export function serializeMatchState(simulation, { lobby = null, title = '' } = {
         : null,
     },
   };
+}
+
+export function getSavedOnlinePlayers(record) {
+  const payload = record?.payload;
+  const players = payload?.online?.players ?? payload?.lobby?.players;
+  if (!Array.isArray(players) || players.length < 2 || players.length > 100) return null;
+  const accountId = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  if (!players.every((player) => player && accountId.test(player.id)) ||
+      new Set(players.map(({ id }) => id)).size !== players.length) return null;
+  return players;
 }
 
 /**
@@ -284,11 +300,15 @@ export class SaveManager {
         method, headers, body: body === undefined ? undefined : JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
-      if (res.ok) return { ok: true, data, storage: 'cloud' };
+      if (res.ok) return { ok: true, data, storage: 'cloud', accountId: session.userId };
       const errors = {
         room_unavailable: 'Pokój nie istnieje lub nie masz do niego dostępu.',
         room_full: 'Pokój jest pełny.',
         room_running: 'Mecz w tym pokoju już trwa.',
+        saved_lobby_host_only: 'Zapisany pokój online może otworzyć jego Host.',
+        invalid_saved_lobby: 'Zapis nie zawiera prawidłowych danych meczu online.',
+        saved_lobby_code_busy: 'Kod jest zajęty. Zamknij poprzedni pokój przed wznowieniem.',
+        saved_lobby_changed: 'Zapis zmienił się po otwarciu pokoju. Otwórz pokój ponownie.',
         host_save_only: 'W trybie Host mecz może zapisać tylko gospodarz.',
         vote_unavailable: 'Głosowanie nie jest już dostępne lub nie możesz w nim głosować.',
         invalid_save: 'Serwer odrzucił nieprawidłowy zapis meczu.',
@@ -311,6 +331,14 @@ export class SaveManager {
 
   joinLobby(code) {
     return this.cloudRequest('rpc/fw_join_lobby', { body: { p_code: code } });
+  }
+
+  openSavedLobby(saveId) {
+    return this.cloudRequest('rpc/fw_open_saved_lobby', { body: { p_save_id: saveId } });
+  }
+
+  getSavedLobbyCheckpoint(code) {
+    return this.cloudRequest('rpc/fw_saved_lobby_checkpoint', { body: { p_code: code } });
   }
 
   leaveLobby(code) {
@@ -353,13 +381,16 @@ export class SaveManager {
     const ownerKey = this.resolveOwnerKey(ownerLogin);
 
     if (this.isCloudMode() && ownerKey !== '__guest__') {
-      let path = `${CLOUD_TABLES.saves}?select=id,lobby_code,mode,title,map_id,elapsed_seconds,control_pct,payload,updated_at&order=updated_at.desc`;
+      let path = `${CLOUD_TABLES.saves}?select=id,account_id,host_id,lobby_code,mode,title,map_id,elapsed_seconds,control_pct,payload,updated_at&order=updated_at.desc`;
       if (mode === 'solo' || mode === 'lobby') path += `&mode=eq.${mode}`;
       const res = await this.cloudRequest(path, { method: 'GET', ownerKey });
       if (!res.ok) return { ...res, saves: [] };
       const saves = (Array.isArray(res.data) ? res.data : []).map((r) => ({
         id: r.id,
-        ownerLogin: ownerKey,
+        ownerLogin: r.account_id === res.accountId ? ownerKey : null,
+        accountId: r.account_id,
+        hostId: r.host_id,
+        storage: 'cloud',
         lobbyCode: r.lobby_code || null,
         mode: r.mode === 'lobby' ? 'lobby' : 'solo',
         title: r.title,

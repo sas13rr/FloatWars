@@ -47,6 +47,7 @@ import {
   exportSaveToJsonString,
   parseImportedSaveJson,
   serializeMatchState,
+  getSavedOnlinePlayers,
 } from './saveManager.js';
 
 const RESIZE_DEBOUNCE_MS = 150;
@@ -1678,7 +1679,9 @@ class FloatWarsApp {
 
     try {
       const lobby = this.lobbyManager.getActiveLobby();
-      const record = serializeMatchState(this.simulation, { lobby });
+      const record = serializeMatchState(this.simulation, {
+        lobby, onlinePlayers: this.online?.manifest?.players,
+      });
       const room = this.saveManager.isCloudMode() && record.mode === 'lobby'
         ? await this.ensureCloudSaveLobby(lobby) : null;
       const res = room && !room.ok ? room
@@ -1713,6 +1716,7 @@ class FloatWarsApp {
 
   async ensureCloudSaveLobby(lobby) {
     const { code, isHost, settings } = lobby;
+    if (lobby.cloudSavedLobby) return this.saveManager.getLobbyStatus(code);
     const { saveMode, maxPlayers } = settings;
     const key = `${code}:${saveMode}:${maxPlayers}`;
     if (!isHost || lobby.cloudSettingsKey === key) return this.saveManager.getLobbyStatus(code);
@@ -1789,19 +1793,26 @@ class FloatWarsApp {
         this.pollCloudSaveLobby();
         return this.showOnlineProblem('Poczekaj na połączenie z pokojem Realtime.');
       }
-      const players = room.roster.filter((player) => room.presence.has(player.id))
-        .sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId))
-        .map((player) => ({
-          ...player, flag: room.presence.get(player.id).values().next().value?.flag ?? null,
-        }));
-      if (players.length < 2) return this.showOnlineProblem('Poczekaj, aż drugi gracz dołączy do pokoju.');
+      const resume = room.resume;
+      const roster = resume
+        ? resume.playerIds.map((id) => room.roster.find((player) => player.id === id))
+        : room.roster.filter((player) => room.presence.has(player.id))
+          .sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId));
+      if (resume && roster.some((player) => !player || !room.presence.has(player.id))) {
+        return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
+      }
+      if (roster.length < 2) return this.showOnlineProblem('Poczekaj, aż drugi gracz dołączy do pokoju.');
+      const players = roster.map((player) => ({
+        ...player, flag: room.presence.get(player.id).values().next().value?.flag ?? null,
+      }));
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
       await room.start({
         matchId: crypto.randomUUID(),
-        mapId: lobby.mapId,
-        seed: crypto.getRandomValues(new Uint32Array(1))[0],
+        mapId: resume?.mapId ?? lobby.mapId,
+        seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
         settings: { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled },
         players,
+        ...(resume ? { saveId: resume.saveId, tick: resume.tick } : {}),
       });
     } catch (error) {
       console.warn('Nie udało się rozpocząć meczu online.', error);
@@ -1813,6 +1824,11 @@ class FloatWarsApp {
     if (this.state !== 'lobby' || this.lobbyManager.getActiveLobby() !== lobby) {
       throw new Error('Zamknięto lobby przed wczytaniem meczu online.');
     }
+    const checkpoint = manifest.saveId ? await this.saveManager.getSavedLobbyCheckpoint(room.code) : null;
+    if (checkpoint && (!checkpoint.ok || checkpoint.data?.id !== manifest.saveId ||
+        checkpoint.data?.map_id !== manifest.mapId)) {
+      throw new Error(checkpoint.error || 'Stan zapisanego pokoju jest niezgodny.');
+    }
     lobby.mapId = manifest.mapId;
     Object.assign(lobby.settings, manifest.settings);
     if (this.baseMapData?.config?.id !== manifest.mapId) await this.loadMap(manifest.mapId, true);
@@ -1823,16 +1839,24 @@ class FloatWarsApp {
     this.cancelSaveVote();
     this.cancelSpeedVote();
     this.resetSimulationState();
-    this.prepareRandomizedMatchMap(manifest.seed, manifest.players.length);
-    const primary = manifest.players[0];
-    this.simulation.startOnlineMatch(this.currentMapData, {
-      playerNick: primary.nick,
-      playerFlag: primary.flag,
-      onlinePlayers: manifest.players,
-      playerCount: manifest.players.length,
-      ...manifest.settings,
-      seed: manifest.seed,
-    }, localId);
+    if (checkpoint) {
+      if (!this.simulation.resumeOnlineMatch(checkpoint.data.payload, this.baseMapData,
+        manifest.players.length, localId, manifest.tick)) {
+        throw new Error('Zapis nie zawiera wszystkich frakcji graczy.');
+      }
+      this.currentMapData = this.simulation.mapData;
+    } else {
+      this.prepareRandomizedMatchMap(manifest.seed, manifest.players.length);
+      const primary = manifest.players[0];
+      this.simulation.startOnlineMatch(this.currentMapData, {
+        playerNick: primary.nick,
+        playerFlag: primary.flag,
+        onlinePlayers: manifest.players,
+        playerCount: manifest.players.length,
+        ...manifest.settings,
+        seed: manifest.seed,
+      }, localId);
+    }
     this.onlineMatch = true;
     const player = this.simulation.getPlayerFaction();
     const at = this.simulation.getFactionLabelPosition(player);
@@ -1874,7 +1898,7 @@ class FloatWarsApp {
     setLocalPlayerId();
     const code = this.cloudSaveRoomCode;
     this.cloudSaveRoomCode = null;
-    if (code && this.saveManager.isCloudMode()) this.saveManager.leaveLobby(code);
+    if (code && this.saveManager.isCloudMode()) this.cloudRoomLeaving = this.saveManager.leaveLobby(code);
   }
 
   applyCloudLobbyStatus(lobby, data) {
@@ -1885,7 +1909,22 @@ class FloatWarsApp {
       if (!localId || !data.players.some((player) => player.id === localId)) return;
       this.cloudSaveRoomCode = data.code;
 
-      const online = lobby.isSavedLobby ? null : this.syncOnlineRoom(lobby, data, localId);
+      const saved = data.settings?.saveId && Array.isArray(data.settings.savedPlayers);
+      if (saved) {
+        lobby.isSavedLobby = true;
+        lobby.cloudSavedLobby = true;
+        lobby.savedElapsedSeconds = data.settings.resumeTick / 20;
+      }
+      const online = lobby.isSavedLobby && !saved ? null : this.syncOnlineRoom(lobby, data, localId);
+      if (online && saved) {
+        online.resume = {
+          seed: data.seed,
+          saveId: data.settings.saveId,
+          playerIds: data.settings.savedPlayers,
+          tick: data.settings.resumeTick,
+          mapId: data.settings.mapId,
+        };
+      }
       const roster = data.players.map((player) => ({
         id: player.id, nick: player.nick, isHost: player.id === data.host_id, isLocal: player.id === localId,
       }));
@@ -1960,7 +1999,9 @@ class FloatWarsApp {
           return;
         }
         this.applyCloudLobbyStatus(lobby, room.data);
-        const snapshot = serializeMatchState(this.simulation, { lobby });
+        const snapshot = serializeMatchState(this.simulation, {
+          lobby, onlinePlayers: this.online?.manifest?.players,
+        });
         const result = await this.saveManager.startLobbySaveVote(session.login, snapshot, lobby);
         if (this.lobbyManager.getActiveLobby() !== lobby || lobby.code !== code) return;
         if (result.ok) this.applyCloudLobbyStatus(lobby, result.data);
@@ -2243,7 +2284,9 @@ class FloatWarsApp {
     if (!this.simulation.active) return;
     try {
       const lobby = this.lobbyManager.getActiveLobby();
-      const record = serializeMatchState(this.simulation, { lobby });
+      const record = serializeMatchState(this.simulation, {
+        lobby, onlinePlayers: this.online?.manifest?.players,
+      });
       const jsonStr = exportSaveToJsonString(record);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -2404,6 +2447,27 @@ class FloatWarsApp {
   }
 
   async handleSelectSaveRecord(saveRecord) {
+    if (saveRecord.mode === 'lobby' && saveRecord.storage === 'cloud' &&
+        this.saveManager.isCloudMode() && getSavedOnlinePlayers(saveRecord)) {
+      if (this.openingCloudSave) return;
+      this.openingCloudSave = true;
+      try {
+        await this.cloudRoomLeaving;
+        const result = await this.saveManager.openSavedLobby(saveRecord.id);
+        if (!result.ok) {
+          this.setLoadStatus(result.error, true);
+          return;
+        }
+        this.closeLoadGameModal();
+        this.enterLobby({ mode: 'create', code: result.data.code, mapId: saveRecord.mapId, cloudStatus: result.data });
+        await this.loadMap(saveRecord.mapId, true);
+      } catch {
+        this.setLoadStatus('Nie udało się otworzyć zapisanego pokoju online.', true);
+      } finally {
+        this.openingCloudSave = false;
+      }
+      return;
+    }
     this.closeLoadGameModal();
     if (saveRecord.mode === 'lobby') {
       const lobby = this.lobbyManager.openSavedLobby(saveRecord);
@@ -3104,7 +3168,10 @@ class FloatWarsApp {
           }
           return;
         }
-        this.enterLobby({ mode: 'join', code, visibility: 'private', cloudStatus: result.data });
+        this.enterLobby({
+          mode: 'join', code, visibility: 'private', cloudStatus: result.data,
+          mapId: result.data.settings?.mapId,
+        });
       } catch {
         if (this.joinCodeError) {
           this.joinCodeError.textContent = 'Nie udało się dołączyć do pokoju.';
@@ -3217,7 +3284,9 @@ class FloatWarsApp {
 
     this.lobbyStartBtn?.addEventListener('click', () => {
       const lobby = this.lobbyManager.getActiveLobby();
-      if (lobby && lobby.isSavedLobby && lobby.savedMatchRecord) {
+      if (lobby?.cloudSavedLobby) {
+        this.startOnlineRoom(lobby);
+      } else if (lobby && lobby.isSavedLobby && lobby.savedMatchRecord) {
         this.loadSavedMatch(lobby.savedMatchRecord);
       } else if (lobby && lobby.mode !== 'solo' && isCloudConfigured()) {
         this.startOnlineRoom(lobby);
