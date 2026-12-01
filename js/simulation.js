@@ -922,7 +922,8 @@ export class GameSimulation {
       this.factions.set(garrisonId, garrisonFaction);
 
       const claimed = this.seedCircularTerritory(garrisonId, gx, gy, homeRadius);
-      if (claimed < 20) {
+      const minimumClaimed = cap.landmarkId ? 1 : 20;
+      if (claimed < minimumClaimed) {
         this.clearFactionPixels(garrisonId);
         this.factions.delete(garrisonId);
         continue;
