@@ -24,6 +24,15 @@ export function formatAllianceTimer(seconds) {
   return `${mins}:${String(rem).padStart(2, '0')}`;
 }
 
+const NEUTRAL_RELATION = Object.freeze({
+  status: 'neutral',
+  attitude: 6,
+  allianceEndsAt: 0,
+  lastGiftAt: -999,
+  lastProposalAt: -999,
+  rejectedUntil: 0,
+});
+
 export class DiplomacyManager {
   constructor(onAllianceFormed = null, onTradeBlockadeChanged = null) {
     this.onAllianceFormed = onAllianceFormed;
@@ -50,20 +59,17 @@ export class DiplomacyManager {
   }
 
   getRelation(idA, idB) {
+    return this.relations.get(makePairKey(idA, idB)) ?? NEUTRAL_RELATION;
+  }
+
+  ensureRelation(idA, idB) {
     const key = makePairKey(idA, idB);
-    let rel = this.relations.get(key);
-    if (!rel) {
-      rel = {
-        status: 'neutral',
-        attitude: 6,
-        allianceEndsAt: 0,
-        lastGiftAt: -999,
-        lastProposalAt: -999,
-        rejectedUntil: 0,
-      };
-      this.relations.set(key, rel);
+    let relation = this.relations.get(key);
+    if (!relation) {
+      relation = { ...NEUTRAL_RELATION };
+      this.relations.set(key, relation);
     }
-    return rel;
+    return relation;
   }
 
   // --- Status Zdrajcy (30s po zerwaniu sojuszu) ---
@@ -162,7 +168,7 @@ export class DiplomacyManager {
   markWar(idA, idB, nowSec) {
     if (this.isAllied(idA, idB, nowSec)) return;
     const wasBlocked = this.isTradeBlocked(idA, idB);
-    const rel = this.getRelation(idA, idB);
+    const rel = this.ensureRelation(idA, idB);
     rel.status = 'war';
     rel.allianceEndsAt = 0;
     rel.attitude = Math.max(-100, rel.attitude - 35);
@@ -172,14 +178,14 @@ export class DiplomacyManager {
   }
 
   adjustAttitude(idA, idB, delta) {
-    const rel = this.getRelation(idA, idB);
+    const rel = this.ensureRelation(idA, idB);
     rel.attitude = Math.max(-100, Math.min(100, rel.attitude + delta));
     return rel.attitude;
   }
 
   formAlliance(idA, idB, nowSec) {
     const wasBlocked = this.isTradeBlocked(idA, idB);
-    const rel = this.getRelation(idA, idB);
+    const rel = this.ensureRelation(idA, idB);
     rel.status = 'ally';
     rel.allianceEndsAt = nowSec + ALLIANCE_DURATION_SEC;
     rel.attitude = Math.min(100, Math.max(45, rel.attitude + 22));
@@ -199,7 +205,7 @@ export class DiplomacyManager {
   breakAlliance(breakerId, targetId, nowSec) {
     try {
       if (breakerId === targetId || !this.isAllied(breakerId, targetId, nowSec)) return false;
-      const rel = this.getRelation(breakerId, targetId);
+      const rel = this.ensureRelation(breakerId, targetId);
       rel.status = 'neutral';
       rel.allianceEndsAt = 0;
       rel.attitude = Math.max(-100, rel.attitude - 55);
@@ -266,7 +272,7 @@ export class DiplomacyManager {
       return null;
     }
 
-    const rel = this.getRelation(fromNationId, playerId);
+    const rel = this.ensureRelation(fromNationId, playerId);
     if (nowSec < rel.rejectedUntil) return null;
     if (nowSec - rel.lastProposalAt < 90) return null;
 
@@ -293,7 +299,7 @@ export class DiplomacyManager {
       }
       this.formAlliance(offer.fromId, offer.toId, nowSec);
     } else {
-      const rel = this.getRelation(offer.fromId, offer.toId);
+      const rel = this.ensureRelation(offer.fromId, offer.toId);
       rel.attitude = Math.max(-100, rel.attitude - 14);
       rel.rejectedUntil = nowSec + REJECT_COOLDOWN_SEC;
       rel.lastProposalAt = nowSec;
@@ -328,7 +334,7 @@ export class DiplomacyManager {
       this.pendingOffers = this.pendingOffers.filter((o) => {
         if (o.expiresAt > nowSec) return true;
         // Wygaśnięcie oferty również daje lekki cooldown tej Nacji
-        const rel = this.getRelation(o.fromId, o.toId);
+        const rel = this.ensureRelation(o.fromId, o.toId);
         rel.rejectedUntil = Math.max(rel.rejectedUntil, nowSec + 120);
         return false;
       });
@@ -348,10 +354,10 @@ export class DiplomacyManager {
     return {
       nextOfferId: this.nextOfferId,
       lastGlobalOfferAt: this.lastGlobalOfferAt,
-      relations: Array.from(this.relations.entries()).map(([key, rel]) => [key, { ...rel }]),
+      relations: [...this.relations.keys()].sort().map((key) => [key, { ...this.relations.get(key) }]),
       pendingOffers: this.pendingOffers.map((o) => ({ ...o })),
-      traitorUntil: Array.from(this.traitorUntil.entries()),
-      embargoes: Array.from(this.embargoes.keys()),
+      traitorUntil: [...this.traitorUntil].sort(([a], [b]) => a - b),
+      embargoes: [...this.embargoes.keys()].sort(),
     };
   }
 

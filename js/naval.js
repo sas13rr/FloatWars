@@ -1,4 +1,9 @@
 import { TERRAIN } from './mapsConfig.js';
+
+// Stała kolejność działań zachowuje remisy przy wyborze trasy na różnych silnikach JS.
+export function gridDistance(dx, dy) {
+  return Math.sqrt(dx * dx + dy * dy);
+}
 import { getTechModifiers } from './techTree.js';
 
 /**
@@ -207,11 +212,11 @@ export function findNearestCoastPixel(
       visitedCount += 1;
       const x = idx % mapW;
       const y = (idx - x) / mapW;
-      const distClick = Math.hypot(x - tx, y - ty);
+      const distClick = gridDistance(x - tx, y - ty);
       if (distClick > maxRadius) continue;
 
       if (matchesOwner(idx) && isCoastalLandCell(grid, mapW, mapH, x, y, 1)) {
-        const distFrom = hasPrefer ? Math.hypot(x - preferFromX, y - preferFromY) : 0;
+        const distFrom = hasPrefer ? gridDistance(x - preferFromX, y - preferFromY) : 0;
         const score = distClick * 1.15 + distFrom * 0.45;
         if (score < bestScore) {
           bestScore = score;
@@ -258,9 +263,9 @@ export function findNearestCoastPixel(
         if (isCoastalLandCell(grid, mapW, mapH, nx, ny, 1)) {
           const distFrom =
             preferFromX !== null && preferFromY !== null
-              ? Math.hypot(nx - preferFromX, ny - preferFromY)
+              ? gridDistance(nx - preferFromX, ny - preferFromY)
               : 0;
-          const score = Math.hypot(dx, dy) + distFrom * 0.4;
+          const score = gridDistance(dx, dy) + distFrom * 0.4;
           if (score < bestScore) {
             bestScore = score;
             best = { x: nx, y: ny };
@@ -301,7 +306,7 @@ function isCoarseCellWater(grid, mapW, mapH, cx, cy, step = WATER_GRID_STEP) {
  * Sprawdza, czy odcinek prosty (x0, y0) -> (x1, y1) biegnie wyłącznie po wodzie.
  */
 function segmentStaysOnWater(grid, mapW, mapH, x0, y0, x1, y1) {
-  const dist = Math.hypot(x1 - x0, y1 - y0);
+  const dist = gridDistance(x1 - x0, y1 - y0);
   const steps = Math.max(2, Math.ceil(dist / 2));
   for (let i = 1; i < steps; i += 1) {
     const t = i / steps;
@@ -371,7 +376,7 @@ export function findWaterPath(
     x: sx,
     y: sy,
     g: 0,
-    f: Math.hypot(ex - sx, ey - sy),
+    f: gridDistance(ex - sx, ey - sy),
   });
 
   let visits = 0;
@@ -415,7 +420,7 @@ export function findWaterPath(
       if (prevG === undefined || tentativeG < prevG) {
         gScore.set(nKey, tentativeG);
         cameFrom.set(nKey, curr.key);
-        const h = Math.hypot(ex - nx, ey - ny);
+        const h = gridDistance(ex - nx, ey - ny);
         heap.push({ key: nKey, x: nx, y: ny, g: tentativeG, f: tentativeG + h * 1.15 });
       }
     }
@@ -503,7 +508,7 @@ function buildPolylineMetrics(points) {
   let totalLen = 0;
   cumLens[0] = 0;
   for (let i = 1; i < points.length; i += 1) {
-    totalLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    totalLen += gridDistance(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
     cumLens[i] = totalLen;
   }
   return { cumLens, totalLen: Math.max(1, totalLen) };
@@ -544,7 +549,7 @@ export function findFactionCoastalDeparture(sim, faction, targetX, targetY) {
   for (let i = 0; i < ports.length; i += 1) {
     const p = ports[i];
     if (sim.ownerGrid[p.y * w + p.x] !== faction.id) continue;
-    const d = Math.hypot(p.x - targetX, p.y - targetY);
+    const d = gridDistance(p.x - targetX, p.y - targetY);
     if (d < bestPortDist) {
       bestPortDist = d;
       bestPort = p;
@@ -559,7 +564,7 @@ export function findFactionCoastalDeparture(sim, faction, targetX, targetY) {
     const x = idx % w;
     const y = (idx - x) / w;
     if (!isCoastalLandCell(grid, w, h, x, y, 1)) return;
-    const d = Math.hypot(x - targetX, y - targetY);
+    const d = gridDistance(x - targetX, y - targetY);
     if (d < bestCoastDist) {
       bestCoastDist = d;
       bestCoast = { x, y };
@@ -585,7 +590,7 @@ export function findFactionCoastalDeparture(sim, faction, targetX, targetY) {
         const idx = row + x;
         if (owner[idx] !== faction.id) continue;
         if (isCoastalLandCell(grid, w, h, x, y, 1)) {
-          const d = Math.hypot(x - targetX, y - targetY);
+          const d = gridDistance(x - targetX, y - targetY);
           if (d < bestCoastDist) {
             bestCoastDist = d;
             bestCoast = { x, y };

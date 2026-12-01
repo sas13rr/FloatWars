@@ -364,6 +364,7 @@ export class OnlineClient {
   advance(sim, onResult) {
     try {
       if (this.closed || this.finished || (!this.manifest && !this.starting)) return false;
+      // Ten zegar steruje tylko wysyłaniem ramek i limitami połączenia.
       const now = performance.now();
       if (now - this.lastProgress > (this.ready ? ROOM_TIMEOUT_MS : START_TIMEOUT_MS)) {
         this.fail(this.ready ? 'Brak synchronizacji z gospodarzem pokoju.' : 'Nie wszyscy gracze wczytali mecz online.');
@@ -377,6 +378,7 @@ export class OnlineClient {
         while (this.tick < frame.tick && !sim.onlineFinished) {
           this.tick += 1;
           sim.stepOnline(this.tick === frame.tick ? frame.commands : [], onResult);
+          if (sim.simTickCount !== this.tick) return this.fail('Desynchronizacja licznika ticków online.');
           if (this.tick % HASH_CHECK_INTERVAL === 0) {
             const hash = sim.getOnlineStateHash();
             this.broadcast('hash', { matchId: this.manifest.matchId, tick: this.tick, hash });

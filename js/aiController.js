@@ -1,5 +1,5 @@
 import { TERRAIN } from './mapsConfig.js';
-import { PLAYER_ID } from './simulation.js';
+import { PLAYER_ID, deterministicCos, deterministicSin } from './simulation.js';
 
 /**
  * Kontroler AI FloatWars z optymalizacją time-slicing (kolejka rotacyjna):
@@ -372,9 +372,9 @@ export class AIController {
       const sendPct = Math.min(QUICKCHAT_MAX_SEND_PCT, this.getNationDisposableSoldiers(nation) / nation.soldiers);
       if (sendPct <= 0) return false;
 
-      const origin = sim.getFactionCentroid(nation);
+      const origin = sim.getStrategicCentroid(nation);
       if (!origin) return false;
-      let target = sim.getFactionCentroid(enemy);
+      let target = sim.getStrategicCentroid(enemy);
       let bestDistance = Infinity;
       for (const idx of enemy.borderList) {
         if (sim.ownerGrid[idx] !== enemy.id) continue;
@@ -415,7 +415,7 @@ export class AIController {
     const chance = hasNeutralBorder ? 0.04 : 0.22;
     if (sim.rng() > chance) return;
 
-    const centroid = sim.getFactionCentroid(nation);
+    const centroid = sim.getStrategicCentroid(nation);
     if (!centroid) return;
 
     const w = sim.width;
@@ -428,8 +428,8 @@ export class AIController {
     for (let attempt = 0; attempt < 10; attempt += 1) {
       const angle = sim.rng() * Math.PI * 2;
       const dist = minDist + sim.rng() * (maxDist - minDist);
-      const tx = Math.round(centroid.x + Math.cos(angle) * dist);
-      const ty = Math.round(centroid.y + Math.sin(angle) * dist);
+      const tx = Math.round(centroid.x + deterministicCos(angle) * dist);
+      const ty = Math.round(centroid.y + deterministicSin(angle) * dist);
       if (tx < 3 || tx >= w - 3 || ty < 3 || ty >= h - 3) continue;
 
       const idx = ty * w + tx;

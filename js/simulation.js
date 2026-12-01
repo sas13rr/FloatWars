@@ -6,6 +6,7 @@ import {
   computeDynamicPointCount,
   formatCityBonusLabel,
   generateRandomGarrisonCapitals,
+  getMapConfigById,
 } from './mapsConfig.js';
 import { unprojectGridToLatLon } from './geoMath.js';
 import { findNearestRegionalBuilding, hasSeaBarrierBetween } from './landmarksConfig.js';
@@ -30,7 +31,7 @@ import { canUnlockTech, getTechModifiers } from './techTree.js';
 import { DiplomacyManager, TRAITOR_DURATION_SEC } from './diplomacy.js';
 import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
-import { NavalManager, isCoastalLandCell } from './naval.js';
+import { NavalManager, gridDistance, isCoastalLandCell } from './naval.js';
 import { decodeOwnerGridRLE, readConstructedCounts } from './saveManager.js';
 
 export { computeDynamicPointCount, generateRandomGarrisonCapitals };
@@ -460,6 +461,91 @@ export function simulateEconomyBalance(config, seed = 123) {
  * Szybki kopiec binarny Min-Heap dla kolejki frontu ataku O(log N) — gwarantuje równą, zwartą falę
  * ekspansji bez poszarpanego efektu szachownicy.
  */
+const SINE_TERMS = [
+  -1 / 6, 1 / 120, -1 / 5040, 1 / 362880, -1 / 39916800,
+  1 / 6227020800, -1 / 1307674368000, 1 / 355687428096000,
+];
+
+// Wielomian na [-π/2, π/2] daje te same współrzędne na różnych silnikach JS.
+export function deterministicSin(angle) {
+  let phase = (angle % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+  if (phase > Math.PI) phase -= 2 * Math.PI;
+  if (phase > Math.PI / 2) phase = Math.PI - phase;
+  else if (phase < -Math.PI / 2) phase = -Math.PI - phase;
+  const square = phase * phase;
+  let correction = 0;
+  for (let i = SINE_TERMS.length - 1; i >= 0; i -= 1) {
+    correction = SINE_TERMS[i] + square * correction;
+  }
+  return phase * (1 + square * correction);
+}
+
+export function deterministicCos(angle) {
+  return deterministicSin(angle + Math.PI / 2);
+}
+
+function getPatrolStartPhase(dy, dx) {
+  const x = Math.abs(dx);
+  const y = Math.abs(dy);
+  if (x === 0 && y === 0) return 0;
+  const ratio = Math.min(x, y) / Math.max(x, y);
+  // Tożsamość z przesunięciem o π/4 zawęża argument szeregu do tangensa π/8.
+  const shift = ratio > 0.41421356237309503;
+  const tangent = shift ? (ratio - 1) / (ratio + 1) : ratio;
+  const square = tangent * tangent;
+  let term = tangent;
+  let phase = tangent;
+  for (let denominator = 3; denominator <= 27; denominator += 2) {
+    term *= -square;
+    phase += term / denominator;
+  }
+  if (shift) phase += Math.PI / 4;
+  if (y > x) phase = Math.PI / 2 - phase;
+  if (dx < 0) phase = Math.PI - phase;
+  return dy < 0 ? -phase : phase;
+}
+
+// Kierunek rysowania pojazdów i czasy ich efektów nie zmieniają przebiegu meczu.
+const HASH_VISUAL_KEYS = new Set(['angle', 'lastFiredAt', 'lastDamageTextAt']);
+
+function compareStateKeys(a, b) {
+  const x = `${typeof a}:${a}`;
+  const y = `${typeof b}:${b}`;
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+function hashStateValue(value, add) {
+  if (value === null || typeof value !== 'object') {
+    const text = `${typeof value}:${String(value)}`;
+    add(text.length);
+    for (let i = 0; i < text.length; i += 1) add(text.charCodeAt(i));
+    return;
+  }
+  if (value instanceof Map) {
+    add(1);
+    hashStateValue([...value].sort(([a], [b]) => compareStateKeys(a, b)), add);
+    return;
+  }
+  if (value instanceof Set) {
+    add(2);
+    hashStateValue([...value].sort(compareStateKeys), add);
+    return;
+  }
+  if (Array.isArray(value) || ArrayBuffer.isView(value)) {
+    add(3);
+    add(value.length);
+    for (const entry of value) hashStateValue(entry, add);
+    return;
+  }
+  const keys = Object.keys(value).filter((key) => !HASH_VISUAL_KEYS.has(key)).sort();
+  add(4);
+  add(keys.length);
+  for (const key of keys) {
+    hashStateValue(key, add);
+    hashStateValue(value[key], add);
+  }
+}
+
 class FrontierMinHeap {
   constructor() {
     this.items = [];
@@ -522,6 +608,7 @@ export class GameSimulation {
     this.frontGrid = null;
 
     this.factions = new Map();
+    this.displayAnchors = new WeakMap();
     this.attacks = [];
     this.airPatrols = [];
     this.missiles = [];
@@ -918,7 +1005,7 @@ export class GameSimulation {
           occupiedZones.push({
             x: faction.bboxMinX + halfWidth,
             y: faction.bboxMinY + halfHeight,
-            radius: Math.hypot(halfWidth, halfHeight) + RESOURCE_GUARD_RADIUS,
+            radius: gridDistance(halfWidth, halfHeight) + RESOURCE_GUARD_RADIUS,
           });
         }
       }
@@ -1805,47 +1892,47 @@ export class GameSimulation {
    * Aktualizuje kotwicę etykiety z histerezą (co kilka sekund lub przy istotnej zmianie rozmiaru),
    * a natychmiast gdy aktualny piksel kotwicy został utracony.
    */
-  updateFactionLabelAnchor(faction, force = false) {
+  updateFactionLabelAnchor(faction, force = false, anchor = faction) {
     if (!faction || faction.tileCount <= 0 || !this.ownerGrid) return null;
     const w = this.width;
     const h = this.height;
     const owner = this.ownerGrid;
 
     let hasValidAnchor = false;
-    if (faction.labelX != null && faction.labelY != null) {
-      const lx = Math.max(0, Math.min(w - 1, Math.round(faction.labelX)));
-      const ly = Math.max(0, Math.min(h - 1, Math.round(faction.labelY)));
+    if (anchor.labelX != null && anchor.labelY != null) {
+      const lx = Math.max(0, Math.min(w - 1, Math.round(anchor.labelX)));
+      const ly = Math.max(0, Math.min(h - 1, Math.round(anchor.labelY)));
       hasValidAnchor = owner[ly * w + lx] === faction.id;
     }
 
     if (!force && hasValidAnchor) {
-      const age = this.elapsedSeconds - (faction.labelUpdatedAt ?? -999);
+      const age = this.elapsedSeconds - (anchor.labelUpdatedAt ?? -999);
       if (age < 2.4) {
-        return { x: faction.labelX, y: faction.labelY };
+        return { x: anchor.labelX, y: anchor.labelY };
       }
-      const prevTiles = Math.max(1, faction.labelTilesAtUpdate || 1);
+      const prevTiles = Math.max(1, anchor.labelTilesAtUpdate || 1);
       const tileDeltaRatio = Math.abs(faction.tileCount - prevTiles) / prevTiles;
       if (tileDeltaRatio < 0.14 && age < 6.0) {
-        return { x: faction.labelX, y: faction.labelY };
+        return { x: anchor.labelX, y: anchor.labelY };
       }
     }
 
     const next = this.computeFactionLabelAnchor(faction);
     if (!next) {
-      return hasValidAnchor ? { x: faction.labelX, y: faction.labelY } : null;
+      return hasValidAnchor ? { x: anchor.labelX, y: anchor.labelY } : null;
     }
 
     if (!hasValidAnchor || force) {
-      faction.labelX = next.x;
-      faction.labelY = next.y;
+      anchor.labelX = next.x;
+      anchor.labelY = next.y;
     } else {
-      const dx = next.x - faction.labelX;
-      const dy = next.y - faction.labelY;
+      const dx = next.x - anchor.labelX;
+      const dy = next.y - anchor.labelY;
       const distSq = dx * dx + dy * dy;
       if (distSq >= 9) {
         // Płynne przesunięcie wyłącznie jeśli punkt pośredni również należy do tej samej frakcji
-        const blendX = Math.round(faction.labelX + dx * 0.55);
-        const blendY = Math.round(faction.labelY + dy * 0.55);
+        const blendX = Math.round(anchor.labelX + dx * 0.55);
+        const blendY = Math.round(anchor.labelY + dy * 0.55);
         if (
           blendX >= 0 &&
           blendX < w &&
@@ -1853,18 +1940,18 @@ export class GameSimulation {
           blendY < h &&
           owner[blendY * w + blendX] === faction.id
         ) {
-          faction.labelX = blendX;
-          faction.labelY = blendY;
+          anchor.labelX = blendX;
+          anchor.labelY = blendY;
         } else {
-          faction.labelX = next.x;
-          faction.labelY = next.y;
+          anchor.labelX = next.x;
+          anchor.labelY = next.y;
         }
       }
     }
 
-    faction.labelTilesAtUpdate = faction.tileCount;
-    faction.labelUpdatedAt = this.elapsedSeconds;
-    return { x: faction.labelX, y: faction.labelY };
+    anchor.labelTilesAtUpdate = faction.tileCount;
+    anchor.labelUpdatedAt = this.elapsedSeconds;
+    return { x: anchor.labelX, y: anchor.labelY };
   }
 
   getFactionLabelPosition(faction) {
@@ -1873,12 +1960,22 @@ export class GameSimulation {
 
   getFactionCentroid(faction) {
     if (!faction || faction.tileCount <= 0) return null;
-    const pos = this.updateFactionLabelAnchor(faction, false);
-    if (pos) return pos;
-    return {
-      x: faction.sumX / faction.tileCount,
-      y: faction.sumY / faction.tileCount,
-    };
+    let anchor = this.displayAnchors.get(faction);
+    if (!anchor) {
+      const { labelX, labelY, labelTilesAtUpdate, labelUpdatedAt } = faction;
+      anchor = { labelX, labelY, labelTilesAtUpdate, labelUpdatedAt };
+      this.displayAnchors.set(faction, anchor);
+    }
+    return this.updateFactionLabelAnchor(faction, false, anchor) ?? this.getAveragePosition(faction);
+  }
+
+  getStrategicCentroid(faction) {
+    if (!faction || faction.tileCount <= 0) return null;
+    return this.updateFactionLabelAnchor(faction) ?? this.getAveragePosition(faction);
+  }
+
+  getAveragePosition(faction) {
+    return { x: faction.sumX / faction.tileCount, y: faction.sumY / faction.tileCount };
   }
 
   /**
@@ -2231,7 +2328,8 @@ export class GameSimulation {
     this.events.unshift({
       id: this.nextEventId++,
       timeSec: Math.floor(this.elapsedSeconds),
-      createdAtMs: Date.now(),
+      createdAtSimSec: this.elapsedSeconds,
+      createdAtMs: Date.now(), // Czas wygasania powiadomienia w interfejsie.
       text,
       tone,
     });
@@ -2564,7 +2662,7 @@ export class GameSimulation {
       this.elapsedSeconds,
       this.difficultyConfig.aggression
     );
-    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
+    const rel = this.diplomacy.ensureRelation(PLAYER_ID, targetId);
     rel.lastProposalAt = this.elapsedSeconds;
 
     if (evalRes.accepted) {
@@ -3182,7 +3280,7 @@ export class GameSimulation {
           continue;
         }
         seen.add(nIdx);
-        const dist = Math.hypot(nx - targetX, ny - targetY);
+        const dist = gridDistance(nx - targetX, ny - targetY);
         const score = this.computeFrontierScore(nx, ny, attacker.id);
         candidates.push({ idx: nIdx, dist, score });
       }
@@ -3430,7 +3528,7 @@ export class GameSimulation {
           (a) =>
             a.attackerId === attacker.id &&
             a.targetOwnerId === targetOwnerId &&
-            Math.hypot(a.originX - lx, a.originY - ly) <= 42 &&
+            gridDistance(a.originX - lx, a.originY - ly) <= 42 &&
             !hasSeaBarrierBetween(grid, w, h, a.originX, a.originY, lx, ly)
         );
         if (existing) {
@@ -3539,7 +3637,7 @@ export class GameSimulation {
         return { ok: false, message: 'Wskaż wrogie terytorium' };
       }
       const { faction, silo, cost } = check;
-      const flight = Math.max(6, Math.hypot(silo.x - x, silo.y - y) / MISSILE_SPEED);
+      const flight = Math.max(6, gridDistance(silo.x - x, silo.y - y) / MISSILE_SPEED);
       const missile = {
         id: this.nextMissileId++, ownerId: factionId, targetOwnerId: target.id, type,
         fromX: silo.x, fromY: silo.y, x, y, launchedAt: this.elapsedSeconds,
@@ -3743,7 +3841,7 @@ export class GameSimulation {
       const dispatch = this.getPatrolDispatch(factionId, gridX, gridY);
       if (!dispatch.ok) return dispatch;
       const { base, x, y } = dispatch;
-      const phase = Math.atan2(base.y - y, base.x - x);
+      const phase = getPatrolStartPhase(base.y - y, base.x - x);
       const plane = {
         ownerId: factionId, airbaseId: base.id, targetX: x, targetY: y,
         x: base.x, y: base.y, phase, angle: 0, scanElapsed: 0, mode: 'outbound',
@@ -3759,7 +3857,7 @@ export class GameSimulation {
   moveAirPatrolToward(plane, x, y, maxDistance) {
     const dx = x - plane.x;
     const dy = y - plane.y;
-    const distance = Math.hypot(dx, dy);
+    const distance = gridDistance(dx, dy);
     if (distance > 0) plane.angle = Math.atan2(dy, dx);
     if (distance <= maxDistance) {
       plane.x = x;
@@ -3793,15 +3891,15 @@ export class GameSimulation {
       }
 
       if (plane.mode === 'outbound') {
-        const x = plane.targetX + Math.cos(plane.phase) * PATROL_RADIUS;
-        const y = plane.targetY + Math.sin(plane.phase) * PATROL_RADIUS;
+        const x = plane.targetX + deterministicCos(plane.phase) * PATROL_RADIUS;
+        const y = plane.targetY + deterministicSin(plane.phase) * PATROL_RADIUS;
         if (this.moveAirPatrolToward(plane, x, y, travel)) plane.mode = 'patrolling';
         continue;
       }
 
       plane.phase = (plane.phase + travel / PATROL_RADIUS) % (2 * Math.PI);
-      plane.x = plane.targetX + Math.cos(plane.phase) * PATROL_RADIUS;
-      plane.y = plane.targetY + Math.sin(plane.phase) * PATROL_RADIUS;
+      plane.x = plane.targetX + deterministicCos(plane.phase) * PATROL_RADIUS;
+      plane.y = plane.targetY + deterministicSin(plane.phase) * PATROL_RADIUS;
       plane.angle = plane.phase + Math.PI / 2;
       plane.scanElapsed += tickDt;
       if (plane.scanElapsed + 1e-9 < 1) continue;
@@ -4298,7 +4396,7 @@ export class GameSimulation {
 
     if (
       faction.homeLandmark &&
-      Math.hypot(faction.homeLandmark.x - gx, faction.homeLandmark.y - gy) <= 24
+      gridDistance(faction.homeLandmark.x - gx, faction.homeLandmark.y - gy) <= 24
     ) {
       landmarkName = faction.homeLandmark.landmarkName || faction.homeLandmark.name;
       modelType = faction.homeLandmark.modelType;
@@ -4357,7 +4455,7 @@ export class GameSimulation {
    * Pomocniki dla AI Nacji do wybierania miejsca na Miasta i Forty bez skanowania mapy.
    */
   findInteriorSpotForFaction(faction, attempts = 14, buildingType = 'city') {
-    const centroid = this.getFactionCentroid(faction);
+    const centroid = this.getStrategicCentroid(faction);
     if (!centroid) return null;
     const spread = Math.max(10, Math.sqrt(faction.tileCount) * 0.45);
     for (let i = 0; i < attempts; i += 1) {
@@ -4409,7 +4507,7 @@ export class GameSimulation {
       }
     }
 
-    const centroid = this.getFactionCentroid(faction);
+    const centroid = this.getStrategicCentroid(faction);
     if (!centroid) return null;
     const spread = Math.max(14, Math.sqrt(faction.tileCount) * 0.75);
     for (let i = 0; i < 20; i += 1) {
@@ -4745,22 +4843,12 @@ export class GameSimulation {
     let ticked = false;
     let steps = 0;
     const maxSteps = Math.max(4, Math.ceil(this.speedMultiplier * 2.5));
-    const frameStartMs = typeof performance !== 'undefined' ? performance.now() : 0;
 
     while (this.tickAccumulator >= SIM_TICK_DT && steps < maxSteps) {
       this.tickAccumulator -= SIM_TICK_DT;
       this.stepSimulation(SIM_TICK_DT);
       ticked = true;
       steps += 1;
-      if (
-        steps >= 4 &&
-        frameStartMs > 0 &&
-        typeof performance !== 'undefined' &&
-        performance.now() - frameStartMs > 14
-      ) {
-        this.tickAccumulator = Math.min(this.tickAccumulator, SIM_TICK_DT * 2);
-        break;
-      }
     }
     return ticked;
   }
@@ -4861,27 +4949,50 @@ export class GameSimulation {
   getOnlineStateHash() {
     let hash = 2166136261;
     const add = (value) => { hash = Math.imul(hash ^ value, 16777619); };
-    for (let i = 0; i < this.ownerGrid.length; i++) {
+    add(this.width);
+    add(this.height);
+    for (let i = 0; i < this.ownerGrid.length; i += 1) {
       add(this.ownerGrid[i] * 8 + this.mapData.grid[i]);
     }
-    const state = JSON.stringify([
-      this.simTickCount, this.rng.getState?.(), this.onlineWinner, this.onlineFinished,
-      [...this.factions.values()].map((faction) => [
-        faction.id, faction.gold, faction.soldiers, faction.workers, faction.tileCount, faction.soldierRatio,
-        faction.capital, faction.cities, faction.forts, faction.factories, faction.ports, faction.farms,
-        faction.militaryBases, faction.airbases, faction.radars, faction.silos, faction.samSites, [...faction.techs],
-      ]),
-      this.attacks.map((a) => [a.id, a.attackerId, a.targetOwnerId, a.troopsRemaining]),
-      [...this.mines], this.missiles, this.naval.transports, this.diplomacy.exportState(),
-    ]);
-    for (let i = 0; i < state.length; i++) add(state.charCodeAt(i));
+
+    hashStateValue({
+      tick: this.simTickCount,
+      elapsedSeconds: this.elapsedSeconds,
+      seed: this.seed,
+      rngState: this.rng.getState(),
+      startSeasonIndex: this.startSeasonIndex,
+      seasonsEnabled: this.seasonsEnabled,
+      spawnShieldRemaining: this.spawnShieldRemaining,
+      onlineWinner: this.onlineWinner,
+      onlineFinished: this.onlineFinished,
+      difficulty: this.difficultyConfig,
+      landmarks: this.mapData.capitals,
+      resources: this.resourceDeposits,
+      capturedLandmarks: this.capturedLandmarks,
+      usedLandmarkIds: this.usedLandmarkIds,
+      activeNationCapitalIds: this.activeNationCapitalIds,
+      enclaveQueue: [...this.enclaveCheckQueue],
+      // Kolejność frakcji, frontów i kolejek zadań wpływa na kolejność operacji i losowań.
+      factions: [...this.factions.values()].map(({ borderIndex, ...faction }) => faction),
+      attacks: this.attacks,
+      ai: this.aiController,
+      mines: this.mines,
+      missiles: this.missiles,
+      airPatrols: this.airPatrols,
+      diplomacy: this.diplomacy.exportState(),
+      naval: this.naval,
+      railways: this.railways,
+      nextAttackId: this.nextAttackId,
+      nextBuildingId: this.nextBuildingId,
+      nextMissileId: this.nextMissileId,
+    }, add);
     return (hash >>> 0).toString(16);
   }
 
   notifyRuntimeError() {
-    const now = Date.now();
     const alreadyShown = this.events.some((event) =>
-      event.text === GAME_ERROR_MESSAGE && now - event.createdAtMs < GAME_ERROR_TOAST_MS
+      event.text === GAME_ERROR_MESSAGE &&
+      this.elapsedSeconds - event.createdAtSimSec < GAME_ERROR_TOAST_MS / 1000
     );
     if (!alreadyShown) this.pushEvent(GAME_ERROR_MESSAGE, 'warning');
   }
@@ -5940,3 +6051,87 @@ export class GameSimulation {
     return { full, pixels };
   }
 }
+
+export function runDeterminismTest(seed = 777) {
+  const ticks = 600;
+  const before = PLAYER_ID;
+  try {
+    const width = 280;
+    const height = 200;
+    const config = { ...getMapConfigById('world-small'), width, height };
+    const grid = new Uint8Array(width * height).fill(TERRAIN.LAND);
+    for (let y = 0; y < height; y += 1) {
+      grid.fill(TERRAIN.WATER, y * width + 132, y * width + 143);
+    }
+    const onlinePlayers = [{ nick: 'C4 Test 1' }, { nick: 'C4 Test 2' }];
+    const peers = [1, 2].map((id) => {
+      const sim = new GameSimulation();
+      sim.startOnlineMatch({ width, height, config: { ...config }, grid: grid.slice(), capitals: [] }, {
+        seed,
+        playerNick: onlinePlayers[0].nick,
+        onlinePlayers,
+        botCount: 12,
+        nationCount: 6,
+      }, id);
+      for (const player of onlinePlayers.keys()) sim.factions.get(player + 1).gold = 60_000;
+      return sim;
+    });
+    const [host, guest] = peers;
+    const orders = new Map([
+      [3, [1, 2].map((playerId) => {
+        const { x, y } = host.getFactionLabelPosition(host.factions.get(playerId));
+        return { tick: 3, playerId, type: 'build', payload: { action: 'place', args: ['city', x, y] } };
+      })],
+      [6, [1, 2].map((playerId) => {
+        const { borderList } = host.factions.get(playerId);
+        for (const index of borderList) {
+          const x = index % width;
+          const neighbors = [x > 0 ? index - 1 : -1, x < width - 1 ? index + 1 : -1, index - width, index + width];
+          const target = neighbors.find((cell) => host.ownerGrid[cell] === 0 && grid[cell] !== TERRAIN.WATER);
+          if (target !== undefined) {
+            return {
+              tick: 6, playerId, type: 'attack',
+              payload: { action: 'launch', args: [target % width, Math.floor(target / width), 1] },
+            };
+          }
+        }
+        throw new Error('Brak neutralnego celu przy granicy w teście C4.');
+      })],
+    ]);
+    const nation = [...host.factions.values()].find((faction) => faction.type === 'nation');
+    if (!nation) throw new Error('Brak nacji w teście C4.');
+    orders.set(9, [{ tick: 9, playerId: 2, type: 'diplomacy', payload: { action: 'gold', args: [nation.id, 0.1] } }]);
+
+    let hash = '';
+    for (let tick = 0; tick <= ticks; tick += 1) {
+      if (tick > 0) {
+        if (tick % 23 === 0) {
+          for (const faction of guest.factions.values()) {
+            guest.getFactionLabelPosition(faction);
+            guest.getFactionCentroid(faction);
+            guest.diplomacy.getRelation(2, faction.id);
+          }
+        }
+        peers.forEach((sim, index) => {
+          asPlayer(index + 1, () => sim.stepOnline(orders.get(tick) ?? [], (_command, result) => {
+            if (!result?.ok) throw new Error(result?.message || 'Polecenie testowe zostało odrzucone.');
+          }));
+        });
+      }
+      if (tick % 100 !== 0) continue;
+      if (peers.some((sim) => sim.simTickCount !== tick)) throw new Error(`Symulacja zatrzymała się przed tickiem ${tick}.`);
+      hash = host.getOnlineStateHash();
+      const guestHash = guest.getOnlineStateHash();
+      if (guestHash !== hash) throw new Error(`Niezgodność w ticku ${tick} (${hash} / ${guestHash}).`);
+    }
+    console.log(`PASS — C4: identyczne hashe po ${ticks} tickach (${hash}, seed ${host.seed}).`);
+    return { ok: true, ticks, hash, seed: host.seed };
+  } catch (error) {
+    console.error('FAIL — test determinizmu C4.', error.message);
+    return { ok: false, error: error.message };
+  } finally {
+    setLocalPlayerId(before);
+  }
+}
+
+if (typeof window !== 'undefined') window.__fwDeterminismTest = runDeterminismTest;

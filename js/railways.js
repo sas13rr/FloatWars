@@ -1,3 +1,4 @@
+import { gridDistance } from './naval.js';
 import { TERRAIN } from './mapsConfig.js';
 import { getTechModifiers } from './techTree.js';
 
@@ -98,7 +99,7 @@ function isCoarseCellLand(grid, mapW, mapH, cx, cy, step = RAIL_GRID_STEP) {
  * Sprawdza, czy odcinek prosty między dwoma punktami nie przecina wody.
  */
 function segmentStaysOnLand(grid, mapW, mapH, x0, y0, x1, y1) {
-  const dist = Math.hypot(x1 - x0, y1 - y0);
+  const dist = gridDistance(x1 - x0, y1 - y0);
   const steps = Math.max(2, Math.ceil(dist / 2));
   for (let i = 1; i < steps; i += 1) {
     const t = i / steps;
@@ -153,7 +154,7 @@ export function findLandRailPath(grid, mapW, mapH, startX, startY, endX, endY, m
     x: sx,
     y: sy,
     g: 0,
-    f: Math.hypot(ex - sx, ey - sy),
+    f: gridDistance(ex - sx, ey - sy),
   });
 
   let visits = 0;
@@ -200,7 +201,7 @@ export function findLandRailPath(grid, mapW, mapH, startX, startY, endX, endY, m
       if (prevG === undefined || tentativeG < prevG) {
         gScore.set(nKey, tentativeG);
         cameFrom.set(nKey, curr.key);
-        const h = Math.hypot(ex - nx, ey - ny);
+        const h = gridDistance(ex - nx, ey - ny);
         heap.push({ key: nKey, x: nx, y: ny, g: tentativeG, f: tentativeG + h * 1.14 });
       }
     }
@@ -668,7 +669,7 @@ export class RailwayManager {
     let totalLen = 0;
     cumLens[0] = 0;
     for (let i = 1; i < points.length; i += 1) {
-      totalLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+      totalLen += gridDistance(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
       cumLens[i] = totalLen;
     }
 
@@ -983,7 +984,7 @@ export class RailwayManager {
         let totalLen = 0;
         cumLens[0] = 0;
         for (let p = 1; p < t.points.length; p += 1) {
-          totalLen += Math.hypot(
+          totalLen += gridDistance(
             t.points[p].x - t.points[p - 1].x,
             t.points[p].y - t.points[p - 1].y
           );
