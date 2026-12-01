@@ -1,3 +1,4 @@
+import { normalizePlayerFlag } from './playerFlag.js';
 import {
   SUPABASE_URL,
   SUPABASE_ANON_KEY,
@@ -90,8 +91,9 @@ export class AccountManager {
 
   getSession() {
     if (!this.session) return null;
-    const { login, loginKey, loggedInAt, userId } = this.session;
-    return userId ? { login, loginKey, loggedInAt, userId } : { login, loginKey, loggedInAt };
+    const { login, loginKey, loggedInAt, userId, nickname, flag, canChangeNickname } = this.session;
+    const identity = { login, loginKey, loggedInAt, flag };
+    return userId ? { ...identity, userId, nickname, canChangeNickname } : identity;
   }
 
   isLoggedIn() {
@@ -113,6 +115,7 @@ export class AccountManager {
           login: parsed.login,
           loginKey: parsed.login.toLowerCase(),
           loggedInAt: Number(parsed.loggedInAt) || Date.now(),
+          flag: normalizePlayerFlag(parsed.flag),
         };
       }
     } catch {
@@ -240,7 +243,9 @@ export class AccountManager {
       });
       if (this.session !== current) return;
       const refreshed = ok ? this.toCloudSession(data, current.login) : null;
-      if (refreshed?.userId === current.userId) this.persistSession(refreshed);
+      if (refreshed?.userId === current.userId) {
+        this.persistSession({ ...refreshed, nickname: current.nickname, canChangeNickname: current.canChangeNickname, flag: current.flag });
+      }
       else if (status === 400 || status === 401 || status === 403) this.persistSession(null);
     } catch {
       // Zachowaj bieżącą sesję podczas przejściowej utraty połączenia.
@@ -289,9 +294,80 @@ export class AccountManager {
   }
 
   startLocalSession(login, loginKey) {
-    const session = { login, loginKey, loggedInAt: Date.now() };
+    const flag = normalizePlayerFlag(this.readLocalAccounts()[loginKey]?.flag);
+    const session = { login, loginKey, loggedInAt: Date.now(), flag };
     this.persistSession(session);
     return { ok: true, session };
+  }
+
+  async profileRpc(name, body = {}, expectedUser = this.session?.userId) {
+    try {
+      const session = await this.getCloudSession();
+      if (!session || session.userId !== expectedUser) return { ok: false, error: 'Zaloguj się ponownie.' };
+      const { ok, data } = await this.authRequest(`/rest/v1/rpc/${name}`, body, session.accessToken);
+      if (this.session?.userId !== expectedUser) return { ok: false, error: 'Sesja konta się zmieniła.' };
+      if (ok) return { ok: true, data };
+      const messages = {
+        invalid_password: 'Nieprawidłowe obecne hasło.',
+        nickname_taken: 'Ten nick jest już zajęty.',
+        invalid_nickname: 'Nick musi mieć 3–20 znaków (litery, cyfry, _, ., -).',
+      };
+      return { ok: false, error: Object.hasOwn(messages, data?.message) ? messages[data.message]
+        : 'Operacja na profilu jest teraz niedostępna.' };
+    } catch {
+      return { ok: false, error: 'Nie udało się połączyć z profilem w chmurze.' };
+    }
+  }
+
+  async loadCloudProfile() {
+    const result = await this.profileRpc('fw_get_profile');
+    if (result.ok && result.data) {
+      this.persistSession({
+        ...this.session,
+        nickname: LOGIN_REGEX.test(result.data.nickname) ? result.data.nickname : this.session.login,
+        canChangeNickname: result.data.nickname_available === true,
+        flag: normalizePlayerFlag(result.data.flag),
+      });
+    }
+    return result;
+  }
+
+  async saveProfileFlag(design) {
+    try {
+      const flag = normalizePlayerFlag(design);
+      const session = this.session;
+      if (!flag || !session) return { ok: false, error: 'Nie udało się zapisać flagi.' };
+      if (this.isCloudMode()) {
+        const result = await this.profileRpc('fw_set_player_flag', { p_flag: flag });
+        if (!result.ok) return result;
+      } else {
+        const accounts = this.readLocalAccounts();
+        const record = accounts[session.loginKey];
+        if (!record || !this.storage) return { ok: false, error: 'Konto lokalne jest niedostępne.' };
+        this.storage.setItem(STORAGE_KEYS.accounts, JSON.stringify({ ...accounts, [session.loginKey]: { ...record, flag } }));
+      }
+      this.persistSession({ ...this.session, flag });
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Nie udało się zapisać flagi.' };
+    }
+  }
+
+  async changeNickname(nickname, password) {
+    const check = validateCredentials(nickname, password);
+    if (!check.ok) return check;
+    const result = await this.profileRpc('fw_change_nickname', {
+      p_account_id: this.session?.userId,
+      p_password: check.password,
+      p_new_nickname: check.login,
+    });
+    if (result.ok) {
+      if (typeof result.data !== 'string' || !LOGIN_REGEX.test(result.data)) {
+        return { ok: false, error: 'Nie udało się potwierdzić nowego nicku.' };
+      }
+      this.persistSession({ ...this.session, nickname: result.data });
+    }
+    return result;
   }
 
   logout() {

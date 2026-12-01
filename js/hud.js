@@ -940,14 +940,14 @@ export class GameHud {
       const suffix = row.isTraitor ? ' ☠' : '';
       label.textContent = `${prefix}${row.name}${suffix}`;
       let marker = dot;
-      if (row.isPlayer) {
+      if (row.type === 'player') {
         try {
           const flag = document.createElement('img');
           flag.className = 'lb-player-flag';
           flag.alt = 'Flaga gracza';
           flag.width = 18;
           flag.height = 12;
-          flag.src = playerFlagImageSource(row.flag);
+          flag.src = playerFlagImageSource(this.onlineFlags?.get(row.id) ?? row.flag);
           marker = flag;
         } catch {
           // Zachowaj znacznik koloru, jeśli nie można wyświetlić flagi.

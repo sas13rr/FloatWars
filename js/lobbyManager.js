@@ -174,26 +174,26 @@ export class LobbyManager {
     };
   }
 
-  setFlag(design) {
+  setFlag(design, persist = true) {
     const flag = normalizePlayerFlag(design);
     if (!flag) return this.profile.flag;
     this.profile.flag = flag;
     try {
-      this.storage?.setItem(FLAG_STORAGE_KEY, JSON.stringify(flag));
+      if (persist) this.storage?.setItem(FLAG_STORAGE_KEY, JSON.stringify(flag));
     } catch {
       // Flaga pozostaje dostępna w bieżącej sesji.
     }
     return flag;
   }
 
-  setNickname(rawNick) {
-    const cleaned = String(rawNick || '').trim().slice(0, 18) || 'Dowódca';
+  setNickname(rawNick, persist = true) {
+    const cleaned = String(rawNick || '').trim().slice(0, 20) || 'Dowódca';
     this.profile.nick = cleaned;
     const assignedColor = pickAutoPlayerColor(cleaned);
     this.profile.color = assignedColor.hex;
     this.profile.colorDef = assignedColor;
 
-    if (this.storage) {
+    if (persist && this.storage) {
       try {
         this.storage.setItem(STORAGE_KEYS.nick, cleaned);
       } catch {

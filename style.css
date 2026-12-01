@@ -337,6 +337,53 @@ input:focus-visible {
   font-size: 0.85rem;
 }
 
+.profile-help {
+  margin: 8px 0;
+  color: #b6cadd;
+  font-size: 0.78rem;
+}
+
+.profile-help:empty {
+  display: none;
+}
+
+.profile-photo-label,
+.profile-nickname-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+
+.profile-photo-label .text-input,
+.profile-nickname-form .text-input {
+  min-width: 0;
+  width: 100%;
+}
+
+.profile-nickname-form {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 181, 210, 0.28);
+}
+
+.profile-nickname-form label + label {
+  margin-top: 8px;
+}
+
+.profile-save-btn,
+.profile-nickname-form button {
+  margin-top: 8px;
+}
+
+.player-slot-flag {
+  width: 24px;
+  height: 16px;
+  object-fit: cover;
+  border-radius: 2px;
+  margin-inline-end: 6px;
+  vertical-align: middle;
+}
+
 .menu-stage-head {
   display: flex;
   flex-direction: column;

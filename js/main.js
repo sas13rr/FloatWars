@@ -36,7 +36,7 @@ import {
 } from './simulation.js';
 import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
-import { FLAG_PALETTE, playerFlagImageSource } from './playerFlag.js';
+import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
 import { APP_VERSION, CHANGELOG_SEEN_KEY, NEWS_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
@@ -276,6 +276,7 @@ class FloatWarsApp {
     this.engine = new MapEngine();
     this.camera = new Camera();
     this.renderer = new MapRenderer(this.canvas);
+    this.renderer.onFlagLoad = () => { this.needsRender = true; };
     this.lobbyManager = new LobbyManager();
     this.accountManager = new AccountManager();
     this.saveManager = new SaveManager({ accountManager: this.accountManager });
@@ -463,35 +464,139 @@ class FloatWarsApp {
       const layout = document.getElementById('player-flag-layout');
       const symbol = document.getElementById('player-flag-symbol');
       const colors = [1, 2, 3].map((i) => document.getElementById(`player-flag-color-${i}`));
-      if (!controls || !preview || !layout || !symbol || colors.some((select) => !select)) return;
-
-      const flag = this.lobbyManager.profile.flag;
-      layout.value = flag.layout;
-      symbol.value = flag.symbol;
-      colors.forEach((select, i) => {
-        for (const [value, label] of FLAG_PALETTE) {
-          select.add(new Option(label, value));
-        }
-        select.value = flag.colors[i];
-      });
-      colors[2].disabled = flag.layout === 'bicolor';
-      preview.src = playerFlagImageSource(flag);
-
+      const mode = document.getElementById('player-profile-mode');
+      const photo = document.getElementById('player-flag-photo');
+      const save = document.getElementById('player-flag-save');
+      const status = document.getElementById('player-flag-status');
+      const form = document.getElementById('profile-nickname-form');
+      const nick = document.getElementById('profile-nickname');
+      const password = document.getElementById('profile-password');
+      const nickStatus = document.getElementById('profile-nickname-status');
+      const nickSubmit = form.querySelector('button');
+      let draft;
+      let revision = 0;
+      let saving = false;
+      for (const select of colors) {
+        for (const [value, label] of FLAG_PALETTE) select.add(new Option(label, value));
+      }
+      this.syncProfileEditor = (session) => {
+        revision += 1;
+        draft = this.lobbyManager.profile.flag;
+        const design = draft.image ? DEFAULT_PLAYER_FLAG : draft;
+        layout.value = design.layout;
+        symbol.value = design.symbol;
+        colors.forEach((select, i) => { select.value = design.colors[i]; });
+        colors[2].disabled = design.layout === 'bicolor';
+        preview.src = playerFlagImageSource(draft);
+        mode.textContent = session?.userId ? 'Konto w chmurze. Zapisana flaga jest dostępna po zalogowaniu.'
+          : session ? 'Konto lokalne. Flaga jest zapisywana w tej przeglądarce.'
+          : 'Tryb gościa. Flaga jest zapisywana tylko w tej przeglądarce.';
+        form.hidden = !session?.userId;
+        form.reset();
+        nick.disabled = password.disabled = nickSubmit.disabled = !session?.canChangeNickname;
+        photo.value = '';
+        save.disabled = true;
+        status.textContent = '';
+        nickStatus.textContent = session?.userId && !session.canChangeNickname
+          ? 'Zmiana nicku jest niedostępna na tym serwerze.' : '';
+      };
       controls.addEventListener('change', () => {
         try {
-          const updated = this.lobbyManager.setFlag({
-            layout: layout.value,
-            colors: colors.map((select) => select.value),
-            symbol: symbol.value,
-          });
-          colors[2].disabled = updated.layout === 'bicolor';
-          preview.src = playerFlagImageSource(updated);
+          revision += 1;
+          draft = { layout: layout.value, colors: colors.map((select) => select.value), symbol: symbol.value };
+          colors[2].disabled = draft.layout === 'bicolor';
+          preview.src = playerFlagImageSource(draft);
+          save.disabled = false;
+          status.textContent = '';
+        } catch {
+          status.textContent = 'Nie udało się przygotować flagi.';
+        }
+      });
+      photo.addEventListener('change', async () => {
+        const file = photo.files?.[0];
+        if (!file) return;
+        photo.value = '';
+        const request = ++revision;
+        save.disabled = true;
+        status.textContent = 'Przetwarzanie zdjęcia…';
+        try {
+          const resized = await makePhotoFlag(file);
+          if (request !== revision) return;
+          draft = resized;
+          preview.src = playerFlagImageSource(draft);
+          save.disabled = false;
+          status.textContent = 'Podgląd zdjęcia gotowy.';
+        } catch {
+          if (request === revision) status.textContent = 'Nie udało się wczytać zdjęcia. Wybierz poprawny plik do 20 MB.';
+        }
+      });
+      save.addEventListener('click', async () => {
+        if (saving) return;
+        const request = ++revision;
+        const flag = draft;
+        const session = this.accountManager.getSession();
+        saving = true;
+        save.disabled = true;
+        for (const control of [photo, layout, symbol, ...colors]) control.disabled = true;
+        try {
+          if (session) {
+            const result = await this.accountManager.saveProfileFlag(flag);
+            if (request !== revision) return;
+            if (!result.ok) throw new Error(result.error);
+          } else {
+            this.guestFlag = flag;
+          }
+          this.lobbyManager.setFlag(flag, !session);
+          status.textContent = 'Flaga została zapisana.';
         } catch (error) {
-          console.warn('Nie udało się zapisać flagi gracza.', error);
+          if (request !== revision) return;
+          save.disabled = false;
+          status.textContent = error.message || 'Nie udało się zapisać flagi.';
+        } finally {
+          saving = false;
+          for (const control of [photo, layout, symbol]) control.disabled = false;
+          colors.forEach((select, i) => { select.disabled = i === 2 && layout.value === 'bicolor'; });
+        }
+      });
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const accountId = this.accountManager.getSession()?.userId;
+        if (!accountId || nickSubmit.disabled) return;
+        const currentPassword = password.value;
+        password.value = '';
+        nickSubmit.disabled = true;
+        try {
+          const result = await this.accountManager.changeNickname(nick.value, currentPassword);
+          if (this.accountManager.getSession()?.userId !== accountId) return;
+          if (!result.ok) throw new Error(result.error);
+          this.applyProfileSession();
+          this.renderAccountState();
+          nickStatus.textContent = 'Nick został zmieniony.';
+        } catch (error) {
+          if (this.accountManager.getSession()?.userId === accountId) {
+            nickStatus.textContent = error.message || 'Nie udało się zmienić nicku.';
+          }
+        } finally {
+          nickSubmit.disabled = !this.accountManager.getSession()?.canChangeNickname;
         }
       });
     } catch (error) {
-      console.warn('Nie udało się uruchomić kreatora flagi.', error);
+      console.warn('Nie udało się uruchomić profilu gracza.', error);
+    }
+  }
+
+  applyProfileSession() {
+    try {
+      const session = this.accountManager.getSession();
+      this.lobbyManager.setNickname(session?.nickname || session?.login || this.guestNick, !session);
+      this.lobbyManager.setFlag(session ? session.flag || DEFAULT_PLAYER_FLAG : this.guestFlag, false);
+      if (this.playerNickInput) {
+        this.playerNickInput.value = this.lobbyManager.profile.nick;
+        this.playerNickInput.readOnly = Boolean(session?.userId);
+      }
+      this.syncProfileEditor?.(session);
+    } catch (error) {
+      console.warn('Nie udało się wyświetlić profilu gracza.', error);
     }
   }
 
@@ -594,14 +699,18 @@ class FloatWarsApp {
   }
 
   async init() {
-    const session = this.accountManager.getSession();
-    if (session && session.login) {
-      this.lobbyManager.setNickname(session.login);
-    }
-    if (this.playerNickInput) {
-      this.playerNickInput.value = this.lobbyManager.profile.nick;
-    }
+    this.guestNick = this.lobbyManager.profile.nick;
+    this.guestFlag = this.lobbyManager.profile.flag;
     this.bindPlayerFlagEditor();
+    this.applyProfileSession();
+    if (this.accountManager.getSession()?.userId) {
+      this.accountManager.loadCloudProfile().then((result) => {
+        if (result.ok) {
+          this.applyProfileSession();
+          this.renderAccountState();
+        }
+      });
+    }
     this.bindSoundAndChangelog();
     this.bindReleaseNews();
     if (this.saveManager.isCloudMode()) {
@@ -1233,6 +1342,18 @@ class FloatWarsApp {
       name.className = 'player-slot-name';
       name.textContent = player.isLocal ? `${player.nick} (Ty)` : player.nick;
 
+      try {
+        const design = player.isLocal ? this.lobbyManager.profile.flag : this.online?.profileFlags?.get(player.id);
+        if (design) {
+          const flag = document.createElement('img');
+          flag.className = 'player-slot-flag';
+          flag.alt = '';
+          flag.src = playerFlagImageSource(design);
+          identity.appendChild(flag);
+        }
+      } catch {
+        // Nazwa gracza pozostaje widoczna.
+      }
       identity.append(name);
 
       const badge = document.createElement('span');
@@ -1607,7 +1728,7 @@ class FloatWarsApp {
       this.accountLoggedBadge.hidden = !session;
     }
     if (this.accountUserLabel) {
-      this.accountUserLabel.textContent = session ? `Konto: ${session.login}` : 'Tryb Gościa';
+      this.accountUserLabel.textContent = session ? `Konto: ${session.nickname || session.login}` : 'Tryb Gościa';
     }
     if (this.openAuthBtn) {
       this.openAuthBtn.hidden = Boolean(session);
@@ -1688,10 +1809,8 @@ class FloatWarsApp {
         return;
       }
 
-      if (res.session?.login) {
-        this.lobbyManager.setNickname(res.session.login);
-        if (this.playerNickInput) this.playerNickInput.value = this.lobbyManager.profile.nick;
-      }
+      if (res.session?.userId) await this.accountManager.loadCloudProfile();
+      this.applyProfileSession();
       this.renderAccountState();
       this.closeAuthModal();
     } finally {
@@ -1831,11 +1950,11 @@ class FloatWarsApp {
   syncOnlineRoom(lobby, data, localId) {
     if (this.online?.code !== data.code) {
       this.online?.close();
-      const session = this.accountManager.getSession();
+      const { nick, flag } = this.lobbyManager.profile;
       const room = new OnlineClient({
         code: data.code,
         hostId: data.host_id,
-        player: { id: localId, nick: session.login, flag: this.lobbyManager.profile.flag },
+        player: { id: localId, nick, flag: flag?.image ? null : flag },
         accountManager: this.accountManager,
         onPresence: (presence) => {
           if (this.online !== room || this.lobbyManager.getActiveLobby() !== lobby) return;
@@ -1873,7 +1992,46 @@ class FloatWarsApp {
     } else {
       this.online.roster = data.players;
     }
+    this.syncRoomFlags(this.online);
     return this.online;
+  }
+
+  async syncRoomFlags(room) {
+    if (room.loadingProfileFlags) return;
+    const versions = room.roster.map(({ id, flag_version }) => [id, flag_version ?? null]);
+    const key = JSON.stringify(versions);
+    if (room.profileFlagsKey === key) return;
+    try {
+      room.loadingProfileFlags = true;
+      const { ok, data } = versions.some(([, version]) => version)
+        ? await this.accountManager.profileRpc('fw_lobby_flags', { p_code: room.code })
+        : { ok: true, data: [] };
+      if (!ok || this.online !== room || !Array.isArray(data)) return;
+      room.profileFlags = new Map(data.map(({ id, flag }) => [id, normalizePlayerFlag(flag)]));
+      room.profileFlagsKey = key;
+      if (this.state === 'lobby') this.renderLobbyState();
+      if (this.onlineMatch) this.applyOnlineProfileFlags(room);
+    } catch (error) {
+      console.warn('Nie udało się wczytać flag pokoju.', error);
+    } finally {
+      room.loadingProfileFlags = false;
+    }
+  }
+
+  applyOnlineProfileFlags(room, manifest = room.manifest) {
+    try {
+      const flags = new Map();
+      for (const [index, player] of (manifest?.players ?? []).entries()) {
+        const flag = room.profileFlags?.get(player.id);
+        if (flag) flags.set(index + 1, flag);
+      }
+      this.renderer.onlineFlags = flags;
+      this.hud.onlineFlags = flags;
+      this.hud.sync(this.simulation, this.placementMode, true);
+      this.needsRender = true;
+    } catch (error) {
+      console.warn('Nie udało się wyświetlić flag pokoju.', error);
+    }
   }
 
   showOnlineProblem(message) {
@@ -1919,9 +2077,10 @@ class FloatWarsApp {
         return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
       }
       if (roster.length < 2) return this.showOnlineProblem('Poczekaj, aż drugi gracz dołączy do pokoju.');
-      const players = roster.map((player) => ({
-        ...player, flag: room.presence.get(player.id).values().next().value?.flag ?? null,
-      }));
+      const players = roster.map(({ id, nick }) => {
+        const visibleFlag = normalizePlayerFlag(room.presence.get(id).values().next().value?.flag);
+        return { id, nick, flag: visibleFlag?.image ? null : visibleFlag };
+      });
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
       await room.start({
         matchId: crypto.randomUUID(),
@@ -1990,8 +2149,7 @@ class FloatWarsApp {
     this.setAppState('running');
     this.hud.setMultiplayerSpeedVoting(false);
     this.renderer.syncTerritoryImageData(this.simulation);
-    this.hud.sync(this.simulation, this.placementMode, true);
-    this.needsRender = true;
+    this.applyOnlineProfileFlags(room, manifest);
     return this.simulation.getOnlineStateHash();
   }
 
@@ -2022,6 +2180,8 @@ class FloatWarsApp {
     if (room) this.rememberOnlineRoom(null);
     this.online = null;
     this.onlineMatch = false;
+    this.renderer.onlineFlags.clear();
+    this.hud.onlineFlags = null;
     this.onlineTicked = false;
     setLocalPlayerId();
     const code = this.cloudSaveRoomCode;
@@ -3168,14 +3328,17 @@ class FloatWarsApp {
 
     // Profil gracza
     this.playerNickInput?.addEventListener('input', () => {
-      const val = this.playerNickInput?.value || '';
+      if (this.playerNickInput.readOnly) return;
+      const val = this.playerNickInput.value || '';
       if (val.trim().length > 0) {
-        this.lobbyManager.setNickname(val);
+        this.guestNick = this.lobbyManager.setNickname(val);
       }
     });
 
     this.playerNickInput?.addEventListener('blur', () => {
-      const cleaned = this.lobbyManager.setNickname(this.playerNickInput?.value || '');
+      if (this.playerNickInput.readOnly) return;
+      const cleaned = this.lobbyManager.setNickname(this.playerNickInput.value || '');
+      this.guestNick = cleaned;
       if (this.playerNickInput) {
         this.playerNickInput.value = cleaned;
       }
@@ -3188,6 +3351,7 @@ class FloatWarsApp {
 
     this.logoutBtn?.addEventListener('click', () => {
       this.accountManager.logout();
+      this.applyProfileSession();
       this.renderAccountState();
     });
 

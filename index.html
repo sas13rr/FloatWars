@@ -119,9 +119,14 @@
 
             <details class="player-flag-editor">
               <summary>
-                <span>Moja flaga</span>
+                <span>👤 Profil</span>
                 <img id="player-flag-preview" width="36" height="24" alt="Podgląd flagi gracza" />
               </summary>
+              <p id="player-profile-mode" class="profile-help"></p>
+              <label class="profile-photo-label" for="player-flag-photo">Zdjęcie jako flaga
+                <input id="player-flag-photo" class="text-input" type="file" accept="image/*" />
+              </label>
+              <p class="profile-help">Przycinamy środek zdjęcia do 160 × 108 px. Zmień układ lub kolor, aby wrócić do flagi z paskami.</p>
               <div id="player-flag-controls" class="player-flag-controls">
                 <label for="player-flag-layout">Układ
                   <select id="player-flag-layout" class="text-input">
@@ -149,6 +154,19 @@
                   <select id="player-flag-color-3" class="text-input"></select>
                 </label>
               </div>
+              <button id="player-flag-save" type="button" class="account-action-btn profile-save-btn">Zapisz flagę</button>
+              <p id="player-flag-status" class="profile-help" role="status"></p>
+              <form id="profile-nickname-form" class="profile-nickname-form" hidden>
+                <label for="profile-nickname">Nowy nick
+                  <input id="profile-nickname" class="text-input" required minlength="3" maxlength="20" autocomplete="nickname" />
+                </label>
+                <label for="profile-password">Obecne hasło
+                  <input id="profile-password" class="text-input" type="password" required maxlength="64" autocomplete="current-password" />
+                </label>
+                <button type="submit" class="account-action-btn">Zmień nick</button>
+                <p class="profile-help">Do logowania używaj dotychczasowego loginu.</p>
+                <p id="profile-nickname-status" class="profile-help" role="status"></p>
+              </form>
             </details>
 
             <div class="menu-modes">
