@@ -168,10 +168,411 @@ export function drawCrownIcon25D(ctx, cx, cy, scale = 1) {
   ctx.restore();
 }
 
+export function getBuildingVariant(x, y) {
+  const hash = Math.imul(Math.floor(x) ^ 0x85ebca6b, 0x27d4eb2d) ^
+    Math.imul(Math.floor(y) ^ 0xc2b2ae35, 0x165667b1);
+  return (hash ^ (hash >>> 16)) & 3;
+}
+
+const CAPITAL_MODELS = Object.freeze({
+  budapest: 'budapest_parliament',
+  warsaw: 'warsaw_castle',
+  madrid: 'madrid_palace',
+  moscow: 'moscow_kremlin',
+});
+const FALLBACK_CAPITALS = ['fallback_keep', 'fallback_rotunda', 'fallback_palace', 'fallback_arcade'];
+
+export function getCapitalModelType(capital) {
+  const id = capital.landmarkId ?? capital.id;
+  const model = Object.hasOwn(CAPITAL_MODELS, id) ? CAPITAL_MODELS[id] : capital.modelType;
+  return model && model !== 'fortress_citadel' ? model : FALLBACK_CAPITALS[getBuildingVariant(capital.x, capital.y)];
+}
+
+const LIMESTONE = ['#e6d3ad', '#a88b65', '#f9e9c9'];
+const STONE = ['#b8cbd7', '#617988', '#e3edf3'];
+const BRICK = ['#aa5c50', '#653645', '#d28169'];
+const BARN = ['#dcb275', '#9d6242', '#f3c98d'];
+const CASTLE = ['#e6a976', '#ad6548', '#f6d2a4'];
+const SLATE_ROOF = ['#657c8d', '#2e4657'];
+const TILE_ROOF = ['#c87052', '#813d3b'];
+
+function modelPolygon(ctx, fill, points) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  for (let i = 1; i < points.length; i += 1) ctx.lineTo(...points[i]);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function modelBlock(ctx, x, y, w, h, depth, [front, side, top]) {
+  const eave = y - h;
+  ctx.fillStyle = front;
+  ctx.fillRect(x, eave, w, h);
+  modelPolygon(ctx, side, [[x + w, y], [x + w + depth, y - depth * 0.6],
+    [x + w + depth, eave - depth * 0.6], [x + w, eave]]);
+  modelPolygon(ctx, top, [[x, eave], [x + w, eave],
+    [x + w + depth, eave - depth * 0.6], [x + depth, eave - depth * 0.6]]);
+}
+
+function modelRoof(ctx, x, y, w, h, [front, side]) {
+  const middle = x + w * 0.52;
+  modelPolygon(ctx, side, [[middle, y - h], [x + w + 1.5, y - 0.8], [x + w, y], [middle, y]]);
+  modelPolygon(ctx, front, [[x - 0.4, y], [middle, y - h], [x + w, y]]);
+}
+
+function modelDome(ctx, x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(x, y, w, h, 0, Math.PI, 2 * Math.PI);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#fff6cb';
+  ctx.fillRect(x - w * 0.43, y - h * 0.7, Math.max(0.35, w * 0.18), h * 0.6);
+}
+
+function modelWindows(ctx, left, right, y, step = 1.65, color = '#2c4150') {
+  ctx.fillStyle = color;
+  for (let x = left; x <= right; x += step) ctx.fillRect(x, y, 0.68, 1.1);
+}
+
+function modelLine(ctx, color, width, points) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  for (let i = 1; i < points.length; i += 1) ctx.lineTo(...points[i]);
+  ctx.stroke();
+}
+
+function modelBattlements(ctx, left, right, top, color) {
+  ctx.fillStyle = color;
+  for (let x = left; x < right; x += 2) ctx.fillRect(x, top, 1.1, 1.15);
+}
+
+function modelLocal(ctx, cx, cy, u, draw) {
+  ctx.save();
+  try {
+    ctx.translate(cx, cy);
+    ctx.scale(u, u);
+    draw();
+  } catch (error) {
+    console.error('Nie udało się narysować modelu budynku.', error);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function drawCapitalArchitecture(ctx, cx, cy, u, model) {
+  let height;
+  modelLocal(ctx, cx, cy, u, () => {
+    switch (model) {
+      case 'eiffel':
+        for (const side of [-1, 1]) {
+          const leg = [[side * 5.85, 0], [side * 2.85, -5.9], [side * 1.62, -10.3], [0, -17.6]];
+          modelLine(ctx, '#51414a', 1.8, leg);
+          modelLine(ctx, '#d7a073', 0.8, leg);
+        }
+        modelLine(ctx, '#ecc08c', 0.8, [[-3.85, -2.3], [-2.7, -4.1], [0, -4.9], [2.7, -4.1], [3.85, -2.3]]);
+        for (const [y, w] of [[-5.8, 7.7], [-10.2, 4.65], [-14.75, 2.25]]) {
+          modelBlock(ctx, -w / 2, y + 0.6, w, 0.8, 0.6, LIMESTONE);
+          modelLine(ctx, '#b9886c', 0.55, [[-w * 0.36, y + 0.9], [w * 0.23, y + 2.55]]);
+        }
+        height = 17.6;
+        break;
+      case 'big_ben':
+        modelBlock(ctx, -6.4, 0, 9.3, 3.8, 1.3, LIMESTONE);
+        modelWindows(ctx, -5.25, 1.9, -2.5);
+        modelBlock(ctx, -2.65, 0, 5, 12.35, 0.95, LIMESTONE);
+        modelWindows(ctx, -1.65, 1.5, -6.2, 1.3);
+        modelBlock(ctx, -3.1, -8.65, 5.95, 4.1, 0.7, CASTLE);
+        ctx.beginPath();
+        ctx.arc(-0.15, -10.65, 1.45, 0, 2 * Math.PI);
+        ctx.fillStyle = '#fff5c9';
+        ctx.fill();
+        modelLine(ctx, '#344255', 0.38, [[-0.15, -11.68], [-0.15, -10.65], [0.62, -10.4]]);
+        modelRoof(ctx, -3.1, -12.75, 5.95, 3.65, SLATE_ROOF);
+        modelLine(ctx, '#e6c376', 0.44, [[0, -16.3], [0, -17.45]]);
+        height = 17.45;
+        break;
+      case 'colosseum':
+        for (const [y, w, color] of [[-1.6, 8.15, '#a48162'], [-3.6, 7.9, '#d6ac7d'], [-6.4, 7.55, '#f1d0a1']]) {
+          ctx.beginPath();
+          ctx.ellipse(0, y, w, 3, 0, 0, 2 * Math.PI);
+          ctx.fillStyle = color;
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.ellipse(0, -6.84, 5.8, 1.55, 0, 0, 2 * Math.PI);
+        ctx.fillStyle = '#695f59';
+        ctx.fill();
+        for (const x of [-6.15, -4.1, -2.05, 0, 2.05, 4.1, 6.15]) {
+          const inset = Math.abs(x) * 0.23;
+          for (const y of [-1.25, -4.02]) {
+            modelDome(ctx, x, y - inset, 0.54, 0.76, '#5c4a49');
+            ctx.fillStyle = '#5c4a49';
+            ctx.fillRect(x - 0.52, y - inset, 1.04, 1.12);
+          }
+        }
+        height = 9.4;
+        break;
+      case 'brandenburg':
+        modelBlock(ctx, -7, 0, 13.7, 1.3, 1.5, STONE);
+        for (const x of [-5.7, -3.55, -1.4, 0.75, 2.9, 5.05]) {
+          modelBlock(ctx, x, -1, 0.96, 5.5, 0.48, LIMESTONE);
+        }
+        modelBlock(ctx, -7.05, -6.4, 13.65, 2.55, 1.65, LIMESTONE);
+        modelBlock(ctx, -2.8, -8.8, 5.25, 1.15, 0.7, STONE);
+        modelPolygon(ctx, '#538784', [[-2.65, -9.75], [-2.45, -11.2], [-1.5, -10.6], [-0.6, -11.85],
+          [0.9, -10.85], [1.65, -11.45], [2.75, -9.75]]);
+        height = 12;
+        break;
+      case 'parthenon':
+        modelBlock(ctx, -7.4, 0, 14.15, 1.25, 2, LIMESTONE);
+        modelBlock(ctx, -6.6, -1, 11.9, 0.85, 1.9, STONE);
+        modelBlock(ctx, -4.9, -1.8, 9.25, 4.7, 2.2, ['#85766a', '#5a585b', '#a69b83']);
+        for (const x of [-6.15, -4.2, -2.25, -0.3, 1.65, 3.6, 5.55]) {
+          modelBlock(ctx, x, -1.75, 0.83, 4.95, 0.4, LIMESTONE);
+        }
+        modelBlock(ctx, -6.75, -6.7, 13.4, 1.2, 1.7, LIMESTONE);
+        modelRoof(ctx, -6.9, -7.75, 13.75, 2.45, ['#ead5aa', '#b09a78']);
+        height = 10.2;
+        break;
+      case 'hagia_sophia':
+        for (const [x, h] of [[-7.9, 13.1], [5.55, 13.25], [-6.6, 9.9], [7, 10.4]]) {
+          modelBlock(ctx, x, 0, 0.98, h, 0.35, CASTLE);
+          modelRoof(ctx, x - 0.16, -h, 1.4, 1.4, SLATE_ROOF);
+        }
+        modelBlock(ctx, -5.7, 0, 10.9, 4.8, 1.6, CASTLE);
+        modelBlock(ctx, -3.9, -3.5, 7.1, 3.1, 1.4, CASTLE);
+        modelDome(ctx, 0.2, -6.7, 4.2, 3.4, '#a4bfbc');
+        modelDome(ctx, -4.6, -4.72, 1.9, 1.8, '#7b9697');
+        modelDome(ctx, 4.55, -4.65, 1.85, 1.9, '#7b9697');
+        modelWindows(ctx, -3.1, 3.6, -3.5);
+        height = 14.65;
+        break;
+      case 'pyramids':
+        for (const [x, y, w, h] of [[-4.9, -1.4, 3.75, 5.8], [2.65, -1.6, 4.8, 7.2], [-1.6, 0, 5.8, 9.4]]) {
+          modelPolygon(ctx, '#e7bf73', [[x - w, y], [x, y - h], [x + w * 0.19, y + 1.2]]);
+          modelPolygon(ctx, '#9d7347', [[x, y - h], [x + w, y - 0.75], [x + w * 0.19, y + 1.2]]);
+          modelLine(ctx, '#f5d992', 0.48, [[x - w * 0.72, y - h * 0.25], [x + w * 0.14, y - h * 0.21]]);
+        }
+        height = 9.4;
+        break;
+      case 'budapest_parliament':
+        modelBlock(ctx, -8, 0, 15, 5, 1.5, LIMESTONE);
+        modelRoof(ctx, -8, -5, 15, 2.6, TILE_ROOF);
+        modelWindows(ctx, -7, 6, -3.4, 1.2);
+        for (const x of [-7, -4.5, 3.5, 6]) {
+          modelBlock(ctx, x, -1.5, 1.1, 6.7, 0.45, LIMESTONE);
+          modelRoof(ctx, x - 0.25, -8, 1.6, 3, SLATE_ROOF);
+        }
+        modelBlock(ctx, -2.7, -1, 5.3, 8.6, 0.65, LIMESTONE);
+        modelDome(ctx, 0, -9.5, 3.2, 4.1, '#994c49');
+        modelWindows(ctx, -1.9, 1.6, -8.7, 1.05);
+        ctx.fillStyle = '#f6d897';
+        ctx.fillRect(-0.2, -15.1, 0.38, 1.6);
+        height = 15.1;
+        break;
+      case 'warsaw_castle':
+        modelBlock(ctx, -7.5, 0, 14, 5.5, 2, CASTLE);
+        modelRoof(ctx, -8, -5.3, 15, 2.8, TILE_ROOF);
+        modelWindows(ctx, -6.6, 5.9, -4.3);
+        modelWindows(ctx, -6.6, 5.9, -2.4);
+        modelBlock(ctx, -1.65, 0, 3.3, 10.1, 0.65, LIMESTONE);
+        modelRoof(ctx, -2, -10.1, 4, 2.1, ['#62998b', '#396d65']);
+        modelDome(ctx, 0, -12.1, 0.85, 1.85, '#427a6f');
+        ctx.fillStyle = '#334952';
+        ctx.fillRect(-0.6, -8.65, 1.2, 1.2);
+        ctx.fillRect(-0.6, -2.35, 1.2, 2.35);
+        height = 14;
+        break;
+      case 'madrid_palace':
+        modelBlock(ctx, -8, 0, 15.2, 6.7, 2.2, STONE);
+        modelBlock(ctx, -8.3, -6.2, 15.8, 0.9, 2.25, LIMESTONE);
+        for (const x of [-7.8, -2.45, 5.3]) {
+          const w = x === -2.45 ? 4.5 : 2;
+          modelBlock(ctx, x, 0, w, 7.3, 1, LIMESTONE);
+          modelRoof(ctx, x - 0.25, -7.3, w + 0.5, 1.5, SLATE_ROOF);
+        }
+        for (const y of [-5.4, -3.6, -1.8]) modelWindows(ctx, -7.2, 6.5, y, 1.56);
+        ctx.fillStyle = '#547080';
+        ctx.fillRect(-0.65, -2.4, 1.3, 2.4);
+        height = 9;
+        break;
+      case 'moscow_kremlin':
+        modelBlock(ctx, -8, 0, 15, 3.5, 2, BRICK);
+        modelBattlements(ctx, -8, 7, -4.35, '#d78064');
+        for (const [x, h] of [[-6.9, 7.5], [-1.6, 10.1], [4.1, 6.8]]) {
+          modelBlock(ctx, x, -0.5, 2.9, h, 1, BRICK);
+          modelBlock(ctx, x - 0.2, -h + 0.2, 3.3, 0.7, 1, LIMESTONE);
+          modelDome(ctx, x + 1.35, -h - 0.55, 1.9, 2.35, x < -5 ? '#ceaa51' : '#528b73');
+          modelRoof(ctx, x + 0.8, -h - 2.05, 1.15, 1.65, ['#f3d37e', '#99733b']);
+          modelWindows(ctx, x + 1.05, x + 1.1, -h + 2.05);
+        }
+        height = 14;
+        break;
+      case 'fallback_keep':
+        modelBlock(ctx, -6.4, 0, 12, 4.5, 1.7, STONE);
+        modelBattlements(ctx, -6.4, 5.5, -5.5, STONE[2]);
+        modelBlock(ctx, -2.8, -1.5, 4.9, 7, 1.4, STONE);
+        modelRoof(ctx, -3, -8.5, 5.7, 3.2, SLATE_ROOF);
+        modelWindows(ctx, -1.6, 1.3, -6);
+        height = 12;
+        break;
+      case 'fallback_rotunda':
+        modelBlock(ctx, -6, 0, 11, 5.5, 1.7, LIMESTONE);
+        modelDome(ctx, 0.3, -5.7, 5.6, 4.4, '#607f9c');
+        modelWindows(ctx, -4.7, 4, -3.5);
+        modelBlock(ctx, -1.8, 0, 3.2, 3.3, 0.65, STONE);
+        height = 11;
+        break;
+      case 'fallback_palace':
+        modelBlock(ctx, -7, 0, 13, 5.2, 1.5, CASTLE);
+        modelWindows(ctx, -5.6, 4.8, -3.75);
+        modelBlock(ctx, -2.9, -0.9, 5, 6.7, 1, LIMESTONE);
+        modelRoof(ctx, -3.35, -7.4, 5.9, 3.05, TILE_ROOF);
+        height = 11;
+        break;
+      case 'fallback_arcade':
+        modelBlock(ctx, -6.6, 0, 12.4, 5.8, 1.5, LIMESTONE);
+        modelRoof(ctx, -7, -5.65, 13.3, 2.85, SLATE_ROOF);
+        for (const x of [-4.6, -1.3, 2]) {
+          modelDome(ctx, x + 0.72, -2.5, 0.8, 0.92, '#455666');
+          ctx.fillStyle = '#455666';
+          ctx.fillRect(x, -2.6, 1.52, 2.6);
+        }
+        height = 9;
+        break;
+    }
+  });
+  return height;
+}
+
+const REGIONAL_CAPITAL_MODELS = new Set([
+  ...Object.values(CAPITAL_MODELS), ...FALLBACK_CAPITALS,
+  'eiffel', 'big_ben', 'colosseum', 'brandenburg', 'parthenon', 'hagia_sophia', 'pyramids',
+]);
+
+const CITY_HOUSES = [
+  [[-5, 3.9, 4.2], [-0.8, 4.2, 7.2], [3.2, 2.7, 4.8]],
+  [[-6, 3.2, 7.3], [-2.7, 4.1, 4.7], [1.65, 4.1, 6]],
+  [[-5.8, 5.6, 6.2], [0.2, 3.25, 4.1], [3.7, 2.35, 7.65]],
+];
+
+function drawCityArchitecture(ctx, variant, ownerColor) {
+  for (const [x, w, h] of CITY_HOUSES[variant - 1]) {
+    modelBlock(ctx, x, 0, w, h, 0.95, LIMESTONE);
+    modelRoof(ctx, x, -h, w, variant === 2 ? 1.4 : 2.35, TILE_ROOF);
+    modelWindows(ctx, x + 0.65, x + w - 0.55, -h + 1.35);
+    ctx.fillStyle = ownerColor;
+    ctx.fillRect(x + 0.4, -1.3, w - 0.65, 0.55);
+  }
+}
+
+function drawFarmArchitecture(ctx, variant, ownerColor, level) {
+  ctx.fillStyle = '#815735';
+  ctx.fillRect(-7.5, -3.2, 15, 3.9);
+  ctx.fillStyle = '#ecc273';
+  for (let row = 0; row <= level; row += 1) ctx.fillRect(-6 + row * 3.4, -2.5, 1.5, 2.65);
+  const x = variant === 2 ? 0.6 : -6.6;
+  const w = variant === 3 ? 5.4 : 6.0;
+  modelBlock(ctx, x, -2.5, w, 4.5, 1, BARN);
+  modelRoof(ctx, x, -7, w, variant === 1 ? 2.8 : 2.1, TILE_ROOF);
+  ctx.fillStyle = ownerColor;
+  ctx.fillRect(x + 1.2, -5.6, 1.4, 2.1);
+  if (level < 2) return;
+  const siloX = variant === 2 ? -4.6 : 3.8;
+  modelDome(ctx, siloX, -7.2, 1.35, 1.3, '#c6d3cf');
+  modelBlock(ctx, siloX - 1.18, -2.45, 2.25, 4.75, 0.42, STONE);
+  if (variant === 3 && level === 3) {
+    modelDome(ctx, siloX - 2.55, -6.15, 1, 1, '#c6d3cf');
+    modelBlock(ctx, siloX - 3.5, -2.5, 1.75, 3.65, 0.4, STONE);
+  }
+}
+
+function drawFactoryArchitecture(ctx, variant, ownerColor, animTimeSec) {
+  const stack = variant === 1 ? -5.35 : 3.5;
+  modelBlock(ctx, stack, -3.6, 1.9, 7.9, 0.55, STONE);
+  if (variant > 1) modelBlock(ctx, stack - 2.8, -3.2, 1.4, variant === 2 ? 6.9 : 8.85, 0.55, BRICK);
+  modelBlock(ctx, -6, 0, 11.6, 4.5, 1.2, BRICK);
+  if (variant === 3) {
+    for (const x of [-6.2, -2.3, 1.6]) modelRoof(ctx, x, -4.55, 4.2, 1.95, SLATE_ROOF);
+  } else {
+    modelBlock(ctx, -6.3, -4.1, 12.15, 0.8, 1.15, STONE);
+    if (variant === 2) modelRoof(ctx, -6.15, -4.8, 12.0, 1.9, SLATE_ROOF);
+  }
+  modelWindows(ctx, -4.9, 4.8, -3.25, variant === 1 ? 2.7 : 1.75, '#ffdc85');
+  ctx.fillStyle = ownerColor;
+  ctx.fillRect(-5.65, -1.45, 10.7, 0.65);
+  const lift = (animTimeSec * 1.25) % 2;
+  ctx.fillStyle = 'rgba(204, 218, 228, 0.32)';
+  ctx.fillRect(stack + 0.75 + lift, -12.2 - lift, 1.35 + lift * 0.5, 0.95);
+}
+
+function drawFortArchitecture(ctx, variant, ownerColor) {
+  modelBlock(ctx, -6, 0, 11.4, 3.6, 1.1, STONE);
+  if (variant === 1) {
+    modelBlock(ctx, -3.45, -1, 6.3, 6.5, 0.9, STONE);
+    ctx.fillStyle = '#e3edf3';
+    ctx.beginPath();
+    ctx.ellipse(-0.2, -7.35, 3.5, 1.4, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    modelBattlements(ctx, -3.5, 3.15, -8.85, STONE[2]);
+    modelWindows(ctx, -2.4, 2.3, -6.05, 2);
+  } else if (variant === 2) {
+    for (const x of [-5.7, 2]) {
+      modelBlock(ctx, x, -0.8, 3.35, 7.15, 0.55, STONE);
+      modelBattlements(ctx, x - 0.1, x + 3.2, -9, STONE[2]);
+      modelWindows(ctx, x + 0.8, x + 2.5, -6.75);
+    }
+  } else {
+    modelBlock(ctx, -4.75, -1.1, 8.9, 5.1, 1.2, STONE);
+    modelBlock(ctx, -3.55, -5.1, 6.1, 2.9, 0.8, STONE);
+    modelBattlements(ctx, -3.65, 2.65, -9.2, STONE[2]);
+    modelWindows(ctx, -2.6, 2.6, -6.9);
+  }
+  ctx.fillStyle = ownerColor;
+  ctx.fillRect(-1.9, -2.05, 3.8, 0.98);
+}
+
+function drawPortArchitecture(ctx, variant, ownerColor) {
+  modelBlock(ctx, -6.35, 0, 12.25, 2, 1.1, STONE);
+  modelBlock(ctx, 2.6, 1.2, 4.25, 1.25, 1.05, BARN);
+  modelBlock(ctx, -6.25, -1.7, variant === 3 ? 4.25 : 5.5, 3.6, 1, STONE);
+  if (variant !== 1) modelRoof(ctx, -6.3, -5.3, 5.05, 1.55, SLATE_ROOF);
+  modelWindows(ctx, -5.25, -2.9, -3.4, 1.65, '#ffd88a');
+  const craneX = variant === 2 ? 0.6 : 1.55;
+  ctx.strokeStyle = '#e9b653';
+  ctx.lineWidth = 0.95;
+  ctx.beginPath();
+  ctx.moveTo(craneX, -1.7);
+  ctx.lineTo(craneX, -9.2);
+  ctx.lineTo(variant === 1 ? 4.75 : 6.35, variant === 1 ? -10.75 : -9.2);
+  ctx.stroke();
+  if (variant === 2) {
+    ctx.beginPath();
+    ctx.moveTo(3.35, -1.7);
+    ctx.lineTo(3.35, -5.5);
+    ctx.lineTo(0.7, -6.8);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#d9e7f2';
+  ctx.fillRect(4.5, -9.1, 0.38, 3.6);
+  modelBlock(ctx, variant === 3 ? 0.85 : 3.35, -3.2, 2.3, 2.3, 0.55, [ownerColor, '#385675', '#a3c4d2']);
+}
+
 /**
  * Mniejsza zabudowa miejska 2.5D dla zwykłego miasta gracza (wyraźnie odróżniona od Stolicy).
  */
-export function drawPlayerCity25D(ctx, cx, cy, u, ownerColor = '#3b82f6', animTimeSec = 0, isHovered = false) {
+export function drawPlayerCity25D(ctx, cx, cy, u, ownerColor = '#3b82f6', animTimeSec = 0, isHovered = false, variant = 0) {
+  if (variant) {
+    drawStonePlinth(ctx, cx, cy, u, 5.2, false);
+    modelLocal(ctx, cx, cy, u, () => drawCityArchitecture(ctx, variant, ownerColor));
+    drawAnimatedPennant(ctx, Math.round(cx + 5 * u), Math.round(cy - 1 * u), Math.max(1, u * 0.72), ownerColor, animTimeSec);
+    return 11;
+  }
+
   const px = (dx, dy, w, h, color) => {
     ctx.fillStyle = color;
     ctx.fillRect(
@@ -281,7 +682,14 @@ export function drawGrandCity25D(ctx, cx, cy, u, ownerColor = '#3b82f6', animTim
 /**
  * Fort obronny 2.5D (kamienny bastion z blankami i wieżą artyleryjską).
  */
-export function drawFort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec = 0, isHovered = false) {
+export function drawFort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec = 0, isHovered = false, variant = 0) {
+  if (variant) {
+    drawStonePlinth(ctx, cx, cy, u, 5.6, false);
+    modelLocal(ctx, cx, cy, u, () => drawFortArchitecture(ctx, variant, ownerColor));
+    drawAnimatedPennant(ctx, Math.round(cx + 5 * u), Math.round(cy - 1 * u), Math.max(1, u * 0.72), ownerColor, animTimeSec);
+    return 11;
+  }
+
   const px = (dx, dy, w, h, color) => {
     ctx.fillStyle = color;
     ctx.fillRect(
@@ -402,7 +810,14 @@ export function drawMilitaryBase25D(ctx, cx, cy, u, ownerColor, animTimeSec) {
  * Port morski 2.5D FloatWars (kamienno-drewniane nabrzeże, magazyn portowy z oknem,
  * dźwig przeładunkowy z wysięgnikiem, boja nawigacyjna oraz chorągiewka właściciela).
  */
-export function drawPort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec = 0, isHovered = false) {
+export function drawPort25D(ctx, cx, cy, u, ownerColor = '#38bdf8', animTimeSec = 0, isHovered = false, variant = 0) {
+  if (variant) {
+    drawStonePlinth(ctx, cx, cy, u, 5.8, false);
+    modelLocal(ctx, cx, cy, u, () => drawPortArchitecture(ctx, variant, ownerColor));
+    drawAnimatedPennant(ctx, Math.round(cx + 5 * u), Math.round(cy - 1 * u), Math.max(1, u * 0.72), ownerColor, animTimeSec);
+    return 11;
+  }
+
   const px = (dx, dy, w, h, color) => {
     ctx.fillStyle = color;
     ctx.fillRect(
@@ -520,7 +935,13 @@ export function drawRadar25D(ctx, cx, cy, u, ownerColor) {
   }
 }
 
-export function drawFarm25D(ctx, cx, cy, u, level, ownerColor) {
+export function drawFarm25D(ctx, cx, cy, u, level, ownerColor, variant = 0) {
+  if (variant) {
+    drawStonePlinth(ctx, cx, cy, u, 8, false);
+    modelLocal(ctx, cx, cy, u, () => drawFarmArchitecture(ctx, variant, ownerColor, level));
+    return;
+  }
+
   ctx.save();
   try {
     drawStonePlinth(ctx, cx, cy, u, 8, false);
@@ -563,7 +984,14 @@ export function drawFarm25D(ctx, cx, cy, u, level, ownerColor) {
  * Fabryka 2.5D FloatWars (hala przemysłowa z dachem szedowym, rozświetlonymi oknami,
  * dwoma kominami i subtelnym animowanym dymkiem).
  */
-export function drawFactory25D(ctx, cx, cy, u, ownerColor = '#f0b443', animTimeSec = 0, isHovered = false) {
+export function drawFactory25D(ctx, cx, cy, u, ownerColor = '#f0b443', animTimeSec = 0, isHovered = false, variant = 0) {
+  if (variant) {
+    drawStonePlinth(ctx, cx, cy, u, 5.8, false);
+    modelLocal(ctx, cx, cy, u, () => drawFactoryArchitecture(ctx, variant, ownerColor, animTimeSec));
+    drawAnimatedPennant(ctx, Math.round(cx + 5 * u), Math.round(cy - 1 * u), Math.max(1, u * 0.72), ownerColor, animTimeSec);
+    return 11;
+  }
+
   const px = (dx, dy, w, h, color) => {
     ctx.fillStyle = color;
     ctx.fillRect(
@@ -824,7 +1252,9 @@ export function drawLandmark25D(ctx, cx, cy, u, modelType, isHovered = false, op
 
   drawStonePlinth(ctx, cx, cy, u, isPlayerCapital ? 7.8 : 6.8, isPlayerCapital);
 
-  const heightUnits = drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered);
+  const heightUnits = (REGIONAL_CAPITAL_MODELS.has(modelType)
+    ? drawCapitalArchitecture(ctx, cx, cy, u, modelType) : undefined) ??
+    drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered);
 
   // Pulsujące czerwone światełko na iglicach wysokich wież
   if (TALL_BEACON_MODELS.has(modelType)) {
@@ -876,54 +1306,7 @@ function drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered = false) {
   const hi = isHovered ? '#fff4c2' : null;
 
   switch (modelType) {
-    case 'eiffel': {
-      // Wieża Eiffla (Paryż)
-      drawShadow(10, 4);
-      px(-5, -2, 10, 4, outline);
-      px(-4, -1, 3, 2, '#9a7e64');
-      px(1, -1, 3, 2, '#695341');
-      // Łuk dolny + 1. piętro
-      px(-4, -5, 8, 3, outline);
-      px(-3, -4, 2, 2, '#b89b7f');
-      px(1, -4, 2, 2, '#7d6551');
-      px(-3, -5, 6, 1, hi || '#d9bfa3');
-      // 2. piętro + zwężający się trzon
-      px(-3, -9, 6, 4, outline);
-      px(-2, -8, 2, 3, '#c4a688');
-      px(0, -8, 2, 3, '#7b6450');
-      px(-2, -9, 4, 1, hi || '#e5cba9');
-      // Iglica
-      px(-2, -14, 4, 5, outline);
-      px(-1, -13, 1, 4, '#d9bfa3');
-      px(0, -13, 1, 4, '#886f59');
-      px(-1, -17, 2, 3, outline);
-      px(0, -17, 1, 3, '#f0b443');
-      return 17;
-    }
 
-    case 'big_ben': {
-      // Big Ben (Londyn)
-      drawShadow(9, 4);
-      px(-4, -2, 8, 4, outline);
-      px(-3, -1, 3, 2, '#d8c59e');
-      px(0, -1, 3, 2, '#8b7a5a');
-      // Trzon wieży
-      px(-3, -10, 6, 9, outline);
-      px(-2, -9, 2, 8, '#e3d1a9');
-      px(0, -9, 2, 8, '#9b8763');
-      // Tarcza zegara
-      px(-2, -9, 3, 3, hi || '#fffaf0');
-      px(-1, -8, 1, 1, '#1a2634');
-      // Ciemny gotycki dach + złota iglica
-      px(-3, -12, 6, 2, outline);
-      px(-2, -12, 2, 2, '#3d5061');
-      px(0, -12, 2, 2, '#24323f');
-      px(-2, -15, 4, 3, outline);
-      px(-1, -14, 1, 2, '#4b6175');
-      px(0, -14, 1, 2, '#2a3947');
-      px(0, -17, 1, 2, '#f0b443');
-      return 17;
-    }
 
     case 'pkin': {
       // Pałac Kultury i Nauki (Warszawa)
@@ -949,73 +1332,8 @@ function drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered = false) {
       return 17;
     }
 
-    case 'brandenburg': {
-      // Brama Brandenburska (Berlin)
-      drawShadow(8, 3);
-      px(-6, -2, 12, 4, outline);
-      px(-5, -1, 10, 2, '#b9ab92');
-      // Kolumnada
-      px(-6, -8, 12, 6, outline);
-      px(-5, -7, 1, 5, '#e8dcc4');
-      px(-3, -7, 1, 5, '#e8dcc4');
-      px(-1, -7, 1, 5, '#e8dcc4');
-      px(1, -7, 1, 5, '#c8baa0');
-      px(3, -7, 1, 5, '#a89a82');
-      px(4, -7, 1, 5, '#8c7e68');
-      // Belkowanie + attyka
-      px(-6, -10, 12, 3, outline);
-      px(-5, -9, 6, 2, hi || '#f2e7d0');
-      px(1, -9, 4, 2, '#b3a388');
-      // Kwadryga z brązu na szczycie
-      px(-2, -12, 4, 2, outline);
-      px(-1, -12, 2, 2, '#5a9484');
-      px(0, -13, 1, 1, '#f0b443');
-      return 13;
-    }
 
-    case 'colosseum': {
-      // Koloseum (Rzym)
-      drawShadow(9, 4);
-      px(-6, -3, 12, 5, outline);
-      px(-5, -2, 6, 3, '#e2d1b3');
-      px(1, -2, 4, 3, '#9a896e');
-      // Piętro łuków
-      px(-6, -7, 12, 4, outline);
-      px(-5, -6, 6, 3, '#ead9bc');
-      px(1, -6, 4, 3, '#a49276');
-      // Charakterystyczne ciemne arkady
-      px(-4, -5, 1, 2, '#2c2924');
-      px(-2, -5, 1, 2, '#2c2924');
-      px(0, -5, 1, 2, '#2c2924');
-      px(2, -5, 1, 2, '#2c2924');
-      // Wyższa połówka korony muru
-      px(-5, -9, 7, 2, outline);
-      px(-4, -8, 5, 1, hi || '#f7ead0');
-      return 10;
-    }
 
-    case 'pyramids': {
-      // Piramidy w Gizie (Kair)
-      drawShadow(9, 4);
-      // Mniejsza piramida w tle z prawej
-      px(1, -5, 6, 6, outline);
-      px(2, -4, 2, 4, '#d9b574');
-      px(4, -4, 2, 4, '#9a7841');
-      px(3, -6, 2, 2, '#ebd094');
-      // Wielka Piramida (schodkowa bryła 2.5D)
-      px(-6, -2, 10, 4, outline);
-      px(-5, -1, 4, 2, '#ecc881');
-      px(-1, -1, 4, 2, '#a88446');
-      px(-5, -5, 8, 3, outline);
-      px(-4, -4, 3, 2, '#f0d08d');
-      px(-1, -4, 3, 2, '#b08b4c');
-      px(-4, -8, 6, 3, outline);
-      px(-3, -7, 2, 2, '#f5da9c');
-      px(-1, -7, 2, 2, '#b89352');
-      px(-2, -10, 3, 2, outline);
-      px(-1, -10, 1, 2, hi || '#fff0c2');
-      return 11;
-    }
 
     case 'burj_khalifa': {
       // Burdż Chalifa (Dubaj) / Taipei 101
@@ -1140,27 +1458,6 @@ function drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered = false) {
       return 13;
     }
 
-    case 'hagia_sophia': {
-      // Hagia Sophia z minaretami (Stambuł, Ankara)
-      drawShadow(9, 4);
-      px(-6, -4, 12, 6, outline);
-      px(-5, -3, 6, 4, '#dfad86');
-      px(1, -3, 4, 4, '#9b6f4e');
-      // Dwa smukłe minarety
-      px(-6, -12, 2, 8, outline);
-      px(-5, -11, 1, 7, '#f0dfd0');
-      px(-5, -13, 1, 2, '#4a6073');
-      px(4, -12, 2, 8, outline);
-      px(4, -11, 1, 7, '#b5a292');
-      px(4, -13, 1, 2, '#354757');
-      // Wielka centralna kopuła
-      px(-4, -9, 8, 5, outline);
-      px(-3, -8, 3, 4, hi || '#c98863');
-      px(0, -8, 3, 4, '#8a593d');
-      px(-2, -10, 4, 1, '#e6ab86');
-      px(0, -12, 1, 2, '#f0b443');
-      return 13;
-    }
 
     case 'saint_basil': {
       // Sobór Wasyla Błogosławionego (Moskwa)
@@ -1201,24 +1498,6 @@ function drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered = false) {
       return 11;
     }
 
-    case 'parthenon': {
-      // Partenon / antyczna świątynia (Ateny, Petra, Akropol)
-      drawShadow(8, 3);
-      px(-6, -2, 12, 4, outline);
-      px(-5, -1, 10, 2, '#ddd6c7');
-      px(-5, -7, 10, 5, outline);
-      px(-4, -6, 1, 4, '#f5efe2');
-      px(-2, -6, 1, 4, '#f5efe2');
-      px(0, -6, 1, 4, '#e2dac9');
-      px(2, -6, 1, 4, '#c7beac');
-      px(4, -6, 1, 4, '#aba18f');
-      // Tympanon trójkątny
-      px(-6, -9, 12, 2, outline);
-      px(-5, -8, 10, 1, hi || '#fffaf0');
-      px(-4, -10, 8, 1, '#efe7d6');
-      px(-2, -11, 4, 1, '#ffffff');
-      return 12;
-    }
 
     case 'cathedral_modern': {
       // Katedra w Brasílii

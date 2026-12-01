@@ -143,10 +143,22 @@ const RESOURCE_GUARD_DEFENSE = 1.35;
 const RESOURCE_CAPTURE_BOUNTY = 300;
 const RESOURCE_GUARD_NAMES = { coal: 'Kopalnia Węgla', oil: 'Szyb Naftowy', gold: 'Kopalnia Złota' };
 const TERRAIN_COMBAT = Object.freeze({
-  [TERRAIN.HIGHLAND]: { speed: 0.80, loss: 1.20, mag: 1.4 },
-  [TERRAIN.MOUNTAIN]: { speed: 0.55, loss: 1.60, mag: 2.0 },
-  [TERRAIN.PEAK]: { speed: 0.35, loss: 2.25, mag: 2.8 },
+  [TERRAIN.HIGHLAND]: { speed: 0.60, loss: 1.40, mag: 1.6 },
+  [TERRAIN.MOUNTAIN]: { speed: 0.24, loss: 2.00, mag: 2.4 },
+  [TERRAIN.PEAK]: { speed: 0.19, loss: 2.70, mag: 3.2 },
 });
+const MAX_FRONT_MOMENTUM = 3.8;
+const MAX_FRONT_VISITS_PER_TICK = 96;
+const MAX_FRONT_CAPTURES_PER_TICK = 64;
+
+function getFrontMomentum(troops, attackPower, defender, defensePower) {
+  const defense = defender ? Math.max(40, defender.soldiers * defensePower) : 150;
+  const advantage = Math.max(0, troops * attackPower / defense - 1);
+  const momentum = 1 + 2.6 * advantage / (advantage + 2);
+  const depletedBelow = defender ? Math.max(16, Math.min(120, defender.maxSoldiers * 0.025 || 16)) : 0;
+  const depletion = defender ? Math.max(0, 1 - defender.soldiers / depletedBelow) : 0;
+  return Math.min(MAX_FRONT_MOMENTUM, momentum + 0.6 * depletion * advantage / (advantage + 1));
+}
 const DEFAULT_MATCH_SEED = 2026;
 export const GAME_ERROR_MESSAGE = 'Błąd – gra działa dalej';
 export const GAME_ERROR_TOAST_MS = 3500;
@@ -5193,16 +5205,22 @@ export class GameSimulation {
       );
       const defenderIsTraitor = attack.targetOwnerId > 0 &&
         this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
+      const defender = attack.targetOwnerId > 0 ? this.factions.get(attack.targetOwnerId) : null;
+      const startingDefense = defender ? getTechModifiers(defender.techs).defenseMult *
+        (1 + this.getFactionCityBonuses(defender).defensePct) *
+        (defenderIsTraitor ? TRAITOR_DEFENSE_MULT : 1) : 1;
+      const momentum = getFrontMomentum(attack.troopsRemaining, atkPowerMult, defender, startingDefense);
       const militaryBaseBonus = attacker.militaryBases.length > 0
         ? this.getMilitaryBaseFrontBonus(attacker, this.getAttackFrontCenter(attack)) : 0;
       const pixelsPerSec = basePixelsPerSec * MATCH_PACE_MULT * atkMods.frontSpeedMult *
-        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1) * (1 + militaryBaseBonus);
-      attack.stepCarry += pixelsPerSec * tickDt;
-      let budget = Math.floor(attack.stepCarry);
-      attack.stepCarry -= budget;
+        (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1) * (1 + militaryBaseBonus) * momentum;
+      let budget = (Number.isFinite(attack.stepCarry) ? attack.stepCarry : 0) + pixelsPerSec * tickDt;
+      const captureLimit = Math.min(MAX_FRONT_CAPTURES_PER_TICK, Math.ceil(8 * momentum * Math.max(1, tickDt / SIM_TICK_DT)));
 
       let safety = 0;
-      while (budget > 0 && attack.frontier.length > 0 && attack.troopsRemaining >= 3 && safety < 96) {
+      let captured = 0;
+      while (budget >= 1 && attack.frontier.length > 0 && attack.troopsRemaining >= 3 &&
+             safety < MAX_FRONT_VISITS_PER_TICK && captured < captureLimit) {
         safety += 1;
 
         const node = attack.frontier.pop();
@@ -5228,15 +5246,13 @@ export class GameSimulation {
         const terrainCombat = TERRAIN_COMBAT[terrain];
         const terrainLossMult = (terrainCombat?.loss ?? 1) *
           (terrain === TERRAIN.HIGHLAND ? atkMods.highlandLossMult : 1);
-        const defender = attack.targetOwnerId === 0 ? null : this.factions.get(attack.targetOwnerId);
         if (attack.targetOwnerId !== 0 && (!defender || defender.tileCount <= 0)) continue;
         const fortInfo = defender ? this.getFortDefenseInfoAt(defender, x, y) : null;
         let speedCost = 1 / (terrainCombat?.speed ?? 1);
-        if (fortInfo) speedCost *= fortInfo.mult > 1 ? fortInfo.slowMult : 1.16;
+        if (fortInfo?.source) speedCost *= fortInfo.mult > 1 ? fortInfo.slowMult : 1.16;
 
         // Natarcie musi uzbierać pełny koszt wejścia na trudny teren.
-        if (terrainCombat && budget + attack.stepCarry < speedCost) {
-          attack.stepCarry += budget;
+        if (budget < speedCost) {
           attack.frontier.push(node);
           attack.inFrontier.add(idx);
           this.addFrontPixel(attack, idx);
@@ -5245,6 +5261,7 @@ export class GameSimulation {
 
         if (this.detonateMineAt(idx, attack.attackerId)) {
           attack.troopsRemaining *= 1 - MINE_TROOP_LOSS_RATIO;
+          budget %= 1;
           break;
         }
 
@@ -5320,9 +5337,7 @@ export class GameSimulation {
         const prevOwnerId = this.claimPixel(idx, attack.attackerId, true);
         attack.troopsRemaining -= troopCost;
         budget -= speedCost;
-        if (terrainCombat && budget < 0) {
-          attack.stepCarry = Math.max(0, attack.stepCarry + budget);
-        }
+        captured += 1;
 
         if (prevOwnerId > 0) this.resolveTerritoryLoss(this.factions.get(prevOwnerId), attacker, x, y);
 
@@ -5332,6 +5347,7 @@ export class GameSimulation {
         // Automatyczne domykanie 1-pikselowych dziur otoczonych z 3–4 stron atakującym
         this.closeEnclosedHolesAround(x, y, attack, attacker, troopCost);
       }
+      attack.stepCarry = Math.min(MAX_FRONT_CAPTURES_PER_TICK, budget);
 
       // Podbój mógł w międzyczasie usunąć z listy ataki pokonanej frakcji.
       if (this.attacks[a] !== attack) a = this.attacks.indexOf(attack);

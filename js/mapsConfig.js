@@ -342,8 +342,8 @@ export function formatCityBonusLabel(bonus) {
 const RAW_CAPITALS = [
   // === TIER 1 (15 najbardziej ikonicznych stolic świata — Świat Mała) ===
   { id: 'paris', name: 'Paryż', country: 'Francja', landmark: 'Wieża Eiffla', lat: 48.8566, lon: 2.3522, tier: 1, modelType: 'eiffel' },
-  { id: 'warsaw', name: 'Warszawa', country: 'Polska', landmark: 'Pałac Kultury i Nauki', lat: 52.2297, lon: 21.0122, tier: 1, modelType: 'pkin' },
-  { id: 'moscow', name: 'Moskwa', country: 'Rosja', landmark: 'Sobór Wasyla Błogosławionego', lat: 55.7558, lon: 37.6173, tier: 1, modelType: 'saint_basil' },
+  { id: 'warsaw', name: 'Warszawa', country: 'Polska', landmark: 'Zamek Królewski', lat: 52.2297, lon: 21.0122, tier: 1, modelType: 'warsaw_castle' },
+  { id: 'moscow', name: 'Moskwa', country: 'Rosja', landmark: 'Kreml', lat: 55.7558, lon: 37.6173, tier: 1, modelType: 'moscow_kremlin' },
   { id: 'washington', name: 'Waszyngton', country: 'USA', landmark: 'Kapitol', lat: 38.9072, lon: -77.0369, tier: 1, modelType: 'capitol' },
   { id: 'mexico-city', name: 'Meksyk', country: 'Meksyk', landmark: 'Piramida Templo Mayor', lat: 19.4326, lon: -99.1332, tier: 1, modelType: 'aztec_pyramid' },
   { id: 'brasilia', name: 'Brasília', country: 'Brazylia', landmark: 'Katedra w Brasílii', lat: -15.7975, lon: -47.8919, tier: 1, modelType: 'cathedral_modern' },
@@ -361,7 +361,7 @@ const RAW_CAPITALS = [
   { id: 'london', name: 'Londyn', country: 'Wielka Brytania', landmark: 'Big Ben', lat: 51.5074, lon: -0.1278, tier: 2, modelType: 'big_ben' },
   { id: 'berlin', name: 'Berlin', country: 'Niemcy', landmark: 'Brama Brandenburska', lat: 52.52, lon: 13.405, tier: 2, modelType: 'brandenburg' },
   { id: 'rome', name: 'Rzym', country: 'Włochy', landmark: 'Koloseum', lat: 41.9028, lon: 12.4964, tier: 2, modelType: 'colosseum' },
-  { id: 'madrid', name: 'Madryt', country: 'Hiszpania', landmark: 'Pałac Królewski', lat: 40.4168, lon: -3.7038, tier: 2, modelType: 'palace_castle' },
+  { id: 'madrid', name: 'Madryt', country: 'Hiszpania', landmark: 'Pałac Królewski', lat: 40.4168, lon: -3.7038, tier: 2, modelType: 'madrid_palace' },
   { id: 'athens', name: 'Ateny', country: 'Grecja', landmark: 'Partenon', lat: 37.9838, lon: 23.7275, tier: 2, modelType: 'parthenon' },
   { id: 'stockholm', name: 'Sztokholm', country: 'Szwecja', landmark: 'Ratusz w Sztokholmie', lat: 59.3293, lon: 18.0686, tier: 2, modelType: 'nordic_spire' },
   { id: 'kyiv', name: 'Kijów', country: 'Ukraina', landmark: 'Sobór Mądrości Bożej', lat: 50.4501, lon: 30.5234, tier: 2, modelType: 'onion_dome' },
@@ -397,7 +397,7 @@ const RAW_CAPITALS = [
   { id: 'oslo', name: 'Oslo', country: 'Norwegia', landmark: 'Twierdza Akershus', lat: 59.9139, lon: 10.7522, tier: 3, modelType: 'nordic_spire' },
   { id: 'helsinki', name: 'Helsinki', country: 'Finlandia', landmark: 'Katedra w Helsinkach', lat: 60.1699, lon: 24.9384, tier: 3, modelType: 'nordic_spire' },
   { id: 'bucharest', name: 'Bukareszt', country: 'Rumunia', landmark: 'Pałac Parlamentu', lat: 44.4268, lon: 26.1025, tier: 3, modelType: 'palace_castle' },
-  { id: 'budapest', name: 'Budapeszt', country: 'Węgry', landmark: 'Parlament Węgierski', lat: 47.4979, lon: 19.0402, tier: 3, modelType: 'gothic_parliament' },
+  { id: 'budapest', name: 'Budapeszt', country: 'Węgry', landmark: 'Parlament Węgierski', lat: 47.4979, lon: 19.0402, tier: 3, modelType: 'budapest_parliament' },
   { id: 'amsterdam', name: 'Amsterdam', country: 'Holandia', landmark: 'Królewska Wieża', lat: 52.3676, lon: 4.9041, tier: 3, modelType: 'cathedral_euro' },
   { id: 'belgrade', name: 'Belgrad', country: 'Serbia', landmark: 'Twierdza Kalemegdan', lat: 44.7866, lon: 20.4489, tier: 3, modelType: 'fortress_citadel' },
   { id: 'sofia', name: 'Sofia', country: 'Bułgaria', landmark: 'Sobór Aleksandra Newskiego', lat: 42.6977, lon: 23.3219, tier: 3, modelType: 'onion_dome' },

@@ -267,8 +267,13 @@ export class MapEngine {
             const north = relief[y > 0 ? idx - width : idx];
             const south = relief[y + 1 < height ? idx + width : idx];
             // Światło z północnego zachodu rozjaśnia zwrócone ku niemu stoki.
-            light = Math.max(-21, Math.min(21, (east - west + south - north) * 0.46));
+            light = Math.max(-29, Math.min(29, (east - west + south - north) * 0.68));
           }
+
+          // Jasna północno-zachodnia krawędź i ciemna przeciwna skarpa każdego poziomu.
+          const lightEdge = (x > 0 && grid[idx - 1] < cell) || (y > 0 && grid[idx - width] < cell);
+          const darkEdge = (x < width - 1 && grid[idx + 1] < cell) || (y < height - 1 && grid[idx + width] < cell);
+          light += (lightEdge ? 14 : 0) - (darkEdge ? 16 : 0);
 
           if (cell === TERRAIN.PEAK) {
             const ridge = fbm2D(x * ridgeScale * 1.8, yr * 1.8, seedRidge, 3);

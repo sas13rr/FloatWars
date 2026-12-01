@@ -14,6 +14,8 @@ import {
   drawNationFlag25D,
   drawPlayerCity25D,
   drawPort25D,
+  getBuildingVariant,
+  getCapitalModelType,
 } from './buildingsRenderer.js';
 import { RES_INCOME, TERRAIN } from './mapsConfig.js';
 import {
@@ -1556,7 +1558,7 @@ export class MapRenderer {
             Math.round(pos.x),
             Math.round(pos.y),
             unit,
-            cap.modelType || 'fortress_citadel',
+            getCapitalModelType(cap),
             false,
             {
               animTimeSec,
@@ -1575,7 +1577,7 @@ export class MapRenderer {
         if (city.isGrandCity) {
           drawGrandCity25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
         } else {
-          drawPlayerCity25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+          drawPlayerCity25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false, getBuildingVariant(city.x, city.y));
         }
       }
 
@@ -1584,7 +1586,7 @@ export class MapRenderer {
         const fort = faction.forts[i];
         if (!inView(fort.x, fort.y)) continue;
         const pos = camera.worldToScreen(fort.x, fort.y);
-        drawFort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+        drawFort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false, getBuildingVariant(fort.x, fort.y));
       }
 
       for (const base of faction.militaryBases) {
@@ -1614,7 +1616,7 @@ export class MapRenderer {
       for (const farm of faction.farms) {
         if (!inView(farm.x, farm.y)) continue;
         const pos = camera.worldToScreen(farm.x, farm.y);
-        drawFarm25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, farm.level, faction.colorHex);
+        drawFarm25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, farm.level, faction.colorHex, getBuildingVariant(farm.x, farm.y));
       }
 
       // Fabryki 2.5D (z animowanym dymem z kominów)
@@ -1623,7 +1625,7 @@ export class MapRenderer {
         const fac = factories[i];
         if (!inView(fac.x, fac.y)) continue;
         const pos = camera.worldToScreen(fac.x, fac.y);
-        drawFactory25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+        drawFactory25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false, getBuildingVariant(fac.x, fac.y));
       }
 
       // Porty 2.5D (handel morski + +35% prędkości desantu)
@@ -1632,7 +1634,7 @@ export class MapRenderer {
         const port = ports[i];
         if (!inView(port.x, port.y)) continue;
         const pos = camera.worldToScreen(port.x, port.y);
-        drawPort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false);
+        drawPort25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec, false, getBuildingVariant(port.x, port.y));
       }
     }
 
@@ -1645,7 +1647,7 @@ export class MapRenderer {
       const sy = Math.round(pos.y);
       if (sx >= -60 && sx <= this.viewWidth + 60 && sy >= -60 && sy <= this.viewHeight + 60) {
         const capUnit = Math.min(4, unit + 1);
-        const hUnits = drawLandmark25D(ctx, sx, sy, capUnit, cap.modelType, false, {
+        const hUnits = drawLandmark25D(ctx, sx, sy, capUnit, getCapitalModelType(cap), false, {
           animTimeSec,
           ownerColor: player.colorHex,
           isPlayerCapital: true,
@@ -2298,7 +2300,7 @@ export class MapRenderer {
         item.sx,
         item.sy,
         unit,
-        item.cap.modelType || 'fortress_citadel',
+        getCapitalModelType(item.cap),
         isHovered,
         {
           animTimeSec,
