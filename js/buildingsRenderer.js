@@ -1,3 +1,4 @@
+import { CITY_LANDMARKS, EXISTING_CITY_MODELS } from './capitalLandmarks.js';
 import { paintPlayerFlag } from './playerFlag.js';
 /**
  * Dedykowany renderer ikonicznych mini-modeli 2.5D pixel-art dla stolic i zabytków FloatWars.
@@ -174,17 +175,13 @@ export function getBuildingVariant(x, y) {
   return (hash ^ (hash >>> 16)) & 3;
 }
 
-const CAPITAL_MODELS = Object.freeze({
-  budapest: 'budapest_parliament',
-  warsaw: 'warsaw_castle',
-  madrid: 'madrid_palace',
-  moscow: 'moscow_kremlin',
-});
 const FALLBACK_CAPITALS = ['fallback_keep', 'fallback_rotunda', 'fallback_palace', 'fallback_arcade'];
 
 export function getCapitalModelType(capital) {
   const id = capital.landmarkId ?? capital.id;
-  const model = Object.hasOwn(CAPITAL_MODELS, id) ? CAPITAL_MODELS[id] : capital.modelType;
+  if (Object.hasOwn(CITY_LANDMARKS, id)) return id;
+  if (Object.hasOwn(EXISTING_CITY_MODELS, id)) return EXISTING_CITY_MODELS[id];
+  const model = capital.modelType;
   return model && model !== 'fortress_citadel' ? model : FALLBACK_CAPITALS[getBuildingVariant(capital.x, capital.y)];
 }
 
@@ -261,6 +258,214 @@ function modelLocal(ctx, cx, cy, u, draw) {
   } finally {
     ctx.restore();
   }
+}
+
+const CITY_MATERIALS = Object.freeze({
+  ivory: ['#ebe3cd', '#a89c83', '#fff4db'],
+  sand: ['#d4b68a', '#987251', '#efd1a0'],
+  rose: ['#dcaa99', '#9c6c65', '#f7d0bc'],
+  terra: ['#b86854', '#824139', '#df9073'],
+  ochre: ['#d29159', '#986047', '#e9b880'],
+  stone: ['#aebac1', '#667984', '#d2dadb'],
+  slate: ['#627886', '#3b4e5e', '#92a4ae'],
+  ice: ['#92c4d2', '#4b7f96', '#cce6e6'],
+  jade: ['#4f9382', '#326659', '#86b7a4'],
+  verdigris: ['#6c9c7d', '#436e65', '#a7c7a2'],
+  gold: ['#e7b958', '#a67639', '#ffdea0'],
+  copper: ['#ad765a', '#724937', '#d2a785'],
+  bronze: ['#7baa96', '#457363', '#bdd2ac'],
+});
+
+function drawCityLandmarkPart(ctx, { kind, x, y, width: w, height: h, paint }) {
+  const tones = CITY_MATERIALS[paint];
+  const [front, side, top] = tones;
+  const left = x - w / 2;
+  const right = x + w / 2;
+  const eave = y - h;
+  const depth = Math.min(1.7, w * 0.19);
+  const block = () => modelBlock(ctx, left, y, w, h, depth, tones);
+  const round = (color, radiusX = w / 2, radiusY = h / 2, cy = y - radiusY) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(x, cy, radiusX, radiusY, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  switch (kind) {
+    case 'yard':
+      block();
+      break;
+    case 'hall':
+    case 'tower':
+    case 'stack':
+      block();
+      for (let row = eave + 0.7; row < y - 1; row += kind === 'stack' ? 1.65 : 2.4) {
+        modelWindows(ctx, left + 0.5, right - 0.8, row, kind === 'stack' ? 1.05 : 1.7,
+          kind === 'stack' ? '#4e6679' : '#394857');
+      }
+      if (kind === 'tower') {
+        ctx.fillStyle = top;
+        ctx.fillRect(x - w * 0.2, eave + 1.05, w * 0.4, w * 0.35);
+      }
+      break;
+    case 'porch':
+      block();
+      ctx.fillStyle = side;
+      ctx.fillRect(left + w * 0.1, eave + 0.8, w * 0.8, h - 1.3);
+      ctx.fillStyle = top;
+      for (let column = left + w * 0.1; column < right - w * 0.05; column += w * 0.15) {
+        ctx.fillRect(column, eave + 0.65, w * 0.054, h - 0.9);
+      }
+      break;
+    case 'arch': {
+      block();
+      const archW = w * 0.23;
+      const archY = y - h * 0.39;
+      modelDome(ctx, x, archY, archW, h * 0.24, '#424956');
+      ctx.fillStyle = '#424956';
+      ctx.fillRect(x - archW, archY, archW * 2, y - archY);
+      break;
+    }
+    case 'battlement':
+      block();
+      modelBattlements(ctx, left, right, eave - 1, top);
+      modelWindows(ctx, left + 0.7, right - 0.8, eave + 1.55, 1.9);
+      break;
+    case 'gable':
+      modelBlock(ctx, left, y, w, h * 0.72, depth, tones);
+      modelRoof(ctx, left, y - h * 0.72, w, h * 0.28, [top, side]);
+      modelWindows(ctx, left + 0.55, right - 0.7, y - h * 0.54);
+      break;
+    case 'roof':
+      modelRoof(ctx, left, y, w, h, [front, side]);
+      break;
+    case 'dome':
+      modelDome(ctx, x, y, w / 2, h, front);
+      break;
+    case 'orb':
+      round(side);
+      round(top, w * 0.31, h * 0.34, y - h * 0.57);
+      break;
+    case 'round':
+    case 'shaft': {
+      const wallTop = eave + 0.5;
+      ctx.fillStyle = side;
+      ctx.fillRect(left, wallTop, w, h - 0.8);
+      ctx.fillStyle = front;
+      ctx.fillRect(left + w * 0.14, wallTop, w * 0.52, h - 0.8);
+      round(top, w * 0.5, Math.min(0.75, w * 0.21), wallTop);
+      round(side, w * 0.48, Math.min(0.7, w * 0.16), y - 0.32);
+      break;
+    }
+    case 'pyramid':
+    case 'obelisk': {
+      const stem = kind === 'obelisk' ? w * 0.27 : 0;
+      const shoulder = kind === 'obelisk' ? eave + h * 0.18 : eave;
+      modelPolygon(ctx, front, [[left, y], [x - stem, shoulder], [x, eave], [x + w * 0.13, y + 0.35]]);
+      modelPolygon(ctx, side, [[x + w * 0.13, y + 0.35], [x, eave], [x + stem, shoulder], [right, y - 0.36]]);
+      break;
+    }
+    case 'spire':
+    case 'stupa':
+      modelBlock(ctx, left, y, w, h * 0.46, depth, tones);
+      if (kind === 'stupa') {
+        modelDome(ctx, x, y - h * 0.45, w * 0.48, h * 0.34, top);
+        modelRoof(ctx, x - w * 0.25, y - h * 0.64, w * 0.52, h * 0.36, [front, side]);
+      } else {
+        modelRoof(ctx, left, y - h * 0.46, w, h * 0.54, [top, side]);
+      }
+      break;
+    case 'pagoda':
+    case 'stepped':
+      for (let step = 0; step < 3; step += 1) {
+        const tierWidth = w * (1 - step * 0.2);
+        const tierY = y - h * step / 3;
+        modelBlock(ctx, x - tierWidth / 2, tierY, tierWidth, h / 3, depth, tones);
+        if (kind === 'pagoda') {
+          modelRoof(ctx, x - tierWidth * 0.58, tierY - h * 0.25, tierWidth * 1.16, h * 0.085, [top, side]);
+        }
+      }
+      break;
+    case 'fork':
+      modelPolygon(ctx, front, [[left, y], [left + w * 0.08, eave], [x - w * 0.21, eave],
+        [x, eave + h * 0.43], [x + w * 0.21, eave], [right - w * 0.08, eave], [right,y]]);
+      modelLine(ctx, top, 0.65, [[left + 0.65, y - 0.15], [left + w * 0.13, eave + 0.35]]);
+      modelLine(ctx, side, 0.85, [[right - 0.35, y], [right - w * 0.1, eave + 0.28]]);
+      break;
+    case 'azadi':
+      modelPolygon(ctx, front, [[left, y], [left + w * 0.29, eave + h * 0.08], [x, eave],
+        [right - w * 0.29, eave + h * 0.08], [right, y], [right - w * 0.26, y],
+        [x + w * 0.15, y - h * 0.49], [x, y - h * 0.57], [x - w * 0.15, y - h * 0.49], [left + w * 0.26, y]]);
+      modelLine(ctx, side, 0.65, [[left + 0.75, y], [x - w * 0.13, eave + h * 0.14],
+        [x + w * 0.13, eave + h * 0.14], [right - 0.75, y]]);
+      break;
+    case 'spiral':
+      modelLine(ctx, side, 0.85, [[x, y], [x, eave]]);
+      for (let turn = 0; turn < 5; turn += 1) {
+        const yy = y - h * turn / 5;
+        const span = w * (1 - turn / 5) * 0.4;
+        modelLine(ctx, top, 0.65, [[x - span, yy], [x + span, yy - h / 5]]);
+      }
+      break;
+    case 'flame':
+      modelPolygon(ctx, front, [[left, y], [left + w * 0.15, eave + h * 0.35],
+        [right, eave], [right - w * 0.1, y - h * 0.25], [x, y]]);
+      modelLine(ctx, top, 0.5, [[left + w * 0.17, y - 0.2], [x - w * 0.12, y - h * 0.67], [right - 0.35, eave + 0.55]]);
+      break;
+    case 'crown':
+      for (let rib = 0; rib < 5; rib += 1) {
+        const factor = (rib - 2) / 2;
+        modelLine(ctx, rib % 2 ? front : top, 0.85, [[x + factor * w * 0.38, y],
+          [x + factor * w * 0.1, y - h * 0.6], [x + factor * w * 0.54, eave]]);
+      }
+      modelLine(ctx, side, 0.65, [[x - w * 0.3, y - h * 0.32], [x + w * 0.3, y - h * 0.32]]);
+      break;
+    case 'sails':
+      for (let sail = 0; sail < 3; sail += 1) {
+        const start = left + w * 0.31 * sail;
+        modelPolygon(ctx, sail === 1 ? top : front, [[start, y], [start + w * 0.16, eave + h * 0.15 * sail],
+          [start + w * 0.38, y - h * 0.18], [start + w * 0.4, y]]);
+      }
+      break;
+    case 'bridge':
+      modelBlock(ctx, left, y, w, 1.1, 0.65, tones);
+      for (const factor of [-0.3, 0.3]) {
+        modelBlock(ctx, x + factor * w - 0.55, y, 1.1, h, 0.45, tones);
+      }
+      modelLine(ctx, top, 0.65, [[left, y - 0.74], [x - w * 0.3, eave + 0.4], [x, y - h * 0.36],
+        [x + w * 0.3, eave + 0.4], [right, y - 0.74]]);
+      break;
+    case 'statue':
+      modelPolygon(ctx, front, [[x - w * 0.28, y], [x - w * 0.2, y - h * 0.62], [left, y - h * 0.55],
+        [right, y - h * 0.77], [x + w * 0.22, y - h * 0.56], [x + w * 0.32, y]]);
+      round(top, w * 0.16, h * 0.105, eave + h * 0.1);
+      break;
+    case 'atom': {
+      const nodes = [[0, 0.14], [-0.34, 0.34], [0.34, 0.32], [-0.18, 0.47], [0.19, 0.53],
+        [0, 0.5], [-0.34, 0.68], [0.34, 0.65], [0, 0.86]];
+      for (const [ox, oy] of nodes) {
+        modelLine(ctx, side, 0.6, [[x, y - h * 0.5], [x + w * ox, y - h * oy]]);
+      }
+      for (const [ox, oy] of nodes) {
+        ctx.fillStyle = top;
+        ctx.beginPath();
+        ctx.arc(x + w * ox, y - h * oy, w * 0.085, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+  }
+}
+
+function drawCityLandmark(ctx, cx, cy, u, parts) {
+  let height = 0;
+  modelLocal(ctx, cx, cy, u, () => {
+    for (const part of parts) {
+      drawCityLandmarkPart(ctx, part);
+      height = Math.max(height, part.height - part.y + (part.kind === 'battlement' ? 1 : 0));
+    }
+  });
+  return height;
 }
 
 function drawCapitalArchitecture(ctx, cx, cy, u, model) {
@@ -450,7 +655,7 @@ function drawCapitalArchitecture(ctx, cx, cy, u, model) {
 }
 
 const REGIONAL_CAPITAL_MODELS = new Set([
-  ...Object.values(CAPITAL_MODELS), ...FALLBACK_CAPITALS,
+  'budapest_parliament', 'warsaw_castle', 'madrid_palace', 'moscow_kremlin', ...FALLBACK_CAPITALS,
   'eiffel', 'big_ben', 'colosseum', 'brandenburg', 'parthenon', 'hagia_sophia', 'pyramids',
 ]);
 
@@ -1252,9 +1457,10 @@ export function drawLandmark25D(ctx, cx, cy, u, modelType, isHovered = false, op
 
   drawStonePlinth(ctx, cx, cy, u, isPlayerCapital ? 7.8 : 6.8, isPlayerCapital);
 
-  const heightUnits = (REGIONAL_CAPITAL_MODELS.has(modelType)
-    ? drawCapitalArchitecture(ctx, cx, cy, u, modelType) : undefined) ??
-    drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered);
+  const city = Object.hasOwn(CITY_LANDMARKS, modelType) ? CITY_LANDMARKS[modelType] : null;
+  const heightUnits = city ? drawCityLandmark(ctx, cx, cy, u, city) :
+    (REGIONAL_CAPITAL_MODELS.has(modelType) ? drawCapitalArchitecture(ctx, cx, cy, u, modelType) : undefined) ??
+      drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered);
 
   // Pulsujące czerwone światełko na iglicach wysokich wież
   if (TALL_BEACON_MODELS.has(modelType)) {

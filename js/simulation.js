@@ -6,6 +6,7 @@ import {
   computeDynamicPointCount,
   formatCityBonusLabel,
   generateRandomGarrisonCapitals,
+  locateMapCapitals,
   getMapConfigById,
 } from './mapsConfig.js';
 import { unprojectGridToLatLon } from './geoMath.js';
@@ -382,7 +383,7 @@ export function computeGoldPerSec(
   return hasCapital ? total * CAPITAL_GOLD_MULT : total;
 }
 
-function createMulberry32(initialState) {
+export function createMulberry32(initialState) {
   let state = initialState >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -874,7 +875,7 @@ export class GameSimulation {
     let nextFactionId = Math.max(1, this.onlinePlayerCount) + 1;
     const usedNames = new Set([playerNick]);
 
-    // 2. 3. TYP AI — GARNIZONY MIAST (dynamiczna liczba i losowe lokacje co mecz)
+    // 2. 3. TYP AI — GARNIZONY MIAST (losowy podzbiór stałych punktów geograficznych)
     const capitals = this.mapData.capitals || [];
     let spawnedGarrisons = 0;
     for (let i = 0; i < capitals.length; i += 1) {
@@ -903,6 +904,7 @@ export class GameSimulation {
         homeRadius,
         historicalCap: {
           id: cap.id,
+          landmarkId: cap.landmarkId,
           name: cap.name,
           country: cap.country,
           landmarkName: cap.landmark || cap.name,
@@ -1251,13 +1253,7 @@ export class GameSimulation {
       const nColor = countryChoice.color;
       const nName = countryChoice.name;
 
-      const landmark = findNearestRegionalBuilding(
-        gx,
-        gy,
-        this.usedLandmarkIds,
-        mapConfig,
-        grid
-      );
+      const landmark = this.findCapitalLandmark(gx, gy);
       const landmarkAdded = Boolean(landmark && !landmark.isRegionalFallback);
       if (landmarkAdded) {
         this.usedLandmarkIds.add(landmark.id);
@@ -1281,10 +1277,11 @@ export class GameSimulation {
         homeLandmark: landmark
           ? {
               id: landmark.id,
+              landmarkId: landmark.landmarkId,
               x: gx,
               y: gy,
-              name: `Stolica ${nName}`,
-              landmarkName: landmark.name,
+              name: landmark.landmarkId ? landmark.name : `Stolica ${nName}`,
+              landmarkName: landmark.landmark || landmark.name,
               modelType: landmark.modelType,
             }
           : null,
@@ -1314,6 +1311,18 @@ export class GameSimulation {
     }
 
     return { spawned, nextFactionId: nextId };
+  }
+
+  findCapitalLandmark(x, y) {
+    try {
+      if (this.mapData.config?.bounds) {
+        return locateMapCapitals(this.mapData).find((city) => city.x === x && city.y === y);
+      }
+      return findNearestRegionalBuilding(x, y, this.usedLandmarkIds, this.mapData.config, this.mapData.grid);
+    } catch (error) {
+      console.error('Nie udało się wskazać zabytku stolicy.', error);
+      return null;
+    }
   }
 
   /**
@@ -4417,30 +4426,13 @@ export class GameSimulation {
     let landmarkId = 'regional-citadel';
     let originalCapId = null;
 
-    if (
-      faction.homeLandmark &&
-      gridDistance(faction.homeLandmark.x - gx, faction.homeLandmark.y - gy) <= 24
-    ) {
-      landmarkName = faction.homeLandmark.landmarkName || faction.homeLandmark.name;
-      modelType = faction.homeLandmark.modelType;
-      landmarkId = faction.homeLandmark.id;
-      originalCapId = faction.homeLandmark.id;
-    } else {
-      const landmark = findNearestRegionalBuilding(
-        gx,
-        gy,
-        this.usedLandmarkIds,
-        this.mapData.config,
-        this.mapData.grid
-      );
-      if (landmark) {
-        if (!landmark.isRegionalFallback) {
-          this.usedLandmarkIds.add(landmark.id);
-        }
-        landmarkName = landmark.name;
-        modelType = landmark.modelType;
-        landmarkId = landmark.id;
-      }
+    const landmark = this.findCapitalLandmark(gx, gy);
+    if (landmark) {
+      if (!landmark.isRegionalFallback) this.usedLandmarkIds.add(landmark.id);
+      landmarkName = landmark.landmark || landmark.name;
+      modelType = landmark.modelType;
+      landmarkId = landmark.landmarkId || landmark.id;
+      originalCapId = landmark.landmarkId ? landmark.id : null;
     }
 
     faction.capital = {
@@ -4765,6 +4757,8 @@ export class GameSimulation {
         ownerId: attacker.id,
         x: stolenCap.x,
         y: stolenCap.y,
+        id: stolenCap.id,
+        landmarkId: stolenCap.landmarkId,
         name: stolenCap.name,
         landmarkName: stolenCap.landmarkName,
         modelType: stolenCap.modelType,

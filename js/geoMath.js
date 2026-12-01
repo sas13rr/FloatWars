@@ -1,4 +1,4 @@
-import { MOUNTAIN_RANGES, TERRAIN } from './mapsConfig.js';
+import { getCapitalCatalogue, MOUNTAIN_RANGES, TERRAIN } from './mapsConfig.js';
 
 const KM_PER_LATITUDE_DEGREE = 111.2;
 const MOUNTAIN_WIDTH_SCALE = 0.67;
@@ -65,23 +65,16 @@ export function getCapitalsInMap(capitals, mapConfig) {
   const maxTier = mapConfig.maxCapitalTier ?? 3;
   const baseBlockedRadius = mapConfig.spawnBlockedRadius ?? 36;
 
-  return capitals
-    .filter((capital) => {
-      const capTier = capital.tier ?? 1;
-      if (capTier > maxTier) return false;
-      return isWithinMapBounds(capital.lat, capital.lon, mapConfig);
-    })
-    .map((capital) => {
-      const pos = projectLatLonToGrid(capital.lat, capital.lon, mapConfig);
-      const radiusFactor = typeof capital.spawnBlockedRadius === 'number' ? capital.spawnBlockedRadius : 1;
-      return {
-        ...capital,
-        isBotCapital: capital.isBotCapital !== false,
-        spawnBlockedRadius: Math.round(baseBlockedRadius * radiusFactor),
-        gridX: Math.max(2, Math.min(mapConfig.width - 3, Math.round(pos.x))),
-        gridY: Math.max(2, Math.min(mapConfig.height - 3, Math.round(pos.y))),
-      };
-    });
+  return getCapitalCatalogue(mapConfig, capitals, maxTier).map((capital) => {
+    const radiusFactor = typeof capital.spawnBlockedRadius === 'number' ? capital.spawnBlockedRadius : 1;
+    return {
+      ...capital,
+      isBotCapital: capital.isBotCapital !== false,
+      spawnBlockedRadius: Math.round(baseBlockedRadius * radiusFactor),
+      gridX: Math.max(0, Math.min(mapConfig.width - 1, Math.round(capital.nx * mapConfig.width))),
+      gridY: Math.max(0, Math.min(mapConfig.height - 1, Math.round(capital.ny * mapConfig.height))),
+    };
+  });
 }
 
 /**

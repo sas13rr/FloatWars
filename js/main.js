@@ -32,6 +32,7 @@ import {
   formatMatchTime,
   simulateEconomyBalance,
   PLANE_UPKEEP_PER_SEC,
+  createMulberry32,
 } from './simulation.js';
 import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
@@ -1326,16 +1327,6 @@ class FloatWarsApp {
     }
   }
 
-  createMatchRng(seed) {
-    let a = seed >>> 0;
-    return () => {
-      a = (a + 0x6d2b79f5) >>> 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
   prepareRandomizedMatchMap(seedOverride = null, onlinePlayerCount = null) {
     const base = this.baseMapData || this.currentMapData;
     if (!base) return null;
@@ -1347,10 +1338,10 @@ class FloatWarsApp {
     const freshSeed =
       seedOverride != null
         ? seedOverride >>> 0
-        : ((Date.now() & 0xffffffff) ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+        : (Date.now() + this.currentMatchSeed + 1) >>> 0;
     this.currentMatchSeed = freshSeed;
 
-    const rng = this.createMatchRng(freshSeed);
+    const rng = createMulberry32(freshSeed);
     const randomizedCapitals = generateRandomGarrisonCapitals(
       base,
       { playerCount, nationCount, botCount },

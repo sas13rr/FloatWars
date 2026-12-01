@@ -352,7 +352,7 @@ const RAW_CAPITALS = [
   { id: 'lagos', name: 'Lagos', country: 'Nigeria', landmark: 'Cytadela Atlantycka', lat: 6.5244, lon: 3.3792, tier: 1, modelType: 'african_citadel' },
   { id: 'cape-town', name: 'Kapsztad', country: 'RPA', landmark: 'Zamek Dobrej Nadziei', lat: -33.9249, lon: 18.4241, tier: 1, modelType: 'fortress_citadel' },
   { id: 'dubai', name: 'Dubaj', country: 'ZEA', landmark: 'Burdż Chalifa', lat: 25.2048, lon: 55.2708, tier: 1, modelType: 'burj_khalifa' },
-  { id: 'new-delhi', name: 'Nowe Delhi', country: 'Indie', landmark: 'Tadź Mahal / Kopuła Indyjska', lat: 28.6139, lon: 77.209, tier: 1, modelType: 'taj_dome' },
+  { id: 'new-delhi', name: 'Nowe Delhi', country: 'Indie', landmark: 'Brama Indii', lat: 28.6139, lon: 77.209, tier: 1, modelType: 'taj_dome' },
   { id: 'beijing', name: 'Pekin', country: 'Chiny', landmark: 'Zakazane Miasto', lat: 39.9042, lon: 116.4074, tier: 1, modelType: 'pagoda' },
   { id: 'tokyo', name: 'Tokio', country: 'Japonia', landmark: 'Tokyo Tower', lat: 35.6762, lon: 139.6503, tier: 1, modelType: 'tokyo_tower' },
   { id: 'sydney', name: 'Sydney', country: 'Australia', landmark: 'Opera w Sydney', lat: -33.8688, lon: 151.2093, tier: 1, modelType: 'sydney_opera' },
@@ -373,7 +373,7 @@ const RAW_CAPITALS = [
   { id: 'hanoi', name: 'Hanoi', country: 'Wietnam', landmark: 'Pagoda Jednej Kolumny', lat: 21.0278, lon: 105.8342, tier: 2, modelType: 'pagoda' },
   { id: 'astana', name: 'Astana', country: 'Kazachstan', landmark: 'Wieża Bäjterek', lat: 51.1694, lon: 71.4491, tier: 2, modelType: 'spire_tower' },
   { id: 'tashkent', name: 'Taszkent', country: 'Uzbekistan', landmark: 'Kopuła Jedwabnego Szlaku', lat: 41.2995, lon: 69.2401, tier: 2, modelType: 'steppe_mausoleum' },
-  { id: 'ottawa', name: 'Ottawa', country: 'Kanada', landmark: 'Wzgórze Parlamentarne', lat: 45.4215, lon: -75.6972, tier: 2, modelType: 'gothic_parliament' },
+  { id: 'ottawa', name: 'Ottawa', country: 'Kanada', landmark: 'Wieża Pokoju', lat: 45.4215, lon: -75.6972, tier: 2, modelType: 'gothic_parliament' },
   { id: 'new-york', name: 'Nowy Jork', country: 'USA', landmark: 'Statua Wolności', lat: 40.7128, lon: -74.006, tier: 2, modelType: 'statue_liberty' },
   { id: 'havana', name: 'Hawana', country: 'Kuba', landmark: 'El Morro', lat: 23.1136, lon: -82.3666, tier: 2, modelType: 'colonial_fort' },
   { id: 'rio-de-janeiro', name: 'Rio de Janeiro', country: 'Brazylia', landmark: 'Pomnik Chrystusa Odkupiciela', lat: -22.9068, lon: -43.1729, tier: 2, modelType: 'christ_monument' },
@@ -386,7 +386,7 @@ const RAW_CAPITALS = [
   { id: 'algiers', name: 'Algier', country: 'Algieria', landmark: 'Wielki Meczet Algieru', lat: 36.7538, lon: 3.0588, tier: 2, modelType: 'islamic_dome' },
   { id: 'kinshasa', name: 'Kinszasa', country: 'DR Konga', landmark: 'Wieża Kongo', lat: -4.4419, lon: 15.2663, tier: 2, modelType: 'tropical_spire' },
   { id: 'riyadh', name: 'Rijad', country: 'Arabia Saudyjska', landmark: 'Kingdom Centre', lat: 24.7136, lon: 46.6753, tier: 2, modelType: 'arabian_spire' },
-  { id: 'tehran', name: 'Teheran', country: 'Iran', landmark: 'Kopuła Perska', lat: 35.6892, lon: 51.389, tier: 2, modelType: 'steppe_mausoleum' },
+  { id: 'tehran', name: 'Teheran', country: 'Iran', landmark: 'Wieża Azadi', lat: 35.6892, lon: 51.389, tier: 2, modelType: 'steppe_mausoleum' },
 
   // === TIER 3 (Stolice regionalne — widoczne na mapach kontynentalnych i Bliskiego Wschodu) ===
   // Europa
@@ -398,8 +398,8 @@ const RAW_CAPITALS = [
   { id: 'helsinki', name: 'Helsinki', country: 'Finlandia', landmark: 'Katedra w Helsinkach', lat: 60.1699, lon: 24.9384, tier: 3, modelType: 'nordic_spire' },
   { id: 'bucharest', name: 'Bukareszt', country: 'Rumunia', landmark: 'Pałac Parlamentu', lat: 44.4268, lon: 26.1025, tier: 3, modelType: 'palace_castle' },
   { id: 'budapest', name: 'Budapeszt', country: 'Węgry', landmark: 'Parlament Węgierski', lat: 47.4979, lon: 19.0402, tier: 3, modelType: 'budapest_parliament' },
-  { id: 'amsterdam', name: 'Amsterdam', country: 'Holandia', landmark: 'Królewska Wieża', lat: 52.3676, lon: 4.9041, tier: 3, modelType: 'cathedral_euro' },
-  { id: 'belgrade', name: 'Belgrad', country: 'Serbia', landmark: 'Twierdza Kalemegdan', lat: 44.7866, lon: 20.4489, tier: 3, modelType: 'fortress_citadel' },
+  { id: 'amsterdam', name: 'Amsterdam', country: 'Holandia', landmark: 'Kamienice nad kanałami', lat: 52.3676, lon: 4.9041, tier: 3, modelType: 'cathedral_euro' },
+  { id: 'belgrade', name: 'Belgrad', country: 'Serbia', landmark: 'Cerkiew św. Sawy', lat: 44.7866, lon: 20.4489, tier: 3, modelType: 'fortress_citadel' },
   { id: 'sofia', name: 'Sofia', country: 'Bułgaria', landmark: 'Sobór Aleksandra Newskiego', lat: 42.6977, lon: 23.3219, tier: 3, modelType: 'onion_dome' },
   { id: 'bern', name: 'Berno', country: 'Szwajcaria', landmark: 'Katedra Alpejska', lat: 46.948, lon: 7.4474, tier: 3, modelType: 'cathedral_euro' },
 
@@ -450,8 +450,8 @@ const RAW_CAPITALS = [
 
   // === ROZSZERZONA BAZA PRAWDZIWYCH MIAST (do losowych Garnizonów na prawdziwych koordynatach) ===
   // Europa Zachodnia (dodatkowe 24 miasta)
-  { id: 'brussels', name: 'Bruksela', country: 'Belgia', landmark: 'Grand-Place', lat: 50.8503, lon: 4.3517, tier: 3, modelType: 'gothic_parliament' },
-  { id: 'copenhagen', name: 'Kopenhaga', country: 'Dania', landmark: 'Pałac Christiansborg', lat: 55.6761, lon: 12.5683, tier: 3, modelType: 'nordic_spire' },
+  { id: 'brussels', name: 'Bruksela', country: 'Belgia', landmark: 'Atomium', lat: 50.8503, lon: 4.3517, tier: 3, modelType: 'gothic_parliament' },
+  { id: 'copenhagen', name: 'Kopenhaga', country: 'Dania', landmark: 'Børsen', lat: 55.6761, lon: 12.5683, tier: 3, modelType: 'nordic_spire' },
   { id: 'barcelona', name: 'Barcelona', country: 'Hiszpania', landmark: 'Sagrada Família', lat: 41.3874, lon: 2.1686, tier: 3, modelType: 'cathedral_euro' },
   { id: 'seville', name: 'Sewilla', country: 'Hiszpania', landmark: 'Giralda', lat: 37.3891, lon: -5.9845, tier: 3, modelType: 'islamic_dome' },
   { id: 'valencia', name: 'Walencja', country: 'Hiszpania', landmark: 'Wieże Serranos', lat: 39.4699, lon: -0.3763, tier: 3, modelType: 'fortress_citadel' },
@@ -569,6 +569,7 @@ const RAW_CAPITALS = [
   { id: 'sanaa', name: 'Sana', country: 'Jemen', landmark: 'Cytadela Sany', lat: 15.3694, lon: 44.191, tier: 3, modelType: 'arabian_spire' },
   { id: 'tbilisi', name: 'Tbilisi', country: 'Gruzja', landmark: 'Twierdza Narikala', lat: 41.7151, lon: 44.8271, tier: 3, modelType: 'fortress_citadel' },
   { id: 'yerevan', name: 'Erywań', country: 'Armenia', landmark: 'Kaskada w Erywaniu', lat: 40.1872, lon: 44.5152, tier: 3, modelType: 'parthenon' },
+  { id: 'reykjavik', name: 'Reykjavík', country: 'Islandia', landmark: 'Hallgrímskirkja', lat: 64.142, lon: -21.9266, tier: 3, modelType: 'cathedral_euro' },
 ];
 
 export const WORLD_CAPITALS = RAW_CAPITALS.map((cap, idx) => {
@@ -577,6 +578,7 @@ export const WORLD_CAPITALS = RAW_CAPITALS.map((cap, idx) => {
   );
   return Object.freeze({
     ...cap,
+    landmarkId: cap.id,
     isBotCapital: true,
     isHistoricalGrandCity: true,
     resourceMultiplier: 1.5,
@@ -612,7 +614,7 @@ export function computeDynamicPointCount(
   matchConfig = {},
   mapGrid = null,
   factor = 0.32,
-  rng = Math.random,
+  rng = () => 0.5,
   { minCount = 3, maxCount = 44, minLandPerPoint = 3400 } = {}
 ) {
   const players = Math.max(1, Math.round(Number(matchConfig.playerCount ?? matchConfig.players ?? 1) || 1));
@@ -695,131 +697,66 @@ function shuffleWithRng(arr, rng) {
   return out;
 }
 
-function snapToNearbyLand(grid, width, height, cx, cy, maxRadius = 8) {
-  const rx = Math.max(1, Math.min(width - 2, Math.round(cx)));
-  const ry = Math.max(1, Math.min(height - 2, Math.round(cy)));
-  if (grid[ry * width + rx] !== TERRAIN.WATER) {
-    return { x: rx, y: ry };
-  }
-  for (let r = 1; r <= maxRadius; r += 1) {
-    let best = null;
-    let bestDistSq = Infinity;
-    for (let dy = -r; dy <= r; dy += 1) {
-      const ny = ry + dy;
-      if (ny < 1 || ny >= height - 1) continue;
-      for (let dx = -r; dx <= r; dx += 1) {
-        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-        const nx = rx + dx;
-        if (nx < 1 || nx >= width - 1) continue;
-        if (grid[ny * width + nx] !== TERRAIN.WATER) {
-          const dSq = dx * dx + dy * dy;
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            best = { x: nx, y: ny };
-          }
-        }
-      }
-    }
-    if (best) return best;
-  }
-  return null;
+const CAPITAL_SNAP_RADIUS = 2;
+const GARRISON_GAP = 2;
+
+/** Przelicza współrzędne miast na udział w szerokości i wysokości wybranej mapy. */
+export function getCapitalCatalogue(mapConfig, capitals = WORLD_CAPITALS, maxTier = Infinity) {
+  const bounds = mapConfig?.bounds;
+  if (!bounds) return [];
+  const { minLon, maxLon, minLat, maxLat } = bounds;
+  return capitals.flatMap((city) => {
+    const nx = (city.lon - minLon) / (maxLon - minLon);
+    const ny = (maxLat - city.lat) / (maxLat - minLat);
+    if (!(nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1) || (city.tier ?? 1) > maxTier) return [];
+    return [{ ...city, nx, ny }];
+  });
 }
 
-/**
- * Losuje dynamiczną liczbę i podzbiór Garnizonów Miast na KAŻDY mecz,
- * lecz KAŻDE wylosowane miasto stoi WYŁĄCZNIE na swoich prawdziwych współrzędnych geograficznych (lat, lon)
- * wewnątrz granic wybranej mapy (z zachowaniem nienakładających się stref homeRadius).
- */
-export function generateRandomGarrisonCapitals(mapData, matchConfig = {}, rng = Math.random) {
-  if (!mapData || !mapData.grid || !mapData.width || !mapData.height) return [];
-
-  const { width, height, grid, config } = mapData;
-  const baseRadius = Math.max(13, Math.min(17, Math.round(config?.spawnBlockedRadius || 14)));
-  const minAreaPerGarrison = Math.max(2400, Math.round(Math.PI * Math.pow(baseRadius * 1.9, 2)));
-
-  const targetCount = computeDynamicPointCount(matchConfig, grid, 0.32, rng, {
-    minCount: 3,
-    maxCount: 42,
-    minLandPerPoint: minAreaPerGarrison,
-  });
-
-  const bounds = config?.bounds || null;
-  const lonSpan = bounds ? Math.max(0.01, bounds.maxLon - bounds.minLon) : 1;
-  const latSpan = bounds ? Math.max(0.01, bounds.maxLat - bounds.minLat) : 1;
-  const lonPad = lonSpan * 0.02;
-  const latPad = latSpan * 0.02;
-
-  // Wyznacz kandydatów wyłącznie z prawdziwych miast leżących wewnątrz granic wybranej mapy
-  const realCandidates = [];
-  if (bounds) {
-    for (let i = 0; i < WORLD_CAPITALS.length; i += 1) {
-      const cap = WORLD_CAPITALS[i];
-      if (
-        cap.lon < bounds.minLon + lonPad ||
-        cap.lon > bounds.maxLon - lonPad ||
-        cap.lat < bounds.minLat + latPad ||
-        cap.lat > bounds.maxLat - latPad
-      ) {
-        continue;
-      }
-      const px = ((cap.lon - bounds.minLon) / lonSpan) * width;
-      const py = ((bounds.maxLat - cap.lat) / latSpan) * height;
-      const snapped = snapToNearbyLand(grid, width, height, px, py, 8);
-      if (!snapped) continue;
-      realCandidates.push({
-        ...cap,
-        x: snapped.x,
-        y: snapped.y,
-      });
+function snapCapitalToLand(grid, width, height, x, y) {
+  let nearest = null;
+  let bestDistance = CAPITAL_SNAP_RADIUS ** 2;
+  for (let ny = Math.max(0, Math.ceil(y - CAPITAL_SNAP_RADIUS)); ny <= Math.min(height - 1, Math.floor(y + CAPITAL_SNAP_RADIUS)); ny += 1) {
+    for (let nx = Math.max(0, Math.ceil(x - CAPITAL_SNAP_RADIUS)); nx <= Math.min(width - 1, Math.floor(x + CAPITAL_SNAP_RADIUS)); nx += 1) {
+      const distance = (nx - x) ** 2 + (ny - y) ** 2;
+      if (grid[ny * width + nx] === TERRAIN.WATER || distance > bestDistance || (nearest && distance === bestDistance)) continue;
+      nearest = { x: nx, y: ny };
+      bestDistance = distance;
     }
   }
+  return nearest;
+}
 
-  // Przetasuj prawdziwe miasta w regionie -> każdy mecz losuje inny podzbiór z prawdziwej geografii
-  const shuffled = shuffleWithRng(realCandidates, rng);
-  const minSpacingStrict = Math.max(baseRadius * 2 + 6, Math.round(Math.min(width, height) * 0.055));
-  const minSpacingRelaxed = Math.max(baseRadius * 2 + 2, Math.round(minSpacingStrict * 0.78));
-
-  const chosen = [];
-  const chosenIds = new Set();
-
-  const tryPickRealCities = (minDist) => {
-    const minDistSq = minDist * minDist;
-    for (let i = 0; i < shuffled.length && chosen.length < targetCount; i += 1) {
-      const cand = shuffled[i];
-      if (chosenIds.has(cand.id)) continue;
-      let ok = true;
-      for (let j = 0; j < chosen.length; j += 1) {
-        const other = chosen[j];
-        const dx = cand.x - other.x;
-        const dy = cand.y - other.y;
-        if (dx * dx + dy * dy < minDistSq) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) {
-        chosen.push(cand);
-        chosenIds.add(cand.id);
-      }
-    }
-  };
-
-  tryPickRealCities(minSpacingStrict);
-  if (chosen.length < targetCount) {
-    tryPickRealCities(minSpacingRelaxed);
-  }
-
-  return chosen.map((tpl) => {
-    const scaledRadius = Math.max(
-      13,
-      Math.min(17, Math.round(baseRadius * (tpl.spawnBlockedRadius || 1)))
-    );
-    return {
-      ...tpl,
-      isBotCapital: true,
-      isHistoricalGrandCity: true,
-      resourceMultiplier: tpl.resourceMultiplier || 1.5,
-      spawnBlockedRadius: scaledRadius,
-    };
+export function locateMapCapitals({ config, grid, width, height }, maxTier = Infinity) {
+  if (!grid || !width || !height) return [];
+  return getCapitalCatalogue(config, WORLD_CAPITALS, maxTier).flatMap((city) => {
+    const position = snapCapitalToLand(grid, width, height, city.nx * width, city.ny * height);
+    return position ? [{ ...city, ...position }] : [];
   });
+}
+
+export function generateRandomGarrisonCapitals(mapData, matchConfig = {}, rng) {
+  try {
+    if (!mapData?.grid || !mapData.width || !mapData.height || typeof rng !== 'function') return [];
+    const { grid, config } = mapData;
+    const baseRadius = Math.max(13, Math.min(17, Math.round(config?.spawnBlockedRadius || 14)));
+    const targetCount = computeDynamicPointCount(matchConfig, grid, 0.32, rng, {
+      minCount: 3,
+      maxCount: 42,
+      minLandPerPoint: Math.max(2400, Math.round(Math.PI * (baseRadius * 1.9) ** 2)),
+    });
+    const candidates = shuffleWithRng(locateMapCapitals(mapData), rng);
+    const chosen = [];
+    for (const city of candidates) {
+      if (chosen.length >= targetCount) break;
+      const radius = Math.max(13, Math.min(17, Math.round(baseRadius * (city.spawnBlockedRadius || 1))));
+      if (chosen.some((other) =>
+        (city.x - other.x) ** 2 + (city.y - other.y) ** 2 < (radius + other.spawnBlockedRadius + GARRISON_GAP) ** 2)) continue;
+      chosen.push({ ...city, spawnBlockedRadius: radius });
+    }
+    return chosen;
+  } catch (error) {
+    console.error('Nie udało się rozmieścić garnizonów stolic.', error);
+    return [];
+  }
 }

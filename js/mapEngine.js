@@ -1,11 +1,9 @@
-import { PALETTE, TERRAIN, WORLD_CAPITALS } from './mapsConfig.js';
+import { locateMapCapitals, PALETTE, TERRAIN } from './mapsConfig.js';
 import {
   classifyTerrainGrid,
   decodeTopoJsonLand,
   fbm2D,
-  getCapitalsInMap,
   projectLatLonToGrid,
-  snapCapitalToNearestLand,
 } from './geoMath.js';
 import { getOfflineLandPolygons } from './offlineAtlas.js';
 
@@ -81,14 +79,11 @@ export class MapEngine {
     });
 
     const bufferCanvas = this.renderTerrainToCanvas(grid, width, height, mapConfig.noiseSeed, relief);
-    const visibleCapitals = getCapitalsInMap(WORLD_CAPITALS, mapConfig).map((cap) => {
-      const snapped = snapCapitalToNearestLand(grid, width, height, cap.gridX, cap.gridY, 12);
-      return {
+    const visibleCapitals = locateMapCapitals({ config: mapConfig, grid, width, height }, mapConfig.maxCapitalTier ?? 3)
+      .map((cap) => ({
         ...cap,
-        x: snapped.x + 0.5,
-        y: snapped.y + 0.5,
-      };
-    });
+        spawnBlockedRadius: Math.round((mapConfig.spawnBlockedRadius ?? 36) * cap.spawnBlockedRadius),
+      }));
 
     const builtMap = {
       config: mapConfig,
