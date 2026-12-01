@@ -36,7 +36,7 @@ import {
 import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
 import { FLAG_PALETTE, playerFlagImageSource } from './playerFlag.js';
-import { APP_VERSION, CHANGELOG_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
+import { APP_VERSION, CHANGELOG_SEEN_KEY, NEWS_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
@@ -556,6 +556,42 @@ class FloatWarsApp {
     }
   }
 
+  bindReleaseNews() {
+    try {
+      const dialog = document.getElementById('release-news-modal');
+      const button = document.getElementById('btn-open-release-news');
+      const unreadDot = document.getElementById('release-news-unread');
+      if (!dialog || !button || !unreadDot) return;
+      this.newsDialog = dialog;
+
+      for (const label of document.querySelectorAll('[data-news-version]')) {
+        label.textContent = APP_VERSION;
+      }
+
+      const open = () => {
+        try {
+          if (!dialog.open) dialog.showModal();
+        } catch (error) {
+          console.warn('Nie udało się otworzyć newsów.', error);
+        }
+      };
+      button.addEventListener('click', open);
+      dialog.querySelector('form')?.addEventListener('submit', () => {
+        try {
+          writeSoundPreference(NEWS_SEEN_KEY, APP_VERSION);
+          unreadDot.hidden = true;
+        } catch (error) {
+          console.warn('Nie udało się oznaczyć newsów jako przeczytanych.', error);
+        }
+      });
+
+      unreadDot.hidden = readSoundPreference(NEWS_SEEN_KEY) === APP_VERSION;
+      if (!unreadDot.hidden) open();
+    } catch (error) {
+      console.warn('Nie udało się uruchomić newsów.', error);
+    }
+  }
+
   async init() {
     const session = this.accountManager.getSession();
     if (session && session.login) {
@@ -566,6 +602,7 @@ class FloatWarsApp {
     }
     this.bindPlayerFlagEditor();
     this.bindSoundAndChangelog();
+    this.bindReleaseNews();
     if (this.saveManager.isCloudMode()) {
       window.setInterval(() => this.pollCloudSaveLobby(), SAVE_LOBBY_POLL_MS);
     }
@@ -3841,7 +3878,7 @@ class FloatWarsApp {
 
     // Klawiatura: ESC, 1–5 (budynki), T (Badania), P (pauza), WASD/Strzałki, R (reset), +/- (zoom)
     window.addEventListener('keydown', (e) => {
-      if (this.changelogDialog?.open) return;
+      if (this.changelogDialog?.open || this.newsDialog?.open) return;
       if (e.code === 'Escape') {
         if (this.isAuthModalOpen) {
           e.preventDefault();

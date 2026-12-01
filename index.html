@@ -55,6 +55,11 @@
               <polygon points="26,2 34,5 26,8" fill="#e5624c" />
             </svg>
             <h1 class="brand-title topbar-title">FloatWars</h1>
+            <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
+              <span aria-hidden="true">📰</span>
+              <span><span data-news-version>Beta 1.0</span> • Newsy</span>
+              <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
+            </button>
           </div>
 
           <div class="topbar-nick-group">
@@ -1364,6 +1369,21 @@
           </div>
         </div>
       </div>
+
+      <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
+        <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.0</span> — Co nowego?</h2>
+        <ul class="release-news-list">
+          <li>Multiplayer Online i zapisy Lobby</li>
+          <li>Góry 2.5D wpływające na tempo walki</li>
+          <li>Złoża surowców i kopalnie</li>
+          <li>Pory roku zmieniające warunki gry</li>
+          <li>Bazy wojskowe, lotnictwo, flota i rakiety</li>
+          <li>Pełny tryb mobilny z obsługą gestów</li>
+        </ul>
+        <form method="dialog" class="release-news-actions">
+          <button type="submit" class="primary-cta" autofocus>Zaczynamy!</button>
+        </form>
+      </dialog>
 
       <dialog id="changelog-modal" class="escape-modal-panel changelog-modal" aria-labelledby="changelog-title">
         <div class="modal-head-row">

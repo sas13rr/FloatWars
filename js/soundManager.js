@@ -1,4 +1,5 @@
-export const APP_VERSION = '5.7';
+export const APP_VERSION = 'Beta 1.0';
+export const NEWS_SEEN_KEY = 'floatwars.news.seenVersion';
 export const SOUND_MUTE_KEY = 'floatwars.sound.muted';
 export const CHANGELOG_SEEN_KEY = 'floatwars.changelog.seen';
 
