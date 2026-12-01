@@ -711,10 +711,13 @@ function findLandingWaterPath({ basins, width, height }, departures, landing) {
   const heap = new WaterPathHeap();
   const costs = new Int32Array(basins.length).fill(0x7fffffff);
   const parents = new Int32Array(basins.length);
-  const estimate = (x, y) => {
+  const maxEstimate = 10 * (width + height);
+  const enqueue = (idx, cost, x, y) => {
     const dx = Math.max(0, Math.abs(x - landing.x) - 1);
     const dy = Math.max(0, Math.abs(y - landing.y) - 1);
-    return 10 * Math.max(dx, dy) + 4 * Math.min(dx, dy);
+    const estimate = 10 * Math.max(dx, dy) + 4 * Math.min(dx, dy);
+    // Przy identycznym koszcie trasy prowadź kolejkę w stronę celu.
+    heap.push({ idx, cost, f: (cost + estimate) * (maxEstimate + 1) + estimate });
   };
 
   for (const [idx, { preferred }] of departures) {
@@ -722,7 +725,7 @@ function findLandingWaterPath({ basins, width, height }, departures, landing) {
     const cost = preferred ? 0 : LANDING_PORT_PREFERENCE;
     costs[idx] = cost;
     parents[idx] = -1;
-    heap.push({ idx, cost, f: cost + estimate(idx % width, Math.floor(idx / width)) });
+    enqueue(idx, cost, idx % width, Math.floor(idx / width));
   }
 
   while (heap.size > 0) {
@@ -742,7 +745,7 @@ function findLandingWaterPath({ basins, width, height }, departures, landing) {
       if (cost >= costs[next]) continue;
       costs[next] = cost;
       parents[next] = current.idx;
-      heap.push({ idx: next, cost, f: cost + estimate(nx, ny) });
+      enqueue(next, cost, nx, ny);
     }
   }
   return null;
