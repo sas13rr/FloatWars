@@ -1,0 +1,65 @@
+# FloatWars · Beta 1.0
+
+![Wersja Beta 1.0](https://img.shields.io/badge/wersja-Beta%201.0-e8aa3b)
+![Sterowanie na komputerze i telefonie](https://img.shields.io/badge/sterowanie-komputer%20%2F%20telefon-3178c6)
+[![Wdrożenie GitHub Pages](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml/badge.svg)](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml)
+
+FloatWars to przeglądarkowa strategia terytorialna czasu rzeczywistego w 2.5D. Rozwijaj gospodarkę, zawieraj sojusze i prowadź walkę na lądzie, na morzu i w powietrzu.
+
+**[▶️ Zagraj teraz](https://sas13rr.github.io/FloatWars/)**
+
+## ⚔️ Co znajdziesz w grze
+
+- **Solo i Multiplayer Online.** Dołącz do pokoju 8-literowym kodem. Supabase Realtime synchronizuje komendy, a deterministyczna symulacja korzysta z generatora `mulberry32`.
+- **Zapisy lokalne i w chmurze.** Zapisuj mecze Solo i Lobby. W Lobby zapis wykonuje Host albo zatwierdzają go gracze w głosowaniu.
+- **Ekonomia i mapa 2.5D.** Góry i pory roku wpływają na rozgrywkę. Przejmuj złoża i Kopalnie Węgla, rozwijaj Gospodarstwa i Fabryki oraz połącz je z siecią kolejową i handlem morskim przez Porty.
+- **Wojsko, badania i dyplomacja.** Buduj Forty, Bazy wojskowe, Lotniska, Okręty i Radary. W późnej fazie gry odblokuj Silosy Rakietowe oraz obronę SAM. Rozwijaj Drzewko Badań i negocjuj z innymi państwami.
+- **Flagi, dźwięk i telefon.** Projektuj flagę w SVG, korzystaj z efektów Web Audio API i graj na responsywnym interfejsie z gestami dotykowymi.
+
+## 🎮 Sterowanie
+
+| Akcja | Komputer | Telefon |
+| --- | --- | --- |
+| Zajmij teren lub zaatakuj | Kliknij cel lewym przyciskiem myszy | Dotknij celu |
+| Otwórz Dyplomację | Kliknij państwo prawym przyciskiem myszy (PPM) | Przytrzymaj palec na państwie przez ok. 450 ms |
+| Przesuń mapę | `WASD` lub strzałki | Przeciągnij jednym palcem |
+| Przybliż lub oddal mapę | Kółko myszy albo `+` / `−` | Zsuń lub rozsuń dwa palce (pinch-to-zoom) |
+| Zmień procent armii wysyłanej do ataku | `Shift` + kółko myszy | Użyj suwaka armii |
+| Buduj i badaj | `1`–`5` wybierają miasto, fort, fabrykę, stolicę lub port. `T` otwiera badania | Użyj przycisków **Buduj** i **Badania** |
+| Menu, pauza i kamera | `Esc` otwiera menu lub zamyka panel. `P` przełącza pauzę. `R` dopasowuje widok mapy | Użyj przycisków menu i pauzy na ekranie |
+
+W meczu online pauzę i prędkość ustala Host.
+
+## 🛠️ Uruchomienie lokalne
+
+Użyj Node.js 24, tej samej wersji co w GitHub Actions. W katalogu repozytorium zainstaluj zależności i uruchom serwer deweloperski.
+
+```bash
+npm install
+npm run dev
+```
+
+Serwer deweloperski udostępnia grę pod adresem [http://localhost:3000](http://localhost:3000).
+
+Aby przygotować wersję produkcyjną, uruchom `npm run build`. Vite zapisze wynik w `dist/`.
+
+### Konfiguracja Supabase
+
+Skopiuj `.env.example` do `.env.local` i ustaw poniższe zmienne, aby włączyć konta, zapisy w chmurze i Multiplayer Online. [Plik przykładowy](.env.example)
+
+| Zmienna | Wartość |
+| --- | --- |
+| `VITE_SUPABASE_URL` | URL projektu Supabase |
+| `VITE_SUPABASE_ANON_KEY` | Publiczny klucz `anon` lub `publishable` z tego samego projektu |
+
+**Bez tych wartości** gra działa lokalnie w jednej przeglądarce. Zapisy lokalne korzystają z `localStorage`.
+
+**Nigdy nie używaj klucza `service_role` na froncie.** Vite osadza wartości zmiennych `VITE_*` w publicznej paczce JavaScript.
+
+Jeśli konfigurujesz własny projekt, przygotuj tabele `fw_accounts`, `fw_saves` i `fw_lobbies` według SQL oraz migracji w repozytorium. Po restarcie Vite sprawdź połączenie w konsoli przeglądarki poleceniem `await window.__fwCloudTest()`. [Schemat i RPC](js/cloudConfig.js) · [Migracje](supabase/migrations)
+
+## 🚀 Wdrożenie na GitHub Pages
+
+Workflow uruchamia się po każdym pushu na `main`. Wykonuje `npm ci` i `npm run build`, przekazuje obie zmienne Supabase z sekretów repozytorium i publikuje `dist/`. [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
+
+W ustawieniach GitHub Pages jako źródło publikacji wybierz **GitHub Actions**. Aby wdrożona gra korzystała z Supabase, dodaj obie wartości jako sekrety repozytorium o nazwach z tabeli powyżej.
