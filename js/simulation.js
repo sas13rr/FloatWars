@@ -147,6 +147,9 @@ const SEASONS = [
 const RESOURCE_GUARD_RADIUS = 6;
 const RESOURCE_GUARD_SOLDIERS = Object.freeze({ coal: 350, oil: 500, gold: 600 });
 const RESOURCE_GUARD_DEFENSE = 1.35;
+const RESOURCE_GUARD_GROWTH_TICKS = 20 * SIM_TICK_RATE;
+const RESOURCE_INTEGRATION_SEC = Object.freeze({ coal: 15, gold: 15, oil: 30 });
+const CAPITAL_INTEGRATION_SEC = 10;
 const RESOURCE_CAPTURE_BOUNTY = 300;
 const RESOURCE_GUARD_NAMES = { coal: 'Kopalnia Węgla', oil: 'Szyb Naftowy', gold: 'Kopalnia Złota' };
 const TERRAIN_COMBAT = Object.freeze({
@@ -1679,6 +1682,14 @@ export class GameSimulation {
     }
 
     this.ownerGrid[idx] = newOwnerId;
+    if (this.active && this.resourceDeposits.length) {
+      const deposit = this.getResourceDepositAt(x, y);
+      if (deposit) {
+        const owner = this.factions.get(newOwnerId);
+        deposit.integrationUntilTick = owner && owner.type !== 'resource_guard'
+          ? this.simTickCount + RESOURCE_INTEGRATION_SEC[deposit.type] * SIM_TICK_RATE : 0;
+      }
+    }
 
     if (newOwnerId > 0) {
       const nextFaction = this.factions.get(newOwnerId);
@@ -2404,6 +2415,7 @@ export class GameSimulation {
     if (!faction || !Array.isArray(faction.grandCities)) return totals;
     for (let i = 0; i < faction.grandCities.length; i += 1) {
       const gc = faction.grandCities[i];
+      if (this.getIntegrationSeconds(gc)) continue;
       const b = gc.cityBonus;
       if (b) {
         if (b.popPct) totals.popPct += b.popPct;
@@ -2520,9 +2532,41 @@ export class GameSimulation {
     }
   }
 
+  getResourceDepositAt(x, y) {
+    if (this.indexedResourceDeposits !== this.resourceDeposits) {
+      this.indexedResourceDeposits = this.resourceDeposits;
+      this.resourceDepositsByIndex = new Map(this.resourceDeposits.map((deposit) =>
+        [deposit.y * this.width + deposit.x, deposit]));
+    }
+    return this.resourceDepositsByIndex.get(y * this.width + x);
+  }
+
+  getIntegrationSeconds(site) {
+    return Math.max(0, Math.ceil(((site?.integrationUntilTick ?? 0) - this.simTickCount) / SIM_TICK_RATE));
+  }
+
+  getResourceDefense(deposit) {
+    const owner = this.factions.get(this.ownerGrid[deposit.y * this.width + deposit.x]);
+    return owner?.type === 'resource_guard' ? Math.ceil(owner.soldiers) : 0;
+  }
+
+  stepResourceGuards() {
+    if (this.simTickCount % RESOURCE_GUARD_GROWTH_TICKS !== 0) return;
+    for (const deposit of this.resourceDeposits) {
+      const owner = this.factions.get(this.ownerGrid[deposit.y * this.width + deposit.x]);
+      if (owner?.type !== 'resource_guard') continue;
+      const base = RESOURCE_GUARD_SOLDIERS[deposit.type];
+      const reserve = base * 2 - owner.soldiers;
+      if (reserve > 0) owner.soldiers += Math.min(reserve, Math.round(base * 0.02));
+      owner.troops = owner.soldiers;
+    }
+  }
+
   getDepositIncomeByOwner(incomeByOwner = new Map()) {
     incomeByOwner.clear();
-    for (const { type, x, y } of this.resourceDeposits) {
+    for (const deposit of this.resourceDeposits) {
+      if (this.getIntegrationSeconds(deposit)) continue;
+      const { type, x, y } = deposit;
       const ownerId = this.ownerGrid[y * this.width + x];
       const owner = ownerId > 0 ? this.factions.get(ownerId) : null;
       if (owner && owner.type !== 'resource_guard') {
@@ -2536,7 +2580,7 @@ export class GameSimulation {
     if (!faction) return;
     if (faction.type === 'resource_guard') {
       const deposit = this.resourceDeposits.find(({ x, y }) => x === faction.homeX && y === faction.homeY);
-      faction.maxSoldiers = RESOURCE_GUARD_SOLDIERS[deposit?.type] ?? faction.soldiers;
+      faction.maxSoldiers = (RESOURCE_GUARD_SOLDIERS[deposit?.type] ?? faction.soldiers) * 2;
       faction.maxPop = faction.maxSoldiers;
       faction.maxWorkers = 0;
       faction.goldPerSec = 0;
@@ -2567,7 +2611,10 @@ export class GameSimulation {
       if (faction.cities[i].isGrandCity) upgradedGrandCount += 1;
       else regularCityCount += 1;
     }
-    const historicalGrandCount = (faction.grandCities || []).length;
+    let historicalGrandCount = 0;
+    for (const site of faction.grandCities) {
+      if (!this.getIntegrationSeconds(site)) historicalGrandCount += 1;
+    }
     const totalGrandCities = historicalGrandCount + upgradedGrandCount;
 
     faction.maxPop = computeMaxPop(
@@ -2598,8 +2645,10 @@ export class GameSimulation {
     }
     if (depositIncome === undefined) {
       depositIncome = 0;
-      for (const { type, x, y } of this.resourceDeposits) {
-        if (this.ownerGrid[y * this.width + x] === faction.id) depositIncome += RES_INCOME[type];
+      for (const deposit of this.resourceDeposits) {
+        const { type, x, y } = deposit;
+        if (this.ownerGrid[y * this.width + x] === faction.id &&
+            !this.getIntegrationSeconds(deposit)) depositIncome += RES_INCOME[type];
       }
     }
     const factionIncome = faction.type === 'garrison'
@@ -3049,6 +3098,11 @@ export class GameSimulation {
 
     const troopsToSend = Math.floor(attacker.soldiers * sendPct);
     const minTroops = attackerId === PLAYER_ID ? 25 : 35;
+    const deposit = this.getResourceDepositAt(gx, gy);
+    const required = deposit ? this.getResourceDefense(deposit) : 0;
+    if (troopsToSend < required) {
+      return { ok: false, message: `Do ataku na złoże wyślij co najmniej ${required} żołnierzy.` };
+    }
     if (troopsToSend < minTroops) {
       return { ok: false, message: `Za mało żołnierzy do ataku (min. ${minTroops})` };
     }
@@ -4855,6 +4909,14 @@ export class GameSimulation {
         modelType: stolenCap.modelType,
       });
 
+      if (!attacker.grandCities.some((site) => site.x === stolenCap.x && site.y === stolenCap.y)) {
+        attacker.grandCities.push({
+          ...stolenCap,
+          capturedCapital: true,
+          integrationUntilTick: this.simTickCount + CAPITAL_INTEGRATION_SEC * SIM_TICK_RATE,
+        });
+      }
+
       if (attacker.id === PLAYER_ID) {
         this.pushFloatingText(x, y, `+${formatGold(bounty)} złota (Stolica!)`, '#ffd56b');
         this.pushEvent(
@@ -4875,6 +4937,7 @@ export class GameSimulation {
         if (Math.abs(gc.x - x) <= 3 && Math.abs(gc.y - y) <= 3) {
           defender.grandCities.splice(i, 1);
           if (!attacker.grandCities) attacker.grandCities = [];
+          gc.integrationUntilTick = this.simTickCount + CAPITAL_INTEGRATION_SEC * SIM_TICK_RATE;
           attacker.grandCities.push(gc);
           statsChanged = true;
           if (attacker.id === PLAYER_ID) {
@@ -4915,13 +4978,13 @@ export class GameSimulation {
       conqueror.grandCities.push({
         ...cap,
         isHistorical: true,
+        integrationUntilTick: this.simTickCount + CAPITAL_INTEGRATION_SEC * SIM_TICK_RATE,
         resourceMultiplier: cap.resourceMultiplier || 1.5,
       });
     }
     const bounty = GARRISON_FACTION_CONFIG.captureBounty;
     conqueror.gold += bounty;
     this.recordGoldEarned(conqueror, bounty);
-    this.railways.onNewStationBuilt(this, Math.round(cap.x), Math.round(cap.y), 'grand_city');
 
     if (conqueror.id === PLAYER_ID) {
       this.stats.garrisonsConquered = (this.stats.garrisonsConquered || 0) + 1;
@@ -5173,6 +5236,7 @@ export class GameSimulation {
     });
 
     this.runTickSubsystem('Ekonomia', () => {
+      this.stepResourceGuards();
       const depositIncome = this.resourceDeposits.length > 0
         ? this.getDepositIncomeByOwner(this.depositIncomeScratch ??= new Map()) : null;
       for (const faction of this.factions.values()) {
@@ -5233,6 +5297,11 @@ export class GameSimulation {
 
   stepFactionEconomy(faction, tickDt, depositIncome) {
     if (faction.type === 'resource_guard') return;
+    for (const site of faction.grandCities) {
+      if (site.integrationUntilTick === this.simTickCount) {
+        this.railways.onNewStationBuilt(this, Math.round(site.x), Math.round(site.y), 'grand_city');
+      }
+    }
     this.recomputeFactionStats(faction, depositIncome);
 
     const totalPop = faction.soldiers + faction.workers;
@@ -5806,6 +5875,7 @@ export class GameSimulation {
       seed: this.seed,
       rngState: this.rng.getState(),
       elapsedSeconds: this.elapsedSeconds,
+      simTickCount: this.simTickCount,
       seasonsEnabled: this.seasonsEnabled,
       season: this.season?.id ?? null,
       spawnShieldRemaining: this.spawnShieldRemaining,
@@ -5922,6 +5992,9 @@ export class GameSimulation {
           if (occupied.has(idx) || grid[idx] === TERRAIN.WATER) continue;
           occupied.add(idx);
           const restored = { type, x, y };
+          if (Number.isSafeInteger(deposit.integrationUntilTick) && deposit.integrationUntilTick > 0) {
+            restored.integrationUntilTick = deposit.integrationUntilTick;
+          }
           if (deposit.captureRewardGranted === true) restored.captureRewardGranted = true;
           this.resourceDeposits.push(restored);
         }
@@ -5963,7 +6036,8 @@ export class GameSimulation {
     this.nextFloatingId = 1;
     this.nextTracerId = 1;
 
-    this.simTickCount = Math.round((this.elapsedSeconds || 0) * 20);
+    this.simTickCount = Number.isSafeInteger(payload.simTickCount) && payload.simTickCount >= 0
+      ? payload.simTickCount : Math.round((this.elapsedSeconds || 0) * SIM_TICK_RATE);
     this.stats = {
       botsConquered: Number(payload.stats?.botsConquered) || 0,
       nationsConquered: Number(payload.stats?.nationsConquered) || 0,

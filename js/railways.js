@@ -331,6 +331,7 @@ export class RailwayManager {
       const grandCities = faction.grandCities || [];
       for (let i = 0; i < grandCities.length; i += 1) {
         const gc = grandCities[i];
+        if (sim.getIntegrationSeconds?.(gc)) continue;
         stations.push({
           key: `gcity:${Math.round(gc.x)}:${Math.round(gc.y)}`,
           type: 'grand_city',
@@ -364,6 +365,7 @@ export class RailwayManager {
   }
 
   getCoalOwnerId(sim, x, y) {
+    if (sim.getIntegrationSeconds?.(sim.getResourceDepositAt?.(x, y))) return 0;
     const owner = sim.factions.get(sim.ownerGrid?.[y * sim.width + x]);
     return owner && owner.tileCount > 0 && owner.type !== 'resource_guard' ? owner.id : 0;
   }
@@ -919,6 +921,10 @@ export class RailwayManager {
       typeof sim.getFactionCityBonuses === 'function'
         ? sim.getFactionCityBonuses(ownerFaction)
         : { goldPct: 0, tradePct: 0 };
+    if (track.stationType === 'grand_city' && sim.getIntegrationSeconds?.(
+      sim.factions.get(stationOwnerId)?.grandCities?.find(({ x, y }) =>
+        Math.round(x) === track.stationX && Math.round(y) === track.stationY)
+    )) return;
     const isGrandStation =
       track.stationType === 'grand_city' ||
       Boolean(

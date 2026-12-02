@@ -5192,3 +5192,54 @@ body.admin-page {
 .flag-photo-trigger:disabled { opacity: 0.65; cursor: default; }
 
 .lb-player-flag[hidden], .lb-color-dot[hidden] { display: none; }
+
+.site-card {
+  position: fixed;
+  z-index: 18;
+  top: max(115px, calc(env(safe-area-inset-top) + 108px));
+  right: max(8px, env(safe-area-inset-right));
+  width: min(300px, calc(100vw - 16px));
+  padding: 10px 12px;
+  color: var(--text-primary);
+  background: rgba(15, 28, 46, 0.95);
+  border: 1px solid #c39956;
+  border-radius: 12px;
+  box-shadow: 0 8px 26px #050d19b0;
+  display: grid;
+  gap: 6px;
+}
+
+.site-card [hidden], .site-card[hidden], .site-card p:empty { display: none; }
+.site-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.site-card h3, .site-card p { margin: 0; }
+.site-card h3 { font-size: 1rem; }
+.site-card p { font-size: .79rem; }
+.site-card [data-site-status] { color: #ffe2a3; }
+.site-card [data-site-error] { color: var(--danger-text); }
+.site-card .primary-cta { min-height: 36px; padding: 5px 8px; }
+
+@media (max-width: 640px) {
+  .screen-overlay.menu-overlay {
+    background: linear-gradient(180deg, rgba(6, 14, 24, .26), rgba(6, 14, 24, .1) 60%, rgba(6, 14, 24, .2));
+  }
+  .menu-topbar { background: rgba(12, 24, 42, .78); box-shadow: 0 4px 14px #06102070; }
+  .menu-stage { flex: 0 0 auto; padding: clamp(20px, 6vh, 58px) 12px 18px; }
+  .menu-center-panel { padding: 10px 12px; gap: 9px; background: rgba(12, 25, 45, .78); }
+  .menu-stage-head { padding-bottom: 6px; }
+  .menu-modes-row { gap: 7px; }
+  .world-control-bar { padding: 3px 6px; gap: 3px; }
+  .world-control-header { column-gap: 5px; row-gap: 1px; }
+  .world-control-leader-group { gap: 4px; }
+  .world-control-title, .world-control-leader, .world-control-pct { line-height: 1.15; }
+  .world-control-track { height: 4px; }
+  .fw-dock { padding: 4px 6px; gap: 3px; }
+  .fw-dock-top .fw-tile-btn, .fw-dock-top .fw-gold-box { min-height: 36px; padding-block: 2px; }
+  .fw-pop-bar { height: 18px; padding-inline: 5px; }
+  .fw-pop-labels { font-size: .68rem; gap: 4px; }
+  .fw-sliders-row { flex-direction: row; gap: 6px; }
+  .fw-slider-group { min-height: 26px; gap: 3px; }
+  .fw-army-slider, .fw-ratio-slider { min-width: 42px; }
+  .fw-slider-tag, .fw-army-percent, .fw-ratio-label { font-size: .66rem; }
+  .fw-army-percent, .fw-ratio-label { min-width: 0; }
+  .fw-army-preview { min-width: 0; padding: 1px 3px; font-size: .62rem; }
+}

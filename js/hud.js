@@ -1,3 +1,4 @@
+import { RES_INCOME } from './mapsConfig.js';
 import { nationalFlagSource } from './nationalFlags.js';
 import {
   PLAYER_ID,
@@ -72,6 +73,29 @@ export class GameHud {
    */
   constructor(callbacks) {
     this.callbacks = callbacks;
+    this.siteCardEl = document.getElementById('site-card');
+    this.siteCardTitle = this.siteCardEl?.querySelector('h3');
+    this.siteCardBonus = this.siteCardEl?.querySelector('[data-site-bonus]');
+    this.siteCardDefense = this.siteCardEl?.querySelector('[data-site-defense]');
+    this.siteCardStatus = this.siteCardEl?.querySelector('[data-site-status]');
+    this.siteCardError = this.siteCardEl?.querySelector('[data-site-error]');
+    this.siteCardAttack = this.siteCardEl?.querySelector('[data-site-attack]');
+    this.siteCardEl?.querySelector('[data-site-close]')?.addEventListener('click', () => this.closeSiteCard());
+    this.siteCardAttack?.addEventListener('click', () => {
+      try {
+        const result = this.siteCard?.attack();
+        if (result?.ok) this.closeSiteCard();
+        else if (result) {
+          this.siteCardError.hidden = false;
+          this.siteCardError.textContent = result.message || 'Nie można wykonać ataku.';
+        }
+      } catch (error) {
+        console.error('Nie udało się wysłać fali ataku.', error);
+        this.siteCardError.hidden = false;
+        this.siteCardError.textContent = 'Nie udało się wysłać fali ataku.';
+      }
+    });
+
 
     // Prawy górny panel meczu
     this.matchTopRight = document.getElementById('hud-match-top-right');
@@ -1608,6 +1632,41 @@ export class GameHud {
     this.tooltipEl.style.top = `${Math.round(top)}px`;
   }
 
+  openSiteCard(site, sim, attack, isCapital = false) {
+    if (!this.siteCardEl) return;
+    this.siteCard = { site, attack, isCapital };
+    this.siteCardError.hidden = true;
+    this.siteCardEl.hidden = false;
+    this.hideTooltip();
+    this.syncSiteCard(sim);
+  }
+
+  closeSiteCard() {
+    this.siteCard = null;
+    if (this.siteCardEl) this.siteCardEl.hidden = true;
+  }
+
+  syncSiteCard(sim) {
+    if (!this.siteCard || !this.siteCardEl || this.siteCardEl.hidden) return;
+    const { site, isCapital } = this.siteCard;
+    const owner = sim.getFactionAt(site.x, site.y);
+    const seconds = sim.getIntegrationSeconds(site);
+    const defense = isCapital ? 0 : sim.getResourceDefense(site);
+    const player = sim.getPlayerFaction();
+    const own = owner?.id === player?.id;
+    const amount = Math.floor((player?.soldiers ?? 0) * sim.sendPercent);
+    const name = isCapital ? site.name ?? 'Stolica' : site.type === 'oil' ? 'Ropa'
+      : site.type === 'gold' ? 'Kopalnia złota' : 'Kopalnia węgla';
+    setHudText(this.siteCardTitle, name);
+    setHudText(this.siteCardBonus, isCapital ? (site.cityBonusLabel || 'Premia Dużego Miasta')
+      : `+${RES_INCOME[site.type]} złota/s${site.type === 'coal' ? ' · dostawy węgla do Fabryk' : ''}`);
+    setHudText(this.siteCardDefense, defense ? `Minimalna fala: ${Math.max(25, defense)} żołnierzy · koszt dojścia zależy od frontu` : '');
+    setHudText(this.siteCardStatus, seconds ? `Integracja z państwem: ${seconds}s` : own ? 'Premia aktywna' : '');
+    this.siteCardAttack.hidden = own;
+    this.siteCardAttack.disabled = amount < Math.max(25, defense);
+    setHudText(this.siteCardAttack, `Wyślij falę ataku (${formatTroops(amount)})`);
+  }
+
   hideTooltip() {
     if (this.tooltipEl) this.tooltipEl.hidden = true;
   }
@@ -2074,6 +2133,7 @@ export class GameHud {
 
     // 9. Listy in-place: Tabela liderów, Alerty desantu, Oferty sojuszu, Aktywne ataki, Dziennik zdarzeń
     this.syncLeaderboard(sim);
+    this.syncSiteCard(sim);
     this.syncIncomingNavalAlerts(sim);
     this.syncAllianceOffers(sim);
     this.syncAttacksList(sim);

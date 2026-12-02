@@ -43,7 +43,6 @@ const MINIMAP_HEIGHT = 100;
 const MINIMAP_WATER_RGB = [16, 36, 56];
 const MINIMAP_HIGHLAND_RGB = [88, 98, 90];
 const MINIMAP_LAND_RGB = [66, 84, 74];
-const RESOURCE_BUILDING_MIN_ZOOM = 0.82;
 const NEUTRAL_RESOURCE_COLOR = '#8492a0';
 const RESOURCE_MODELS = {
   coal: { name: 'Kopalnia Węgla', label: 'Węgiel', height: 12 },
@@ -628,7 +627,7 @@ export class MapRenderer {
       }
     }
 
-    if (hoveredResource) this.drawResourceTooltip(ctx, hoveredResource);
+    if (hoveredResource) this.drawResourceTooltip(ctx, hoveredResource, simulation);
     ctx.restore();
   }
 
@@ -1530,8 +1529,43 @@ export class MapRenderer {
     }
   }
 
+  findResourceAtScreen(simulation, camera, screenX, screenY) {
+    const unit = Math.max(1.15, this.getCapitalPixelUnit(camera) * 0.82);
+    let nearest = null;
+    let best = Infinity;
+    for (const deposit of simulation.resourceDeposits) {
+      const model = RESOURCE_MODELS[deposit.type];
+      if (!model) continue;
+      const pos = camera.worldToScreen(deposit.x + 0.5, deposit.y + 0.5);
+      const dx = screenX - pos.x;
+      const dy = screenY - pos.y;
+      if (Math.abs(dx) > Math.max(13, 11 * unit) || dy < -Math.max(14, model.height * unit) || dy > 9) continue;
+      const dist = dx * dx + (dy + model.height * unit * 0.45) ** 2;
+      if (dist < best) {
+        nearest = deposit;
+        best = dist;
+      }
+    }
+    return nearest;
+  }
+
+  drawSiteLabel(ctx, x, y, label, seconds, size) {
+    ctx.save();
+    try {
+      const text = seconds ? `${label}  ⏳ ${seconds}s` : label;
+      ctx.font = `700 ${size}px Outfit, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#0b1524';
+      ctx.fillStyle = seconds ? '#ffe19a' : '#f4f7fb';
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+    } finally { ctx.restore(); }
+  }
+
   drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, pointer) {
-    if (!simulation.resourceDeposits?.length || camera.zoom < camera.getFitZoom() * RESOURCE_BUILDING_MIN_ZOOM) {
+    if (!simulation.resourceDeposits?.length) {
       return null;
     }
     try {
@@ -1539,7 +1573,8 @@ export class MapRenderer {
       const visible = [];
       let hovered = null;
       let bestDist = Infinity;
-      for (const { type, x, y } of simulation.resourceDeposits) {
+      for (const deposit of simulation.resourceDeposits) {
+        const { type, x, y } = deposit;
         if (x < viewBounds.minX || x > viewBounds.maxX || y < viewBounds.minY || y > viewBounds.maxY) continue;
         const model = RESOURCE_MODELS[type];
         if (!model) continue;
@@ -1547,8 +1582,9 @@ export class MapRenderer {
         const cx = Math.round(position.x);
         const cy = Math.round(position.y);
         const ownerId = simulation.ownerGrid[y * simulation.width + x];
-        const color = simulation.factions.get(ownerId)?.colorHex || NEUTRAL_RESOURCE_COLOR;
-        const entry = { cx, cy, type, model, u, color };
+        const owner = simulation.factions.get(ownerId);
+        const color = owner?.colorHex || NEUTRAL_RESOURCE_COLOR;
+        const entry = { cx, cy, type, model, u, color, deposit, guarded: owner?.type === 'resource_guard' };
         visible.push(entry);
 
         if (!pointer) continue;
@@ -1568,6 +1604,13 @@ export class MapRenderer {
       if (hovered) {
         drawResourceBuilding25D(ctx, hovered.cx, hovered.cy, u, hovered.type, hovered.color, animTimeSec, true);
       }
+      const fontSize = Math.min(14, 9.5 + u * 0.9);
+      for (const { cx, cy, type, deposit, guarded } of visible) {
+        const name = type === 'oil' ? 'Ropa' : 'Kopalnia';
+        const defense = simulation.getResourceDefense(deposit);
+        this.drawSiteLabel(ctx, cx, cy + 3 * u + 8, guarded ? `${name} • ${defense}` : name,
+          simulation.getIntegrationSeconds(deposit), fontSize);
+      }
       return hovered;
     } catch (error) {
       console.error('Nie udało się narysować złóż.', error);
@@ -1575,12 +1618,13 @@ export class MapRenderer {
     }
   }
 
-  drawResourceTooltip(ctx, { cx, cy, type, model, u, color }) {
+  drawResourceTooltip(ctx, { cx, cy, type, model, u, color, deposit }, simulation) {
     ctx.save();
     try {
       const titleFont = '700 13px Outfit, system-ui, sans-serif';
       const detailFont = '500 11px Outfit, system-ui, sans-serif';
-      const detail = `${model.label} · +${RES_INCOME[type]} złota/s`;
+      const seconds = simulation.getIntegrationSeconds(deposit);
+      const detail = seconds ? `Integracja z państwem: ${seconds}s` : `${model.label} · +${RES_INCOME[type]} złota/s`;
       ctx.font = titleFont;
       const nameWidth = ctx.measureText(model.name).width;
       ctx.font = detailFont;
@@ -1644,6 +1688,15 @@ export class MapRenderer {
           );
           this.drawFactionPhoto(ctx, faction, Math.round(pos.x) - 7, Math.round(pos.y - height * unit) - 14);
         }
+      }
+
+      for (const site of faction.grandCities) {
+        if (!site.capturedCapital || site.originalCapId || !inView(site.x, site.y)) continue;
+        const pos = camera.worldToScreen(site.x, site.y);
+        drawLandmark25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, getCapitalModelType(site), false,
+          { animTimeSec, ownerColor: faction.colorHex, showGrandCityAura: true, pixelRatio: this.dpr });
+        const seconds = simulation.getIntegrationSeconds(site);
+        if (seconds) this.drawSiteLabel(ctx, pos.x, pos.y + 4 * unit + 8, 'Stolica', seconds, 11);
       }
 
       // Miasta i ulepszone Duże Miasta
@@ -2435,6 +2488,10 @@ export class MapRenderer {
         }
       );
       item.heightUnits = modelHeight;
+      const integratedSite = item.ownerFaction?.grandCities?.find((site) => site.id === item.cap.id ||
+        (site.x === item.cap.x && site.y === item.cap.y));
+      const seconds = simulation?.getIntegrationSeconds(integratedSite);
+      if (seconds) this.drawSiteLabel(ctx, item.sx, item.sy + 4 * unit + 8, 'Stolica', seconds, 11);
       if (!(isActiveFoundedCap && item.ownerFaction?.id === PLAYER_ID)) {
         this.drawFactionPhoto(ctx, item.ownerFaction, item.sx + Math.round(unit * 5), item.sy - Math.round(modelHeight * unit));
       }

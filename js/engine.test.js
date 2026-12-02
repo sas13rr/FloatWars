@@ -1417,6 +1417,11 @@ test('Brick 5: City Garrisons hold historical cities strictly within homeRadius,
   assert.equal(player.grandCities.length, 1, 'Capturing Garrison historical city must grant a Grand City');
   assert.equal(player.grandCities[0].isHistorical, true);
   assert.equal(player.grandCities[0].resourceMultiplier, 1.5);
+  assert.equal(sim.getIntegrationSeconds(player.grandCities[0]), 10);
+  assert.equal(sim.getFactionCityBonuses(player).goldPct, 0);
+  sim.simTickCount = player.grandCities[0].integrationUntilTick - 1;
+  assert.equal(sim.getFactionCityBonuses(player).goldPct, 0);
+  sim.simTickCount += 1;
   const bonuses = sim.getFactionCityBonuses(player);
   assert.ok(bonuses.goldPct >= 0.039, `Expected +4% gold bonus from captured Warsaw, got ${bonuses.goldPct}`);
 
@@ -2495,4 +2500,55 @@ test('Bonus regeneracji 11% dotyczy żołnierzy wszystkich frakcji graczy', () =
   const botGrowth = computeTroopGrowthPerSec(bot.soldiers, bot.maxSoldiers, false,
     0.82 * BOT_FACTION_CONFIG.growthMultiplier * sim.difficultyConfig.statMultiplier);
   assert.equal(bot.soldierGrowthPerSec, botGrowth);
+});
+
+test('Złoża mają własną obronę, odraczają premię i resetują integrację po odbiciu', () => {
+  const sim = new GameSimulation();
+  const map = createSyntheticMap(240, 180, 0);
+  map.capitals = [];
+  sim.startMatch(map, { seed: 782, nationCount: 0, botCount: 0, seasonsEnabled: false });
+  const player = sim.getPlayerFaction();
+  const coal = sim.resourceDeposits.find(({ type }) => type === 'coal');
+  const oil = sim.resourceDeposits.find(({ type }) => type === 'oil');
+  assert.ok(coal && oil);
+  const coalIndex = coal.y * sim.width + coal.x;
+  const oilIndex = oil.y * sim.width + oil.x;
+  const initialCoalDefense = sim.getResourceDefense(coal);
+  const initialOilDefense = sim.getResourceDefense(oil);
+  assert.ok(initialCoalDefense > 0 && initialOilDefense > 0);
+  sim.simTickCount = 399;
+  sim.stepResourceGuards();
+  assert.equal(sim.getResourceDefense(coal), initialCoalDefense);
+  sim.simTickCount = 400;
+  sim.stepResourceGuards();
+  assert.ok(sim.getResourceDefense(coal) > initialCoalDefense);
+  assert.ok(sim.getResourceDefense(oil) > initialOilDefense);
+  player.soldiers = 100;
+  const weakAttack = sim.launchAttackForFaction(player.id, coal.x, coal.y, 0.9);
+  assert.equal(weakAttack.ok, false);
+  assert.match(weakAttack.message, /co najmniej/);
+
+  sim.claimPixel(coalIndex, player.id);
+  sim.claimPixel(oilIndex, player.id);
+  assert.equal(sim.getIntegrationSeconds(coal), 15);
+  assert.equal(sim.getIntegrationSeconds(oil), 30);
+  assert.equal(sim.railways.getCoalOwnerId(sim, coal.x, coal.y), 0);
+  sim.simTickCount = coal.integrationUntilTick - 1;
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id) ?? 0, 0);
+  sim.simTickCount += 1;
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 3);
+  assert.equal(sim.railways.getCoalOwnerId(sim, coal.x, coal.y), player.id);
+  sim.claimPixel(oilIndex, 0);
+  sim.claimPixel(oilIndex, player.id);
+  assert.equal(sim.getIntegrationSeconds(oil), 30);
+
+  const saved = serializeMatchState(sim, { title: 'Test integracji' }).payload;
+  assert.equal(saved.resourceDeposits.find(({ type }) => type === 'oil').integrationUntilTick, oil.integrationUntilTick);
+  const loaded = new GameSimulation();
+  assert.ok(loaded.loadFromSnapshot(saved, map));
+  assert.equal(loaded.getIntegrationSeconds(loaded.getResourceDepositAt(oil.x, oil.y)), 30);
+  sim.simTickCount = oil.integrationUntilTick - 1;
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 3);
+  sim.simTickCount += 1;
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 10);
 });

@@ -813,6 +813,7 @@ class FloatWarsApp {
    * @param {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} nextState
    */
   setAppState(nextState) {
+    if (nextState !== 'running') this.hud.closeSiteCard();
     this.state = nextState;
     this.matchState = nextState.toUpperCase();
 
@@ -3509,6 +3510,45 @@ class FloatWarsApp {
     return true;
   }
 
+  openSiteAtScreen(screenX, screenY) {
+    try {
+      const sim = this.simulation;
+      let site = this.renderer.findResourceAtScreen(sim, this.camera, screenX, screenY);
+      let isCapital = false;
+      if (!site) {
+        let bestDistance = 18 * 18;
+        for (const faction of sim.factions.values()) {
+          for (const capital of faction.grandCities) {
+            if (!sim.getIntegrationSeconds(capital)) continue;
+            const pos = this.camera.worldToScreen(capital.x, capital.y);
+            const distance = (pos.x - screenX) ** 2 + (pos.y - 7 - screenY) ** 2;
+            if (distance < bestDistance) {
+              site = capital;
+              isCapital = true;
+              bestDistance = distance;
+            }
+          }
+        }
+      }
+      if (!site) return false;
+      const x = Math.floor(site.x) + 0.5;
+      const y = Math.floor(site.y) + 0.5;
+      this.hud.openSiteCard(site, sim, () => {
+        const result = this.runPlayerCommand('attack', 'launch', [x, y, sim.sendPercent],
+          () => sim.launchExpansionAttack(x, y));
+        if (result.ok) {
+          this.hideSpawnError();
+          this.needsRender = true;
+        }
+        return result;
+      }, isCapital);
+      return true;
+    } catch (error) {
+      console.error('Nie udało się otworzyć karty obiektu.', error);
+      return false;
+    }
+  }
+
   handleRunningMapClick(screenX, screenY) {
     if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
       return;
@@ -3563,6 +3603,11 @@ class FloatWarsApp {
       return;
     }
 
+    if (this.openSiteAtScreen(screenX, screenY)) return;
+    if (this.hud.siteCard) {
+      this.hud.closeSiteCard();
+      return;
+    }
     if (this.tryDisarmMineAtScreen(screenX, screenY) || this.openSiloAtScreen(screenX, screenY)) return;
 
     // Kliknięcie na własne zwykłe Miasto otwiera panel ulepszenia do Dużego Miasta
