@@ -18,7 +18,6 @@
       </header>
       <section id="admin-gate" class="admin-card" aria-labelledby="admin-gate-title">
         <h2 id="admin-gate-title">Dostęp do panelu</h2>
-        <p id="admin-session-notice" class="admin-note">Zaloguj się na konto FloatWars w grze, aby zweryfikować dostęp administratora.</p>
         <form id="admin-login-form" class="admin-fields" autocomplete="off">
           <label for="admin-password">Hasło administratora
             <input id="admin-password" class="text-input" type="password" required maxlength="72" />
@@ -53,6 +52,7 @@
           <label for="admin-photo">Zdjęcie jako flaga
             <input id="admin-photo" class="text-input" type="file" accept="image/*" />
           </label>
+          <button id="admin-default-flag" class="account-action-btn" type="button">Przywróć domyślną flagę SVG</button>
           <div id="admin-vector-editor" class="admin-flag-controls">
             <label for="admin-layout">Układ<select id="admin-layout" class="text-input"></select></label>
             <label for="admin-symbol">Symbol<select id="admin-symbol" class="text-input"></select></label>
@@ -61,6 +61,9 @@
             <label for="admin-color-3">Kolor 3<select id="admin-color-3" class="text-input"></select></label>
           </div>
         </div>
+        <label id="admin-nickname-field" for="admin-new-nickname" hidden>Nowy nick
+          <input id="admin-new-nickname" class="text-input" minlength="3" maxlength="20" pattern="[A-Za-z0-9_.\-]{3,20}" />
+        </label>
         <label id="admin-new-password-field" for="admin-new-password" hidden>Nowe hasło
           <input id="admin-new-password" class="text-input" type="password" minlength="6" maxlength="64" autocomplete="new-password" />
         </label>

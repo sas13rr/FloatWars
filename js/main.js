@@ -1342,7 +1342,8 @@ class FloatWarsApp {
 
       const name = document.createElement('span');
       name.className = 'player-slot-name';
-      name.textContent = player.isLocal ? `${player.nick} (Ty)` : player.nick;
+      const nick = this.online?.profileNames?.get(player.id) ?? player.nick;
+      name.textContent = player.isLocal ? `${nick} (Ty)` : nick;
 
       try {
         const design = player.isLocal ? this.lobbyManager.profile.flag : this.online?.profileFlags?.get(player.id);
@@ -2012,6 +2013,7 @@ class FloatWarsApp {
         : { ok: true, data: [] };
       if (!ok || this.online !== room || !Array.isArray(data) || revision !== room.profileFlagsRevision) return;
       room.profileFlags = new Map(data.map(({ id, flag }) => [id, normalizePlayerFlag(flag)]));
+      room.profileNames = new Map(data.filter(({ username }) => typeof username === 'string').map(({ id, username }) => [id, username]));
       room.profileFlagsKey = key;
       if (this.state === 'lobby') this.renderLobbyState();
       if (this.onlineMatch) this.applyVisualProfileFlags(room);
@@ -2039,14 +2041,15 @@ class FloatWarsApp {
     }
   }
 
-  receiveLiveProfile({ accountId, flag }) {
+  receiveLiveProfile({ accountId, username, flag }) {
     try {
       const design = normalizePlayerFlag(flag);
-      if (!design) return;
-      const own = this.accountManager.applyLiveProfileFlag(accountId, design);
+      const nick = typeof username === 'string' && /^[A-Za-z0-9_.-]{3,20}$/.test(username) ? username : null;
+      if (!nick && !design && flag !== null) return;
+      const own = this.accountManager.applyLiveProfile(accountId, nick, design);
       if (own) {
-        this.lobbyManager.setFlag(design, false);
-        this.syncProfileEditor?.(this.accountManager.getSession());
+        this.applyProfileSession();
+        this.renderAccountState();
       }
       const room = this.online;
       const roomPlayer = room?.roster?.some((player) => player.id === accountId) ||
@@ -2054,7 +2057,9 @@ class FloatWarsApp {
       if (roomPlayer) {
         room.profileFlagsRevision = (room.profileFlagsRevision ?? 0) + 1;
         room.profileFlags ??= new Map();
-        room.profileFlags.set(accountId, design);
+        room.profileFlags.set(accountId, design || DEFAULT_PLAYER_FLAG);
+        room.profileNames ??= new Map();
+        if (nick) room.profileNames.set(accountId, nick);
       }
       if (!own && !roomPlayer) return;
       if (this.state === 'lobby') this.renderLobbyState();
@@ -2068,7 +2073,9 @@ class FloatWarsApp {
     try {
       const result = await this.accountManager.loadCloudProfile();
       const session = this.accountManager.getSession();
-      if (result.ok && session?.flag) this.receiveLiveProfile({ accountId: session.userId, flag: session.flag });
+      if (result.ok && session?.userId) {
+        this.receiveLiveProfile({ accountId: session.userId, username: session.nickname, flag: session.flag });
+      }
       if (this.online) {
         this.online.profileFlagsKey = null;
         await this.syncRoomFlags(this.online);
@@ -2081,13 +2088,19 @@ class FloatWarsApp {
   applyVisualProfileFlags(room = null, manifest = room?.manifest) {
     try {
       const flags = new Map();
+      const names = new Map();
       for (const [index, player] of (manifest?.players ?? []).entries()) {
         const flag = room.profileFlags?.get(player.id);
         if (flag) flags.set(index + 1, flag);
+        const name = room.profileNames?.get(player.id);
+        if (name) names.set(index + 1, name);
       }
       const session = this.accountManager.getSession();
       const localFlag = !manifest && session?.userId ? normalizePlayerFlag(session.flag) : null;
       if (localFlag) flags.set(PLAYER_ID, localFlag);
+      if (!manifest && session?.userId && session.nickname) names.set(PLAYER_ID, session.nickname);
+      this.renderer.playerNameOverrides = names;
+      this.hud.playerNameOverrides = names;
       this.renderer.playerFlagOverrides = flags;
       this.hud.playerFlagOverrides = flags;
       if (this.state === 'running') this.hud.syncLeaderboard(this.simulation, true);

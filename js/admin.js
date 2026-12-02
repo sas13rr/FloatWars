@@ -1,16 +1,36 @@
-import { AccountManager } from './accountManager.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
 
 const INCORRECT_PASSWORD = 'Błędne hasło — spróbuj ponownie';
 const RESET_UNAVAILABLE = 'Reset hasła jest niedostępny na tym serwerze.';
 
+async function adminRpc(name, body) {
+  if (!isCloudConfigured()) return { ok: false, error: 'Supabase nie jest skonfigurowane.' };
+  try {
+    const headers = buildSupabaseHeaders();
+    if (!SUPABASE_ANON_KEY.startsWith('sb_publishable_')) headers.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+      method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+    });
+    const data = await response.json();
+    if (response.ok) return { ok: true, data };
+    const messages = {
+      nickname_taken: 'Ten nick jest już zajęty.',
+      invalid_nickname: 'Nick musi mieć 3–20 znaków (litery, cyfry, _, ., -).',
+      invalid_new_password: 'Nowe hasło musi mieć 6–64 znaki i najwyżej 72 bajty.',
+    };
+    return { ok: false, error: Object.hasOwn(messages, data?.message)
+      ? messages[data.message] : 'Serwer odrzucił zmianę.' };
+  } catch {
+    return { ok: false, error: 'Nie udało się połączyć z Supabase.' };
+  }
+}
+
 function initAdmin() {
-  const accountManager = new AccountManager();
   const byId = (id) => document.getElementById(id);
   const gate = byId('admin-gate');
   const login = byId('admin-login-form');
   const password = byId('admin-password');
-  const notice = byId('admin-session-notice');
   const dashboard = byId('admin-dashboard');
   const search = byId('admin-search');
   const lock = byId('admin-lock');
@@ -20,6 +40,8 @@ function initAdmin() {
   const action = byId('admin-action');
   const actionForm = byId('admin-action-form');
   const actionSubmit = byId('admin-action-submit');
+  const nicknameField = byId('admin-nickname-field');
+  const newNickname = byId('admin-new-nickname');
   const newPasswordField = byId('admin-new-password-field');
   const newPassword = byId('admin-new-password');
   const flagEditor = byId('admin-flag-editor');
@@ -69,7 +91,7 @@ function initAdmin() {
       if (nickname !== player.login) names.append(text('small', player.login));
       identity.append(image, names);
       const controls = text('div', '', 'admin-actions');
-      for (const [mode, label] of [['flag', 'Zmień flagę'], ['reset', 'Resetuj hasło']]) {
+      for (const [mode, label] of [['nickname', 'Zmień nick'], ['reset', 'Resetuj hasło'], ['flag', 'Zmień flagę']]) {
         const button = text('button', label, 'account-action-btn');
         button.type = 'button';
         button.addEventListener('click', () => {
@@ -114,7 +136,7 @@ function initAdmin() {
   }
 
   async function fetchOverview(pass) {
-    const result = await accountManager.profileRpc('fw_admin_get_overview', { p_admin_pass: pass });
+    const result = await adminRpc('fw_admin_get_overview', { p_admin_pass: pass });
     if (!result.ok || !Array.isArray(result.data?.accounts) || !Array.isArray(result.data?.lobbies)) {
       throw new Error('Nie udało się pobrać danych panelu. Odblokuj panel ponownie.');
     }
@@ -130,12 +152,20 @@ function initAdmin() {
     activeAction = { player, mode, flag: normalizePlayerFlag(player.flag) || DEFAULT_PLAYER_FLAG, revision: 0 };
     const isFlag = mode === 'flag';
     flagEditor.hidden = !isFlag;
-    newPasswordField.hidden = isFlag;
-    newPassword.required = !isFlag;
+    newPasswordField.hidden = mode !== 'reset';
+    newPassword.required = mode === 'reset';
+    nicknameField.hidden = mode !== 'nickname';
+    newNickname.required = mode === 'nickname';
     actionSubmit.disabled = false;
     const nickname = player.nickname || player.login;
-    byId('admin-action-title').textContent = isFlag ? `Flaga gracza ${nickname}` : `Reset hasła gracza ${nickname}`;
-    actionSubmit.textContent = isFlag ? 'Zapisz flagę' : 'Potwierdź reset';
+    newNickname.value = mode === 'nickname' ? nickname : '';
+    const labels = {
+      flag: ['Flaga', 'Zapisz flagę'],
+      reset: ['Reset hasła', 'Potwierdź reset'],
+      nickname: ['Zmiana nicku', 'Zapisz nick'],
+    }[mode];
+    byId('admin-action-title').textContent = `${labels[0]} gracza ${nickname}`;
+    actionSubmit.textContent = labels[1];
     const design = activeAction.flag.image ? DEFAULT_PLAYER_FLAG : activeAction.flag;
     layout.value = design.layout;
     symbol.value = design.symbol;
@@ -146,7 +176,6 @@ function initAdmin() {
     action.showModal();
   }
 
-  notice.hidden = Boolean(accountManager.getSession()?.userId);
   login.addEventListener('submit', async (event) => {
     event.preventDefault();
     const submit = login.querySelector('button');
@@ -156,8 +185,7 @@ function initAdmin() {
     submit.disabled = true;
     setStatus('login');
     try {
-      if (!accountManager.getSession()?.userId) throw new Error(notice.textContent);
-      const verified = await accountManager.profileRpc('fw_admin_verify', { p_admin_pass: pass });
+      const verified = await adminRpc('fw_admin_verify', { p_admin_pass: pass });
       if (!verified.ok) throw new Error(verified.error);
       if (verified.data !== true) throw new Error(INCORRECT_PASSWORD);
       const data = await fetchOverview(pass);
@@ -198,6 +226,20 @@ function initAdmin() {
     activeAction = null;
     newPassword.value = '';
     photo.value = '';
+  });
+  byId('admin-default-flag').addEventListener('click', () => {
+    try {
+      if (!activeAction || activeAction.saving) return;
+      activeAction.revision += 1;
+      activeAction.flag = DEFAULT_PLAYER_FLAG;
+      layout.value = DEFAULT_PLAYER_FLAG.layout;
+      symbol.value = DEFAULT_PLAYER_FLAG.symbol;
+      colors.forEach((select, index) => { select.value = DEFAULT_PLAYER_FLAG.colors[index]; });
+      colors[2].disabled = false;
+      preview.src = playerFlagImageSource(DEFAULT_PLAYER_FLAG);
+      actionSubmit.disabled = false;
+      setStatus('action');
+    } catch { setStatus('action', 'Nie udało się przygotować flagi domyślnej.', true); }
   });
   byId('admin-vector-editor').addEventListener('change', () => {
     if (!activeAction || activeAction.saving) return;
@@ -241,20 +283,26 @@ function initAdmin() {
     try {
       const isFlag = current.mode === 'flag';
       if (isFlag) body.p_flag = current.flag;
+      else if (current.mode === 'nickname') body.p_new_nickname = newNickname.value.trim();
       else {
         body.p_new_password = newPassword.value;
         newPassword.value = '';
       }
-      // Zatwierdzony zapis flagi wysyła broadcast z Supabase w tej samej transakcji.
-      const result = await accountManager.profileRpc(isFlag ? 'fw_admin_set_player_flag' : 'fw_admin_reset_password', body);
+      // Zapis nicku lub flagi publikuje zmianę w tej samej transakcji.
+      const operations = {
+        flag: ['fw_admin_set_player_flag', 'Flaga została zapisana i wysłana do gry.'],
+        nickname: ['fw_admin_set_player_nickname', 'Nick został zapisany i wysłany do gry.'],
+        reset: ['fw_admin_reset_password', 'Hasło zostało zresetowane.'],
+      };
+      const [rpc, message] = operations[current.mode];
+      const result = await adminRpc(rpc, body);
       if (adminPassword !== pass || current !== activeAction) return;
       if (!result.ok || result.data !== true) throw new Error(result.error || 'Serwer odrzucił zmianę.');
-      if (isFlag) {
-        current.player.flag = body.p_flag;
-        renderAccounts();
-      }
+      if (isFlag) current.player.flag = body.p_flag;
+      if (current.mode === 'nickname') current.player.nickname = body.p_new_nickname;
+      renderAccounts();
       action.close();
-      setStatus('dashboard', isFlag ? 'Flaga została zapisana i wysłana do gry.' : 'Hasło zostało zresetowane.');
+      setStatus('dashboard', message);
     } catch (error) {
       if (current === activeAction) setStatus('action', error.message || 'Nie udało się zapisać zmiany.', true);
     } finally {

@@ -938,7 +938,7 @@ export class GameHud {
       label.className = 'lb-name-text';
       const prefix = row.isAllied ? '★ ' : '';
       const suffix = row.isTraitor ? ' ☠' : '';
-      label.textContent = `${prefix}${row.name}${suffix}`;
+      label.textContent = `${prefix}${this.playerNameOverrides?.get(row.id) ?? row.name}${suffix}`;
       let marker = dot;
       if (row.type === 'player') {
         try {

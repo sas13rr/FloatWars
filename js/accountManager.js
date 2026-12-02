@@ -326,7 +326,8 @@ export class AccountManager {
     if (result.ok && result.data) {
       this.persistSession({
         ...this.session,
-        nickname: LOGIN_REGEX.test(result.data.nickname) ? result.data.nickname : this.session.login,
+        nickname: revision !== this.profileFlagRevision ? this.session.nickname
+          : LOGIN_REGEX.test(result.data.nickname) ? result.data.nickname : this.session.login,
         canChangeNickname: result.data.nickname_available === true,
         flag: revision === this.profileFlagRevision ? normalizePlayerFlag(result.data.flag) : this.session.flag,
       });
@@ -334,13 +335,12 @@ export class AccountManager {
     return result;
   }
 
-  applyLiveProfileFlag(accountId, flag) {
+  applyLiveProfile(accountId, username, flag) {
     try {
       if (this.session?.userId !== accountId) return false;
       const design = normalizePlayerFlag(flag);
-      if (!design) return false;
       this.profileFlagRevision = (this.profileFlagRevision ?? 0) + 1;
-      this.persistSession({ ...this.session, flag: design });
+      this.persistSession({ ...this.session, nickname: username || this.session.nickname, flag: design });
       return true;
     } catch { return false; }
   }
