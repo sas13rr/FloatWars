@@ -1910,7 +1910,7 @@ export class GameHud {
       this.buildAirbaseBtn.classList.toggle('is-affordable', canBuild);
       this.buildAirbaseBtn.classList.toggle('is-active-mode', isActive);
       this.buildAirbaseBtn.disabled = !canBuild && !isActive;
-      this.buildAirbaseBtn.title = unlocked ? 'Do 3 samolotów patrolowych na Lotnisko' : 'Wymaga Bazy wojskowej';
+      this.buildAirbaseBtn.title = unlocked ? 'Do 3 patroli o zasięgu 38 px i automatyczny handel lotniczy.' : 'Wymaga Bazy wojskowej';
       this.buildAirbaseMetaEl.textContent = unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa';
     }
     if (this.buildRadarBtn && this.buildRadarMetaEl) {
@@ -2004,7 +2004,7 @@ export class GameHud {
         port: 'Port — kliknij własne wybrzeże',
         mine: 'Mina — kliknij własne pole',
         militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',
-        airbase: 'Lotnisko — wskaż miejsce na swoim terenie',
+        airbase: 'Lotnisko — patrole i automatyczny handel lotniczy. Wskaż własne pole.',
         radar: 'Radar — wskaż miejsce na swoim terenie',
         silo: 'Silos rakietowy — wskaż miejsce na swoim terenie',
         sam: 'SAM — wskaż miejsce na swoim terenie',

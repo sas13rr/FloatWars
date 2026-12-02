@@ -90,11 +90,17 @@ export const MILITARY_BASE_MIN_DIST = 15;
 export const MILITARY_BASE_RADIUS = 40;
 const MILITARY_BASE_BONUS = 0.10;
 const MILITARY_BASE_MAX_STACK = 2;
-const AIRBASE_COST = 60000;
+const AIRBASE_COST = 52000;
 const AIRBASE_MAX_COST = 120000;
 const AIRBASE_LIMIT = 2;
 const AIRBASE_MAX_PLANES = 3;
-export const PATROL_RADIUS = 30;
+export const PATROL_RADIUS = 38;
+const AIR_TRADE_INTERVAL_TICKS = 24 * SIM_TICK_RATE;
+const AIR_TRADE_SPEED = 145;
+const AIR_TRADE_MIN_DISTANCE = 24;
+const AIR_TRADE_BASE_GOLD = 900;
+const AIR_TRADE_GOLD_PER_TILE = 3;
+const AIR_TRADE_MAX_GOLD = 4800;
 const PATROL_SINK_CHANCE = 0.20;
 export const PLANE_UPKEEP_PER_SEC = 10;
 const PLANE_SPEED = 55;
@@ -624,6 +630,7 @@ export class GameSimulation {
     this.displayAnchors = new WeakMap();
     this.attacks = [];
     this.airPatrols = [];
+    this.airTradeFlights = [];
     this.missiles = [];
     this.missileFlashes = [];
     this.nextMissileId = 1;
@@ -799,6 +806,7 @@ export class GameSimulation {
     this.factions.clear();
     this.attacks = [];
     this.airPatrols = [];
+    this.airTradeFlights = [];
     this.missiles = [];
     this.missileFlashes = [];
     this.nextMissileId = 1;
@@ -3945,6 +3953,70 @@ export class GameSimulation {
     }
   }
 
+  airTradeSites(faction) {
+    return [...faction.airbases, faction.capital, ...faction.cities.filter((city) => city.isGrandCity)]
+      .filter((site) => site && this.getFactionAt(site.x, site.y)?.id === faction.id);
+  }
+
+  stepAirTrade(tickDt) {
+    const dispatch = this.simTickCount % AIR_TRADE_INTERVAL_TICKS === 0;
+    if (!dispatch && this.airTradeFlights.length === 0) return;
+    const activeBases = new Set();
+    for (let i = this.airTradeFlights.length - 1; i >= 0; i -= 1) {
+      const flight = this.airTradeFlights[i];
+      const origin = this.factions.get(flight.ownerId);
+      const partner = this.factions.get(flight.partnerId);
+      const base = origin?.airbases.find((site) => site.id === flight.airbaseId);
+      if (!base || !partner || this.getFactionAt(base.x, base.y)?.id !== origin.id ||
+          this.getFactionAt(flight.targetX, flight.targetY)?.id !== partner.id ||
+          this.diplomacy.isTradeBlocked(origin.id, partner.id)) {
+        this.airTradeFlights.splice(i, 1);
+        continue;
+      }
+      if (!this.moveAirPatrolToward(flight, flight.targetX, flight.targetY, AIR_TRADE_SPEED * tickDt)) {
+        activeBases.add(flight.airbaseId);
+        continue;
+      }
+      this.airTradeFlights.splice(i, 1);
+      if (!this.airTradeSites(partner).some((site) => site.x === flight.targetX && site.y === flight.targetY)) continue;
+      origin.gold += flight.gold;
+      partner.gold += flight.gold;
+      this.recordGoldEarned(origin, flight.gold);
+      this.recordGoldEarned(partner, flight.gold);
+      if (origin.id === PLAYER_ID || partner.id === PLAYER_ID) {
+        this.pushEvent(`✈ Handel lotniczy: +${flight.gold} zł`, 'info');
+      }
+    }
+
+    if (!dispatch) return;
+    if (![...this.factions.values()].some((faction) => faction.airbases.length)) return;
+    const destinations = [...this.factions.values()].filter((faction) => faction.tileCount > 0 &&
+      (faction.type === 'nation' || faction.type === 'player'))
+      .map((faction) => ({ id: faction.id, sites: this.airTradeSites(faction) }));
+    for (const origin of this.factions.values()) {
+      if (origin.tileCount <= 0) continue;
+      for (const base of origin.airbases) {
+        if (activeBases.has(base.id) || this.getFactionAt(base.x, base.y)?.id !== origin.id) continue;
+        const partners = [];
+        for (const { id, sites } of destinations) {
+          if (id === origin.id || this.diplomacy.isTradeBlocked(origin.id, id)) continue;
+          const site = sites.find((item) => gridDistance(item.x - base.x, item.y - base.y) >= AIR_TRADE_MIN_DISTANCE);
+          if (site) partners.push({ id, site });
+        }
+        if (!partners.length) continue;
+        const { id, site } = partners[Math.floor(this.rng() * partners.length)];
+        const dx = site.x - base.x;
+        const dy = site.y - base.y;
+        const distance = gridDistance(dx, dy);
+        this.airTradeFlights.push({
+          ownerId: origin.id, partnerId: id, airbaseId: base.id,
+          x: base.x, y: base.y, targetX: site.x, targetY: site.y, angle: Math.atan2(dy, dx),
+          gold: Math.min(AIR_TRADE_MAX_GOLD, Math.round(AIR_TRADE_BASE_GOLD + distance * AIR_TRADE_GOLD_PER_TILE)),
+        });
+      }
+    }
+  }
+
   isShipDetectedByPatrol(observerId, shipOwnerId, x, y) {
     return this.airPatrols.some((plane) => plane.ownerId === observerId && plane.mode === 'patrolling' &&
       (x - plane.targetX) ** 2 + (y - plane.targetY) ** 2 <= PATROL_RADIUS ** 2) &&
@@ -5010,6 +5082,7 @@ export class GameSimulation {
       mines: this.mines,
       missiles: this.missiles,
       airPatrols: this.airPatrols,
+      airTradeFlights: this.airTradeFlights,
       diplomacy: this.diplomacy.exportState(),
       naval: this.naval,
       railways: this.railways,
@@ -5067,6 +5140,7 @@ export class GameSimulation {
     this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
     if (this.missiles.length || this.missileFlashes.length) this.runTickSubsystem('Rakiety', () => this.stepMissiles());
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
+    this.runTickSubsystem('Handel lotniczy', () => this.stepAirTrade(tickDt));
     this.runTickSubsystem('Okręty obronne', () => this.naval.stepDefenseShips(this, tickDt, PLAYER_ID));
     this.runTickSubsystem('Domykanie enklaw', () => {
       this.enclaveSweepTick += 1;
@@ -5723,6 +5797,7 @@ export class GameSimulation {
       })),
       diplomacy: this.diplomacy.exportState(),
       airPatrols: this.airPatrols.map((plane) => ({ ...plane })),
+      airTradeFlights: this.airTradeFlights.map((flight) => ({ ...flight })),
       nextMissileId: this.nextMissileId,
       missiles: this.missiles.map((missile) => ({ ...missile, intercepts: missile.intercepts.map((shot) => ({ ...shot })) })),
       railways: this.railways.exportState(),
@@ -6021,6 +6096,11 @@ export class GameSimulation {
     this.diplomacy.importState(payload.diplomacy);
     this.naval.importState(payload.naval, this);
     this.importAirPatrols(payload.airPatrols);
+    this.airTradeFlights = Array.isArray(payload.airTradeFlights) ? payload.airTradeFlights.filter((flight) =>
+      flight && [flight.x, flight.y, flight.targetX, flight.targetY, flight.angle, flight.gold].every(Number.isFinite) &&
+      flight.gold > 0 && flight.gold <= AIR_TRADE_MAX_GOLD &&
+      this.factions.has(flight.ownerId) && this.factions.has(flight.partnerId) && flight.ownerId !== flight.partnerId
+    ).map((flight) => ({ ...flight })) : [];
     this.importMissileState(payload);
     this.railways.stopBlockedTrains(this);
     this.naval.stopBlockedTradeRoutes(this);

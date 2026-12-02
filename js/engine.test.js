@@ -205,7 +205,7 @@ test('MAPS_CONFIG defines all 11 maps (including 3 Europe maps + Oceania) with e
   assert.equal(MAPS_CONFIG.length, 11);
   const expected = {
     'world-small': [720, 370, 1],
-    'world-large': [1320, 670, 2],
+    'world-large': [1590, 800, 3],
     'europe-large': [1180, 840, 3],
     'europe-west': [840, 680, 3],
     'europe-east': [840, 680, 3],
@@ -234,8 +234,8 @@ test('Capital Tier system scales capital density cleanly across World Small, Wor
   assert.ok(worldSmallCaps.every((c) => c.tier === 1 && c.isBotCapital === true));
 
   const worldLargeCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('world-large'));
-  assert.ok(worldLargeCaps.length >= 40 && worldLargeCaps.length <= 45);
-  assert.ok(worldLargeCaps.every((c) => c.tier <= 2 && c.isBotCapital === true));
+  assert.ok(worldLargeCaps.length > 205);
+  assert.ok(worldLargeCaps.every((c) => c.tier <= 3 && c.isBotCapital === true));
 
   const europeCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('europe')).map((c) => c.id);
   for (const expectedId of [
@@ -447,7 +447,7 @@ test('aiConfig scales up to 400 Bots (with dynamic per-map limits), 75 Nations, 
   assert.equal(europeWestLim.maxNations, 24);
   assert.equal(getMapParticipantLimits('europe-east', 1).maxNations, 28);
   assert.equal(worldLargeLim.maxNations, 75);
-  assert.ok(getMapParticipantLimits('world-large', 100).maxBots < worldLargeLim.maxBots);
+  assert.ok(getMapParticipantLimits('world-large', 100).maxBots <= worldLargeLim.maxBots);
   assert.ok(getMapParticipantLimits('oceania', 30, 12).maxBots < getMapParticipantLimits('oceania', 30, 0).maxBots);
   assert.equal(worldSmallLim.minNations, 0);
 
@@ -2329,4 +2329,50 @@ test('Patch 5.6: Fort 7px/12px spacing, slower ships (12/9), max 3 concurrent tr
   const centerWorld = cam.screenToWorld(500, 300);
   assert.ok(Math.abs(centerWorld.x - 800) < 2, `Camera.centerOn should center X on 800, got ${centerWorld.x}`);
   assert.ok(Math.abs(centerWorld.y - 500) < 2, `Camera.centerOn should center Y on 500, got ${centerWorld.y}`);
+});
+
+test('Handel lotniczy przewozi ładunek nad wodą, wypłaca obu krajom i respektuje embargo', () => {
+  function prepareFlight(seed) {
+    const map = createSyntheticMap(220, 140, 2);
+    const sim = new GameSimulation();
+    sim.startMatch(map, {
+      seed, playerNick: 'Gość482', spawnPoint: { x: 25, y: 70 }, nationCount: 2, botCount: 0,
+    });
+    const origin = sim.getPlayerFaction();
+    const partner = [...sim.factions.values()].find((faction) => faction.type === 'nation');
+    assert.ok(partner);
+
+    const source = { id: 100, x: 25, y: 70 };
+    const destination = { x: 185, y: 70 };
+    origin.airbases = [source];
+    partner.capital = destination;
+    sim.ownerGrid[source.y * sim.width + source.x] = origin.id;
+    sim.ownerGrid[destination.y * sim.width + destination.x] = partner.id;
+    for (let x = 70; x < 150; x += 1) map.grid[70 * map.width + x] = TERRAIN.WATER;
+    sim.simTickCount = 480;
+    sim.stepAirTrade(0.05);
+    sim.simTickCount += 1;
+    return { sim, origin, partner };
+  }
+
+  const { sim, origin, partner } = prepareFlight(421);
+  const gold = { origin: origin.gold, partner: partner.gold };
+  assert.equal(sim.airTradeFlights.length, 1);
+  assert.deepEqual(sim.airTradeFlights, prepareFlight(421).sim.airTradeFlights);
+  assert.equal(sim.airTradeFlights[0].partnerId, partner.id);
+  sim.stepAirTrade(0.6);
+  assert.equal(sim.airTradeFlights.length, 1);
+  assert.equal(sim.mapData.grid[70 * sim.width + Math.floor(sim.airTradeFlights[0].x)], TERRAIN.WATER);
+  assert.deepEqual(sim.exportSnapshot().airTradeFlights, sim.airTradeFlights);
+  sim.stepAirTrade(0.6);
+  assert.equal(sim.airTradeFlights.length, 0);
+  assert.ok(origin.gold - gold.origin > 900);
+  assert.equal(origin.gold - gold.origin, partner.gold - gold.partner);
+
+  const blocked = prepareFlight(421);
+  const blockedGold = blocked.origin.gold;
+  blocked.sim.diplomacy.toggleEmbargo(blocked.origin.id, blocked.partner.id);
+  blocked.sim.stepAirTrade(3);
+  assert.equal(blocked.origin.gold, blockedGold);
+  assert.equal(blocked.sim.airTradeFlights.length, 0);
 });

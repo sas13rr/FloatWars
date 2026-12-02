@@ -209,31 +209,6 @@ input:focus-visible {
   margin-left: 0;
 }
 
-.topbar-nick-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 210px;
-  min-width: 150px;
-  max-width: 280px;
-}
-
-.topbar-nick-label {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.topbar-nick-input {
-  height: 36px;
-  min-width: 0;
-  width: 100%;
-  font-size: 0.92rem;
-}
-
 .topbar-account {
   display: inline-flex;
   align-items: center;
@@ -3574,13 +3549,6 @@ body[data-state='running'] .hud-bottom-left {
     font-size: 1.1rem;
   }
 
-  .topbar-nick-group {
-    order: 3;
-    flex: 1 1 100%;
-    min-width: 0;
-    max-width: 100%;
-  }
-
   .topbar-account {
     gap: 5px;
     max-width: 100%;
@@ -5172,3 +5140,16 @@ body.admin-page {
 .flag-photo-input:disabled + .flag-photo-trigger { opacity: 0.65; pointer-events: none; }
 .flag-photo-actions .flag-photo-remove { min-height: 30px; padding: 3px 8px; font-size: 0.75rem; }
 .flag-photo-status { margin: 6px 0 0; color: #b6cadd; font-size: 0.78rem; overflow-wrap: anywhere; }
+
+.profile-guest-panel, .profile-guest-nick {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.profile-guest-nick { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.profile-guest-nick .text-input { width: 100%; min-width: 0; }
+#profile-modal .segmented-control { min-width: 0; }
+#profile-modal .segment-btn { min-width: 0; padding-inline: 5px; }
+#profile-auth-panel .auth-form { margin-top: 8px; }
+
+#profile-modal [hidden] { display: none !important; }

@@ -82,7 +82,7 @@ export const MOUNTAIN_RANGES = [
  * 8 map stref świata w wysokich rozdzielczościach.
  * maxCapitalTier kontroluje gęstość stolic:
  *   1 = Świat (Mała) -> ok. 15 najbardziej ikonicznych stolic
- *   2 = Świat (Wielka) -> ok. 44 stolice (Tier 1 + 2)
+ *   Świat (Wielki) korzysta z pełnego katalogu (Tier 1–3).
  *   3 = Mapy regionalne -> wszystkie pasujące stolice (Tier 1 + 2 + 3)
  */
 export const MAPS_CONFIG = [
@@ -104,14 +104,14 @@ export const MAPS_CONFIG = [
   },
   {
     id: 'world-large',
-    name: 'Świat (Wielka)',
-    width: 1320,
-    height: 670,
+    name: 'Świat (Wielki)',
+    width: 1590,
+    height: 800,
     landRatio: 0.32,
     minBots: 60,
     botCap: 400,
     nationCap: 75,
-    maxCapitalTier: 2,
+    maxCapitalTier: 3,
     spawnBlockedRadius: 16,
     bounds: { minLon: -175, maxLon: 180, minLat: -58, maxLat: 78 },
     noiseSeed: 202,
@@ -570,6 +570,15 @@ const RAW_CAPITALS = [
   { id: 'tbilisi', name: 'Tbilisi', country: 'Gruzja', landmark: 'Twierdza Narikala', lat: 41.7151, lon: 44.8271, tier: 3, modelType: 'fortress_citadel' },
   { id: 'yerevan', name: 'Erywań', country: 'Armenia', landmark: 'Kaskada w Erywaniu', lat: 40.1872, lon: 44.5152, tier: 3, modelType: 'parthenon' },
   { id: 'reykjavik', name: 'Reykjavík', country: 'Islandia', landmark: 'Hallgrímskirkja', lat: 64.142, lon: -21.9266, tier: 3, modelType: 'cathedral_euro' },
+  { id: 'belmopan', name: 'Belmopan', country: 'Belize', landmark: 'Budynek Zgromadzenia Narodowego', lat: 17.251, lon: -88.759, tier: 3, modelType: 'city_generic' },
+  { id: 'paramaribo', name: 'Paramaribo', country: 'Surinam', landmark: 'Pałac Prezydencki', lat: 5.827, lon: -55.155, tier: 3, modelType: 'city_generic' },
+  { id: 'georgetown-gy', name: 'Georgetown', country: 'Gujana', landmark: 'Katedra św. Jerzego', lat: 6.812, lon: -58.163, tier: 3, modelType: 'city_generic' },
+  { id: 'praia', name: 'Praia', country: 'Republika Zielonego Przylądka', landmark: 'Pałac Prezydencki', lat: 14.918, lon: -23.509, tier: 3, modelType: 'city_generic' },
+  { id: 'gaborone', name: 'Gaborone', country: 'Botswana', landmark: 'Zgromadzenie Narodowe', lat: -24.658, lon: 25.909, tier: 3, modelType: 'city_generic' },
+  { id: 'maseru', name: 'Maseru', country: 'Lesotho', landmark: 'Mokorotlo', lat: -29.31, lon: 27.481, tier: 3, modelType: 'city_generic' },
+  { id: 'thimphu', name: 'Thimphu', country: 'Bhutan', landmark: 'Tashichho Dzong', lat: 27.489, lon: 89.636, tier: 3, modelType: 'city_generic' },
+  { id: 'bandar-seri-begawan', name: 'Bandar Seri Begawan', country: 'Brunei', landmark: 'Meczet Omara Alego Saifuddiena', lat: 4.89, lon: 114.942, tier: 3, modelType: 'city_generic' },
+  { id: 'majuro', name: 'Majuro', country: 'Wyspy Marshalla', landmark: 'Kapitol w Majuro', lat: 7.09, lon: 171.38, tier: 3, modelType: 'city_generic' },
 ];
 
 export const WORLD_CAPITALS = RAW_CAPITALS.map((cap, idx) => {
@@ -699,6 +708,17 @@ function shuffleWithRng(arr, rng) {
 
 const CAPITAL_SNAP_RADIUS = 2;
 const GARRISON_GAP = 2;
+export const LEGACY_LARGE_WORLD_SIZE = Object.freeze({ width: 1320, height: 670 });
+const WORLD_GARRISON_MIN = 54;
+const WORLD_GARRISON_MAX = 96;
+
+function worldCapitalRegion(city) {
+  if (city.lon < -32) return city.lat < 13 ? 'south-america' : 'north-america';
+  if (city.lon >= 110 && city.lat < 0) return 'oceania';
+  if (city.lat >= 36 && city.lon < 46 && (city.lon < 31 || city.lat >= 43)) return 'europe';
+  if ((city.lon < 33 && city.lat < 37) || (city.lon < 52 && city.lat < 14)) return 'africa';
+  return 'asia';
+}
 
 /** Przelicza współrzędne miast na udział w szerokości i wysokości wybranej mapy. */
 export function getCapitalCatalogue(mapConfig, capitals = WORLD_CAPITALS, maxTier = Infinity) {
@@ -740,19 +760,37 @@ export function generateRandomGarrisonCapitals(mapData, matchConfig = {}, rng) {
     if (!mapData?.grid || !mapData.width || !mapData.height || typeof rng !== 'function') return [];
     const { grid, config } = mapData;
     const baseRadius = Math.max(13, Math.min(17, Math.round(config?.spawnBlockedRadius || 14)));
-    const targetCount = computeDynamicPointCount(matchConfig, grid, 0.32, rng, {
-      minCount: 3,
-      maxCount: 42,
+    const isLargeWorld = config?.id === 'world-large';
+    const targetCount = computeDynamicPointCount(matchConfig, grid, isLargeWorld ? 0.6 : 0.32, rng, {
+      minCount: isLargeWorld ? WORLD_GARRISON_MIN : 3,
+      maxCount: isLargeWorld ? WORLD_GARRISON_MAX : 42,
       minLandPerPoint: Math.max(2400, Math.round(Math.PI * (baseRadius * 1.9) ** 2)),
     });
     const candidates = shuffleWithRng(locateMapCapitals(mapData), rng);
     const chosen = [];
-    for (const city of candidates) {
-      if (chosen.length >= targetCount) break;
+    const selected = new Set();
+    const add = (city) => {
+      if (selected.has(city.id)) return false;
       const radius = Math.max(13, Math.min(17, Math.round(baseRadius * (city.spawnBlockedRadius || 1))));
       if (chosen.some((other) =>
-        (city.x - other.x) ** 2 + (city.y - other.y) ** 2 < (radius + other.spawnBlockedRadius + GARRISON_GAP) ** 2)) continue;
+        (city.x - other.x) ** 2 + (city.y - other.y) ** 2 < (radius + other.spawnBlockedRadius + GARRISON_GAP) ** 2)) return false;
       chosen.push({ ...city, spawnBlockedRadius: radius });
+      selected.add(city.id);
+      return true;
+    };
+    if (isLargeWorld) {
+      const australian = candidates.find(({ country }) => country === 'Australia');
+      if (australian) add(australian);
+      for (const region of ['north-america', 'south-america', 'europe', 'africa', 'asia', 'oceania']) {
+        let placed = 0;
+        for (const city of candidates) {
+          if (worldCapitalRegion(city) === region && add(city) && ++placed === 4) break;
+        }
+      }
+    }
+    for (const city of candidates) {
+      if (chosen.length >= targetCount) break;
+      add(city);
     }
     return chosen;
   } catch (error) {

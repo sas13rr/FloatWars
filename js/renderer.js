@@ -2034,7 +2034,7 @@ export class MapRenderer {
   }
 
   drawAirPatrolsAndShipContacts(ctx, simulation, camera, viewBounds) {
-    if (simulation.airPatrols.length === 0 && !simulation.getPlayerFaction()?.radars.length) return;
+    if (simulation.airPatrols.length === 0 && simulation.airTradeFlights.length === 0 && !simulation.getPlayerFaction()?.radars.length) return;
     ctx.save();
     try {
       const { minX, maxX, minY, maxY } = viewBounds;
@@ -2054,12 +2054,22 @@ export class MapRenderer {
       }
       ctx.setLineDash([]);
 
-      for (const plane of simulation.airPatrols) {
+      for (const plane of [...simulation.airPatrols, ...simulation.airTradeFlights]) {
         if (!inView(plane.x, plane.y)) continue;
         const pos = camera.worldToScreen(plane.x, plane.y);
         ctx.save();
         ctx.translate(pos.x, pos.y);
         ctx.rotate(plane.angle);
+        const cargo = plane.partnerId !== undefined;
+        if (cargo) {
+          ctx.strokeStyle = '#d1f6f88c';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(-7, 0);
+          ctx.lineTo(-23, 0);
+          ctx.stroke();
+          ctx.scale(0.75, 0.75);
+        }
         ctx.beginPath();
         ctx.moveTo(9, 0);
         ctx.lineTo(1, -2);
@@ -2073,7 +2083,7 @@ export class MapRenderer {
         ctx.lineTo(-4, 8);
         ctx.lineTo(1, 2);
         ctx.closePath();
-        ctx.fillStyle = plane.ownerId === PLAYER_ID ? '#e0f2fe' : simulation.factions.get(plane.ownerId)?.colorHex ?? '#e0f2fe';
+        ctx.fillStyle = cargo ? '#ffe4a0' : (plane.ownerId === PLAYER_ID ? '#e0f2fe' : simulation.factions.get(plane.ownerId)?.colorHex ?? '#e0f2fe');
         ctx.strokeStyle = '#172c42';
         ctx.fill();
         ctx.stroke();

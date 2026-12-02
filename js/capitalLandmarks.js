@@ -1,6 +1,15 @@
 // Złożone ręcznie sylwetki. Każda część ma postać: bryła środekX podstawaY szerokość wysokość [materiał].
 // Pozycje podajemy względem środka cokołu. Ujemne Y przesuwa część nad podstawę.
 const silhouettes = {
+  'belmopan': 'sand | porch 0 0 11.6 3.8 | stepped 0 -3 8 3.4 terra',
+  'paramaribo': 'ivory | hall 0 0 11.2 4.2 | porch 0 -0.5 4.6 4.6 | roof 0 -4.1 12 2.9 terra',
+  'georgetown-gy': 'ivory | gable -1.6 0 10 5.2 | tower 4 0 3.2 8.3 | spire 4 -8 2.4 4.6 slate',
+  'praia': 'rose | hall 0 0 12 4.7 | porch 0 0 5.5 5.1 ivory | gable 0 -4.8 6.5 2.4',
+  'gaborone': 'sand | hall 0 0 12 3.6 | arch 0 0 6 4.6 | yard 0 0 15 1.1 slate',
+  'maseru': 'ochre | shaft 0 0 8 2.9 | dome 0 -2.0 8 5 gold | spire 0 -6.2 2.1 3.1',
+  'thimphu': 'ivory | battlement 0 0 14 4.2 | tower 0 -2 5.1 5.7 terra | pagoda 0 -6.8 7 3.2 gold',
+  'bandar-seri-begawan': 'ivory | hall 0 0 10.1 4.3 | dome -1.3 -4 5.7 4.0 gold | spire 4.9 0 1.8 10.5',
+  'majuro': 'ice | hall 0 0 11 3.3 | porch 1 0 7 3.2 ivory | roof 0 -3.2 12.5 2.1 bronze',
   'brasilia': 'ivory | yard 0 0 13 1 | crown 0 -0.5 11 11 ice | spire 5.2 0 1.6 6 ivory',
   'buenos-aires': 'ivory | yard 0 0 13 1.4 | obelisk 0 -0.8 3.2 15 | hall 4.8 0 4 2.4 rose',
   'lagos': 'ochre | hall 0 0 13 4.2 | battlement -4 -3.2 4.2 3.8 | gable 3.6 -2.7 5.2 4.8 copper',

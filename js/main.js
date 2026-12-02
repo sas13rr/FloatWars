@@ -5,6 +5,7 @@ import {
   WORLD_CAPITALS,
   generateRandomGarrisonCapitals,
   getMapConfigById,
+  LEGACY_LARGE_WORLD_SIZE,
   TERRAIN,
 } from './mapsConfig.js';
 import { formatCapitalsCountPl, getCapitalsInMap } from './geoMath.js';
@@ -75,7 +76,6 @@ class FloatWarsApp {
     this.cloudStatusPill = document.getElementById('cloud-status-pill');
     this.cloudStatusDot = document.getElementById('cloud-status-dot');
     this.cloudStatusLabel = document.getElementById('cloud-status-label');
-    this.openAuthBtn = document.getElementById('btn-open-auth');
     this.logoutBtn = document.getElementById('btn-logout');
     this.openLoadGameBtn = document.getElementById('btn-open-load-game');
 
@@ -232,8 +232,7 @@ class FloatWarsApp {
     this.escMenuBtn = document.getElementById('esc-menu-btn');
 
     // Modal Konta (Login + Hasło)
-    this.authModal = document.getElementById('auth-modal');
-    this.authCloseBtn = document.getElementById('auth-close-btn');
+    this.authPanel = document.getElementById('profile-auth-panel');
     this.authTabLoginBtn = document.getElementById('auth-tab-login');
     this.authTabRegisterBtn = document.getElementById('auth-tab-register');
     this.authForm = document.getElementById('auth-form');
@@ -248,7 +247,6 @@ class FloatWarsApp {
       document.getElementById('auth-submit-btn')
     );
     this.authMode = 'login';
-    this.isAuthModalOpen = false;
 
     // Modal Wczytywania Gry / Zapisanych Lobby
     this.loadGameModal = document.getElementById('load-game-modal');
@@ -463,6 +461,7 @@ class FloatWarsApp {
       this.profileDialog = modal;
       document.getElementById('btn-open-profile').addEventListener('click', () => {
         try {
+          this.setProfileMode(this.accountManager.isLoggedIn() ? 'account' : this.profileMode);
           if (!modal.open) modal.showModal();
         } catch (error) {
           console.warn('Nie udało się otworzyć profilu.', error);
@@ -726,7 +725,9 @@ class FloatWarsApp {
   }
 
   async init() {
-    this.guestNick = this.lobbyManager.profile.nick;
+    const storedGuest = this.lobbyManager.profile.nick;
+    this.guestNick = /^Gość[1-9][0-9]{2}$/.test(storedGuest) ? storedGuest : this.rollGuestNickname();
+    this.lobbyManager.setNickname(this.guestNick);
     this.guestFlag = this.lobbyManager.profile.flag;
     this.bindPlayerFlagEditor();
     this.applyProfileSession();
@@ -1511,6 +1512,12 @@ class FloatWarsApp {
   }
 
   startCountdownPhase() {
+    if (this.selectedMapId === 'world-large' && !this.isMapLoaded(this.selectedMapId)) {
+      this.loadMap(this.selectedMapId, true).then(() => {
+        if (this.selectedMapId === 'world-large' && this.isMapLoaded(this.selectedMapId)) this.startCountdownPhase();
+      }).catch(reportGameError);
+      return;
+    }
     this.closeEscapeModal();
     this.cancelSaveVote();
     this.cancelSpeedVote();
@@ -1743,7 +1750,7 @@ class FloatWarsApp {
     try {
       const session = this.accountManager.getSession();
       if (this.accountUserLabel) {
-        this.accountUserLabel.textContent = session ? `👤 Profil: ${session.nickname || session.login}` : '👤 Profil (Gość)';
+        this.accountUserLabel.textContent = session ? `👤 Profil: ${session.nickname || session.login}` : `👤 Profil: ${this.guestNick}`;
         this.accountUserLabel.closest('button').title = this.accountUserLabel.textContent;
       }
       if (this.topbarProfileFlag) this.topbarProfileFlag.src = playerFlagImageSource(this.lobbyManager.profile.flag);
@@ -1767,12 +1774,34 @@ class FloatWarsApp {
       this.cloudStatusPill.title = cloudInfo.label;
     }
     this.renderProfileBadge();
-    if (this.openAuthBtn) {
-      this.openAuthBtn.hidden = Boolean(session);
-      this.openAuthBtn.textContent = 'Zaloguj się';
-    }
-    if (this.logoutBtn) {
-      this.logoutBtn.hidden = !session;
+    this.setProfileMode(session ? 'account' : this.profileMode);
+  }
+
+  rollGuestNickname() {
+    try {
+      const current = Number(this.guestNick?.slice(4));
+      const span = Number.isInteger(current) && current >= 100 && current <= 999 ? 899 : 900;
+      let number = 100 + crypto.getRandomValues(new Uint32Array(1))[0] % span;
+      if (span === 899 && number >= current) number += 1;
+      return `Gość${number}`;
+    } catch { return 'Gość100'; }
+  }
+
+  setProfileMode(mode) {
+    try {
+      const signedIn = this.accountManager.isLoggedIn();
+      this.profileMode = signedIn || mode === 'account' ? 'account' : 'guest';
+      const guest = this.profileMode === 'guest';
+      const guestButton = document.getElementById('profile-guest-mode');
+      guestButton.disabled = signedIn;
+      guestButton.setAttribute('aria-pressed', String(guest));
+      document.getElementById('profile-account-mode').setAttribute('aria-pressed', String(!guest));
+      document.getElementById('profile-guest-panel').hidden = !guest;
+      document.getElementById('profile-flag-editor').hidden = !guest && !signedIn;
+      this.authPanel.hidden = guest || signedIn;
+      this.logoutBtn.hidden = !signedIn;
+    } catch (error) {
+      console.warn('Nie udało się przełączyć trybu profilu.', error);
     }
   }
 
@@ -1808,24 +1837,6 @@ class FloatWarsApp {
     }
   }
 
-  openAuthModal(defaultTab = 'login') {
-    this.closeLoadGameModal();
-    this.setAuthTab(defaultTab);
-    this.isAuthModalOpen = true;
-    if (this.authPasswordInput) this.authPasswordInput.value = '';
-    if (this.authModal) {
-      this.authModal.hidden = false;
-    }
-    this.authLoginInput?.focus();
-  }
-
-  closeAuthModal() {
-    this.isAuthModalOpen = false;
-    if (this.authModal) {
-      this.authModal.hidden = true;
-    }
-  }
-
   async handleAuthSubmit(e) {
     e.preventDefault();
     const loginVal = this.authLoginInput?.value || '';
@@ -1849,7 +1860,12 @@ class FloatWarsApp {
       if (res.session?.userId) await this.accountManager.loadCloudProfile();
       this.applyProfileSession();
       this.renderAccountState();
-      this.closeAuthModal();
+      if (this.authPasswordInput) this.authPasswordInput.value = '';
+    } catch (error) {
+      if (this.authErrorMsg) {
+        this.authErrorMsg.textContent = 'Nie udało się połączyć z kontem FloatWars.';
+        this.authErrorMsg.hidden = false;
+      }
     } finally {
       if (this.authSubmitBtn) this.authSubmitBtn.disabled = false;
     }
@@ -2227,7 +2243,8 @@ class FloatWarsApp {
     }
     lobby.mapId = manifest.mapId;
     Object.assign(lobby.settings, manifest.settings);
-    if (this.baseMapData?.config?.id !== manifest.mapId) await this.loadMap(manifest.mapId, true);
+    const savedMap = checkpoint?.data?.payload;
+    if (!this.isMapLoaded(manifest.mapId, savedMap)) await this.loadMap(manifest.mapId, true, savedMap);
     if (this.online !== room || room.closed || this.baseMapData?.config?.id !== manifest.mapId) {
       throw new Error('Nie udało się wczytać mapy online.');
     }
@@ -2715,7 +2732,7 @@ class FloatWarsApp {
   }
 
   async openLoadGameModal(filter = 'all') {
-    this.closeAuthModal();
+    this.profileDialog?.close();
     this.loadFilter = filter;
     this.isLoadModalOpen = true;
     this.syncLoadFilterButtons();
@@ -2905,9 +2922,7 @@ class FloatWarsApp {
     this.hideSpawnError();
     this.resetSimulationState();
 
-    if (!this.baseMapData || this.baseMapData.config.id !== targetMapId) {
-      await this.loadMap(targetMapId, true);
-    }
+    if (!this.isMapLoaded(targetMapId, payload)) await this.loadMap(targetMapId, true, payload);
 
     const base = this.baseMapData || this.currentMapData;
     if (base && Array.isArray(payload.activeCapitals)) {
@@ -3358,8 +3373,23 @@ class FloatWarsApp {
     this.loadingToast.hidden = !visible;
   }
 
-  async loadMap(mapId, immediateCamera = true) {
+  getMapRenderConfig(mapId, snapshot) {
     const config = getMapConfigById(mapId);
+    if (config.id === 'world-large' && snapshot?.width === LEGACY_LARGE_WORLD_SIZE.width &&
+        snapshot.height === LEGACY_LARGE_WORLD_SIZE.height) {
+      return { ...config, ...LEGACY_LARGE_WORLD_SIZE, maxCapitalTier: 2 };
+    }
+    return config;
+  }
+
+  isMapLoaded(mapId, snapshot) {
+    const config = this.getMapRenderConfig(mapId, snapshot);
+    return this.baseMapData?.config.id === config.id && this.baseMapData.width === config.width &&
+      this.baseMapData.height === config.height;
+  }
+
+  async loadMap(mapId, immediateCamera = true, snapshot) {
+    const config = this.getMapRenderConfig(mapId, snapshot);
     this.selectedMapId = config.id;
     document.body.dataset.map = config.id;
     this.updateLobbyMapSelection();
@@ -3439,44 +3469,29 @@ class FloatWarsApp {
     (window.visualViewport ?? window).addEventListener('resize', scheduleResize);
 
     // Profil gracza
-    this.playerNickInput?.addEventListener('input', () => {
-      if (this.playerNickInput.readOnly) return;
-      const val = this.playerNickInput.value || '';
-      if (val.trim().length > 0) {
-        this.guestNick = this.lobbyManager.setNickname(val);
-      }
-    });
-
-    this.playerNickInput?.addEventListener('blur', () => {
-      if (this.playerNickInput.readOnly) return;
-      const cleaned = this.lobbyManager.setNickname(this.playerNickInput.value || '');
-      this.guestNick = cleaned;
-      if (this.playerNickInput) {
-        this.playerNickInput.value = cleaned;
-      }
-    });
-
-    // Menu Główne — Konto i Wczytaj grę
-    this.openAuthBtn?.addEventListener('click', () => {
-      this.openAuthModal('login');
-    });
+    const updateGuestNickname = (nick) => {
+      try {
+        if (this.accountManager.isLoggedIn()) return;
+        if (/^Gość[1-9][0-9]{2}$/.test(nick)) this.guestNick = this.lobbyManager.setNickname(nick);
+        this.playerNickInput.value = this.guestNick;
+        this.renderProfileBadge();
+      } catch (error) { console.warn('Nie udało się zapisać nicku gościa.', error); }
+    };
+    this.playerNickInput?.addEventListener('change', () => updateGuestNickname(this.playerNickInput.value.trim()));
+    document.getElementById('profile-reroll-nick')?.addEventListener('click', () => updateGuestNickname(this.rollGuestNickname()));
+    document.getElementById('profile-guest-mode')?.addEventListener('click', () => this.setProfileMode('guest'));
+    document.getElementById('profile-account-mode')?.addEventListener('click', () => this.setProfileMode('account'));
 
     this.logoutBtn?.addEventListener('click', () => {
-      this.accountManager.logout();
-      this.applyProfileSession();
-      this.renderAccountState();
+      try {
+        this.accountManager.logout();
+        this.setProfileMode('guest');
+        this.applyProfileSession();
+        this.renderAccountState();
+      } catch (error) { console.warn('Nie udało się wylogować.', error); }
     });
-
     this.openLoadGameBtn?.addEventListener('click', () => {
       this.openLoadGameModal('all');
-    });
-
-    this.authCloseBtn?.addEventListener('click', () => {
-      this.closeAuthModal();
-    });
-
-    this.authModal?.addEventListener('pointerdown', (e) => {
-      if (e.target === this.authModal) this.closeAuthModal();
     });
 
     this.authTabLoginBtn?.addEventListener('click', () => {
@@ -4147,11 +4162,6 @@ class FloatWarsApp {
     window.addEventListener('keydown', (e) => {
       if (this.changelogDialog?.open || this.newsDialog?.open || this.profileDialog?.open) return;
       if (e.code === 'Escape') {
-        if (this.isAuthModalOpen) {
-          e.preventDefault();
-          this.closeAuthModal();
-          return;
-        }
         if (this.isLoadModalOpen) {
           e.preventDefault();
           this.closeLoadGameModal();

@@ -1,6 +1,6 @@
-# FloatWars · Beta 1.3
+# FloatWars · Beta 1.4
 
-![Wersja Beta 1.3](https://img.shields.io/badge/wersja-Beta%201.3-e8aa3b)
+![Wersja Beta 1.4](https://img.shields.io/badge/wersja-Beta%201.4-e8aa3b)
 ![Sterowanie na komputerze i telefonie](https://img.shields.io/badge/sterowanie-komputer%20%2F%20telefon-3178c6)
 [![Wdrożenie GitHub Pages](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml/badge.svg)](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml)
 
@@ -15,6 +15,8 @@ Beta 1.1 wzmacnia natarcie przy przewadze wojska, podkreśla obronną rolę wyż
 Beta 1.1.1 losuje zestaw garnizonów z rzeczywistych punktów na mapie. Każde z 205 miast w katalogu ma własny zabytek 2.5D.
 
 Beta 1.3 dodaje profil gracza ze zmianą nicku, flagi ze zdjęć i aktualizację flag na żywo w Lobby, HUD i na mapie.
+
+Beta 1.4 dodaje nicki GośćXXX, wspólny modal profilu i konta, handel lotniczy oraz większy Świat (Wielki) z 54–96 stolicami na mecz.
 
 **[▶️ Zagraj teraz](https://sas13rr.github.io/FloatWars/)**
 

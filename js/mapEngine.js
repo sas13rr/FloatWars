@@ -62,7 +62,7 @@ export class MapEngine {
   async buildMap(mapConfig) {
     await this.ensureAtlasLoaded();
 
-    const cacheKey = `${mapConfig.id}:${this.atlasSource}`;
+    const cacheKey = `${mapConfig.id}:${mapConfig.width}x${mapConfig.height}:${this.atlasSource}`;
     if (this.cache.has(cacheKey)) {
       return this.cache.get(cacheKey);
     }

@@ -57,23 +57,9 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.3</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.4</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
-          </div>
-
-          <div class="topbar-nick-group">
-            <label for="player-nick-input" class="topbar-nick-label">Nick</label>
-            <input
-              id="player-nick-input"
-              type="text"
-              class="text-input topbar-nick-input"
-              maxlength="18"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Wpisz swój nick..."
-              aria-label="Nick dowódcy"
-            />
           </div>
 
           <div id="account-bar" class="topbar-account" aria-label="Konto i status zapisów">
@@ -90,12 +76,6 @@
               <span id="cloud-status-dot" class="cloud-dot is-local" aria-hidden="true"></span>
               <span id="cloud-status-label" class="sr-only">Tryb lokalny</span>
             </span>
-            <button id="btn-open-auth" type="button" class="account-action-btn">
-              Zaloguj się
-            </button>
-            <button id="btn-logout" type="button" class="account-action-btn is-muted" hidden>
-              Wyloguj
-            </button>
           </div>
         </header>
 
@@ -1336,23 +1316,15 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.3</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.3</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.4</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.4</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Stwórz flagę w zakładce Profil i zobacz ją przy swojej nazwie w grze.</p>
+        <p class="release-news-summary">Zagraj jako gość, otwórz nowe połączenia handlowe i rozegraj mecz na powiększonej mapie świata.</p>
         <ul class="release-news-list">
-          <li>
-            <span class="release-news-icon" aria-hidden="true">👤</span>
-            <div><strong>Profil gracza</strong><span>Zalogowani gracze mogą zmienić nick. Flaga jest zapisywana na koncie lub w przeglądarce w trybie gościa.</span></div>
-          </li>
-          <li>
-            <span class="release-news-icon" aria-hidden="true">🖼️</span>
-            <div><strong>Zdjęcie jako flaga</strong><span>Gra automatycznie przycina i zmniejsza przesłane zdjęcie.</span></div>
-          </li>
-          <li>
-            <span class="release-news-icon" aria-hidden="true">🚩</span>
-            <div><strong>Flagi na żywo</strong><span>Aktualizacje flag pojawiają się w Lobby i w trakcie meczu.</span></div>
-          </li>
+          <li><span class="release-news-icon" aria-hidden="true">🎲</span><div><strong>Tryb Gościa</strong><span>Nick GośćXXX zapisuje się w przeglądarce. Możesz go zmienić albo wylosować kolejny.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">👤</span><div><strong>Jeden Profil</strong><span>Wybierz flagę, zaloguj się lub utwórz konto w jednym oknie.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">✈️</span><div><strong>Handel lotniczy</strong><span>Tańsze Lotniska wysyłają transporty handlowe i mają dalszy zasięg patrolu.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🌍</span><div><strong>Świat (Wielki)</strong><span>Mapa 1590 × 800 i więcej startowych stolic niż w Europie.</span></div></li>
         </ul>
         <p class="release-news-summary"><strong>W poprzednich wersjach</strong><br>
           Stałe położenie stolic i 205 zabytków 2.5D, dynamiczny podbój, góry oraz Multiplayer Online.
@@ -1373,6 +1345,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.4</dt><dd>Tryb Gościa, wspólny Profil, handel lotniczy i większy Świat.</dd>
           <dt>Beta 1.3</dt><dd>Profil gracza, zdjęcia jako flagi oraz aktualizacja flag na żywo.</dd>
           <dt>Beta 1.1.1</dt><dd>Stałe położenie geograficzne stolic i odrębne zabytki 2.5D dla 205 miast.</dd>
           <dt>Beta 1.1</dt><dd>Impet przy przewadze wojska, taktyczny teren, zabytki stolic i warianty budynków.</dd>
@@ -1401,83 +1374,24 @@
             <button type="submit" class="account-action-btn is-muted" aria-label="Zamknij profil">✕</button>
           </form>
         </header>
-        <p id="player-profile-mode" class="profile-help"></p>
-        <div class="flag-photo">
-          <div class="flag-photo-actions">
-            <input id="player-flag-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="player-flag-photo-status" />
-            <label class="flag-photo-trigger" for="player-flag-photo">📷 Wybierz zdjęcie</label>
-            <button id="player-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
-          </div>
-          <p id="player-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
+        <div class="segmented-control segmented-full" aria-label="Tryb profilu">
+          <button id="profile-guest-mode" type="button" class="segment-btn" aria-pressed="true">Tryb Gościa</button>
+          <button id="profile-account-mode" type="button" class="segment-btn" aria-pressed="false">Konto w chmurze</button>
         </div>
-        <p class="profile-help">Przycinamy środek zdjęcia do 160 × 108 px. Zmień układ lub kolor, aby wrócić do flagi z paskami.</p>
-        <div id="player-flag-controls" class="player-flag-controls">
-          <label for="player-flag-layout">Układ
-            <select id="player-flag-layout" class="text-input">
-              <option value="h3">Paski poziome</option>
-              <option value="v3">Paski pionowe</option>
-              <option value="bicolor">Dwukolorowy</option>
-            </select>
-          </label>
-          <label for="player-flag-symbol">Symbol
-            <select id="player-flag-symbol" class="text-input">
-              <option value="none">Brak</option>
-              <option value="star">Gwiazda</option>
-              <option value="cross">Krzyż</option>
-              <option value="crown">Korona</option>
-              <option value="shield">Tarcza</option>
-            </select>
-          </label>
-          <label for="player-flag-color-1">Kolor 1
-            <select id="player-flag-color-1" class="text-input"></select>
-          </label>
-          <label for="player-flag-color-2">Kolor 2
-            <select id="player-flag-color-2" class="text-input"></select>
-          </label>
-          <label for="player-flag-color-3">Kolor 3
-            <select id="player-flag-color-3" class="text-input"></select>
-          </label>
-        </div>
-        <button id="player-flag-save" type="button" class="account-action-btn profile-save-btn">Zapisz flagę</button>
-        <p id="player-flag-status" class="profile-help" role="status"></p>
-        <form id="profile-nickname-form" class="profile-nickname-form" hidden>
-          <label for="profile-nickname">Nowy nick
-            <input id="profile-nickname" class="text-input" required minlength="3" maxlength="20" autocomplete="nickname" />
-          </label>
-          <label for="profile-password">Obecne hasło
-            <input id="profile-password" class="text-input" type="password" required maxlength="64" autocomplete="current-password" />
-          </label>
-          <button type="submit" class="account-action-btn">Zmień nick</button>
-          <p class="profile-help">Do logowania używaj dotychczasowego loginu.</p>
-          <p id="profile-nickname-status" class="profile-help" role="status"></p>
-        </form>
-      </dialog>
-
-      <!-- 7B. Minimalist Account Login / Register Modal (Login + Password ONLY) -->
-      <div
-        id="auth-modal"
-        class="escape-modal-backdrop"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="auth-modal-title"
-        hidden
-      >
-        <div class="escape-modal-panel auth-modal-panel">
-          <div class="modal-head-row">
-            <h2 id="auth-modal-title" class="escape-modal-title">Konto FloatWars</h2>
-            <button id="auth-close-btn" type="button" class="popover-close-btn" aria-label="Zamknij okno konta">
-              ×
-            </button>
+        <div id="profile-guest-panel" class="profile-guest-panel">
+          <label for="player-nick-input">Nick gościa</label>
+          <div class="profile-guest-nick">
+            <input id="player-nick-input" class="text-input" maxlength="7" autocomplete="off" spellcheck="false" />
+            <button id="profile-reroll-nick" type="button" class="account-action-btn" aria-label="Wylosuj nick">🎲</button>
           </div>
-          <p class="escape-modal-meta">
-            Tylko Login i Hasło — bez e-maila. Zapisy działają lokalnie i są gotowe pod synchronizację z chmurą.
-          </p>
+        </div>
+        <div id="profile-auth-panel" hidden>
           <div class="segmented-control segmented-full" role="tablist" aria-label="Tryb logowania">
             <button id="auth-tab-login" type="button" class="segment-btn" role="tab" aria-selected="true" aria-pressed="true">
               Logowanie
             </button>
             <button id="auth-tab-register" type="button" class="segment-btn" role="tab" aria-selected="false" aria-pressed="false">
-              Załóż konto
+              Rejestracja
             </button>
           </div>
           <form id="auth-form" class="auth-form" novalidate>
@@ -1514,7 +1428,60 @@
             </button>
           </form>
         </div>
-      </div>
+        <div id="profile-flag-editor">
+          <p id="player-profile-mode" class="profile-help"></p>
+          <div class="flag-photo">
+            <div class="flag-photo-actions">
+              <input id="player-flag-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="player-flag-photo-status" />
+              <label class="flag-photo-trigger" for="player-flag-photo">📷 Wybierz zdjęcie</label>
+              <button id="player-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
+            </div>
+            <p id="player-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
+          </div>
+          <p class="profile-help">Przycinamy środek zdjęcia do 160 × 108 px. Zmień układ lub kolor, aby wrócić do flagi z paskami.</p>
+          <div id="player-flag-controls" class="player-flag-controls">
+            <label for="player-flag-layout">Układ
+              <select id="player-flag-layout" class="text-input">
+                <option value="h3">Paski poziome</option>
+                <option value="v3">Paski pionowe</option>
+                <option value="bicolor">Dwukolorowy</option>
+              </select>
+            </label>
+            <label for="player-flag-symbol">Symbol
+              <select id="player-flag-symbol" class="text-input">
+                <option value="none">Brak</option>
+                <option value="star">Gwiazda</option>
+                <option value="cross">Krzyż</option>
+                <option value="crown">Korona</option>
+                <option value="shield">Tarcza</option>
+              </select>
+            </label>
+            <label for="player-flag-color-1">Kolor 1
+              <select id="player-flag-color-1" class="text-input"></select>
+            </label>
+            <label for="player-flag-color-2">Kolor 2
+              <select id="player-flag-color-2" class="text-input"></select>
+            </label>
+            <label for="player-flag-color-3">Kolor 3
+              <select id="player-flag-color-3" class="text-input"></select>
+            </label>
+          </div>
+          <button id="player-flag-save" type="button" class="account-action-btn profile-save-btn">Zapisz flagę</button>
+          <p id="player-flag-status" class="profile-help" role="status"></p>
+          <form id="profile-nickname-form" class="profile-nickname-form" hidden>
+            <label for="profile-nickname">Nowy nick
+              <input id="profile-nickname" class="text-input" required minlength="3" maxlength="20" autocomplete="nickname" />
+            </label>
+            <label for="profile-password">Obecne hasło
+              <input id="profile-password" class="text-input" type="password" required maxlength="64" autocomplete="current-password" />
+            </label>
+            <button type="submit" class="account-action-btn">Zmień nick</button>
+            <p class="profile-help">Do logowania używaj dotychczasowego loginu.</p>
+            <p id="profile-nickname-status" class="profile-help" role="status"></p>
+          </form>
+        </div>
+        <button id="btn-logout" type="button" class="account-action-btn is-muted" hidden>Wyloguj</button>
+      </dialog>
 
       <!-- 7C. Load Game / Saved Lobby Modal -->
       <div
