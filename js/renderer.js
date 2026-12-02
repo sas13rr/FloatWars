@@ -70,6 +70,17 @@ function rgbaPixel(r, g, b, a) {
 const FRONT_PIXEL = rgbaPixel(255, 62, 48, 250);
 const ALLIED_BORDER_PIXEL = rgbaPixel(74, 222, 128, 250);
 
+const RAIL_CACHE_MARGIN = 80;
+const RAIL_TIE_DASH = [1.1, 1.9];
+const EMPTY_DASH = [];
+const ROUTE_DASH = [5, 4];
+const EFFECT_DASH = [6, 5];
+
+function inViewport(view, x, y, padding = 0) {
+  return !view || (x >= view.minX - padding && x <= view.maxX + padding &&
+    y >= view.minY - padding && y <= view.maxY + padding);
+}
+
 export class MapRenderer {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -82,6 +93,8 @@ export class MapRenderer {
     this.dpr = 1;
     this.viewWidth = 1280;
     this.viewHeight = 720;
+    this.worldViewport = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    this.buildingViewport = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
     // Dedykowana warstwa offscreen dla terytoriów i czerwonej linii frontu (ImageData)
     this.territoryCanvas = null;
@@ -104,6 +117,7 @@ export class MapRenderer {
     this.railWidth = 0;
     this.railHeight = 0;
     this.cachedRailVersion = -1;
+    this.cachedRailRegion = null;
 
     this.minimapImageData = null;
     this.seasonOverlay = null;
@@ -196,78 +210,96 @@ export class MapRenderer {
     this.railCanvas = off;
     this.railCtx = off.getContext('2d');
     this.cachedRailVersion = -1;
+    this.cachedRailRegion = null;
   }
 
   clearRailwaysLayer() {
     this.cachedRailVersion = -1;
+    this.cachedRailRegion = null;
     if (this.railCtx && this.railCanvas) {
       this.railCtx.clearRect(0, 0, this.railWidth, this.railHeight);
     }
   }
 
-  /**
-   * Przerysowuje statyczną warstwę torów kolejowych WYŁĄCZNIE gdy zmieni się `railways.tracksVersion`.
-   */
-  syncRailwaysCache(simulation) {
-    if (!simulation || !simulation.railways) return;
-    const w = simulation.width;
-    const h = simulation.height;
-    if (w <= 0 || h <= 0) return;
-
-    const version = simulation.railways.tracksVersion;
-    if (
-      this.railCanvas &&
-      this.railWidth === w &&
-      this.railHeight === h &&
-      this.cachedRailVersion === version
-    ) {
-      return;
+  getRouteGeometry(points) {
+    let cached = this.routePaths.get(points);
+    if (cached) return cached;
+    const path = new Path2D();
+    const first = points[0];
+    let minX = first.x;
+    let maxX = first.x;
+    let minY = first.y;
+    let maxY = first.y;
+    path.moveTo(first.x, first.y);
+    for (let i = 1; i < points.length; i += 1) {
+      const { x, y } = points[i];
+      path.lineTo(x, y);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
     }
+    cached = { path, minX, maxX, minY, maxY };
+    this.routePaths.set(points, cached);
+    return cached;
+  }
 
-    this.ensureRailwaysLayer(w, h);
+  syncRailwaysCache(simulation, viewport = null) {
+    const railways = simulation?.railways;
+    if (!railways || simulation.width <= 0 || simulation.height <= 0) return;
+    const { width, height } = simulation;
+    this.ensureRailwaysLayer(width, height);
     const rctx = this.railCtx;
     if (!rctx) return;
 
-    rctx.clearRect(0, 0, w, h);
-    const tracks = simulation.railways.tracks;
-    this.cachedRailVersion = version;
-    if (!tracks || tracks.length === 0) return;
+    const left = Math.max(0, Math.floor(viewport?.minX ?? 0));
+    const top = Math.max(0, Math.floor(viewport?.minY ?? 0));
+    const right = Math.min(width, Math.ceil(viewport?.maxX ?? width));
+    const bottom = Math.min(height, Math.ceil(viewport?.maxY ?? height));
+    const previous = this.cachedRailRegion;
+    if (previous && this.cachedRailVersion === railways.tracksVersion &&
+        previous.left <= left && previous.top <= top && previous.right >= right && previous.bottom >= bottom) return;
+
+    if (previous) rctx.clearRect(previous.left, previous.top, previous.right - previous.left, previous.bottom - previous.top);
+    const region = {
+      left: Math.max(0, left - RAIL_CACHE_MARGIN),
+      top: Math.max(0, top - RAIL_CACHE_MARGIN),
+      right: Math.min(width, right + RAIL_CACHE_MARGIN),
+      bottom: Math.min(height, bottom + RAIL_CACHE_MARGIN),
+    };
+    this.cachedRailRegion = region;
+    this.cachedRailVersion = railways.tracksVersion;
+    if (!railways.tracks.length) return;
 
     rctx.save();
+    rctx.beginPath();
+    rctx.rect(region.left, region.top, region.right - region.left, region.bottom - region.top);
+    rctx.clip();
+    rctx.translate(0.5, 0.5);
     rctx.lineCap = 'round';
     rctx.lineJoin = 'round';
 
-    for (let i = 0; i < tracks.length; i += 1) {
-      const track = tracks[i];
-      const pts = track.points;
-      if (!pts || pts.length < 2) continue;
+    for (const track of railways.tracks) {
+      if (!track.points || track.points.length < 2) continue;
+      const shape = this.getRouteGeometry(track.points);
+      if (shape.minX > region.right + 2 || shape.maxX < region.left - 2 ||
+          shape.minY > region.bottom + 2 || shape.maxY < region.top - 2) continue;
 
-      rctx.beginPath();
-      rctx.moveTo(pts[0].x + 0.5, pts[0].y + 0.5);
-      for (let j = 1; j < pts.length; j += 1) {
-        rctx.lineTo(pts[j].x + 0.5, pts[j].y + 0.5);
-      }
-
-      // 1. Ciemna podsypka torowa
-      rctx.setLineDash([]);
+      rctx.setLineDash(EMPTY_DASH);
       rctx.strokeStyle = 'rgba(13, 18, 26, 0.8)';
       rctx.lineWidth = 2.1;
-      rctx.stroke();
+      rctx.stroke(shape.path);
 
-      // 2. Poprzeczne podkłady kolejowe
       rctx.strokeStyle = 'rgba(66, 54, 42, 0.85)';
       rctx.lineWidth = 1.5;
-      rctx.setLineDash([1.1, 1.9]);
-      rctx.stroke();
+      rctx.setLineDash(RAIL_TIE_DASH);
+      rctx.stroke(shape.path);
 
-      // 3. Cienka stalowa nić szyny
-      rctx.setLineDash([]);
-      rctx.strokeStyle =
-        track.ownerFactionId === PLAYER_ID
-          ? 'rgba(203, 213, 225, 0.82)'
-          : 'rgba(148, 163, 184, 0.65)';
+      rctx.setLineDash(EMPTY_DASH);
+      rctx.strokeStyle = track.ownerFactionId === PLAYER_ID
+        ? 'rgba(203, 213, 225, 0.82)' : 'rgba(148, 163, 184, 0.65)';
       rctx.lineWidth = 0.75;
-      rctx.stroke();
+      rctx.stroke(shape.path);
     }
 
     rctx.restore();
@@ -514,21 +546,24 @@ export class MapRenderer {
       ctx.fillRect(frameX, frameY, frameRight - frameX, frameBottom - frameY);
     }
 
-    const worldMin = camera.screenToWorld(0, 0);
-    const worldMax = camera.screenToWorld(this.viewWidth, this.viewHeight);
-    const sx = Math.max(0, Math.floor(worldMin.x));
-    const sy = Math.max(0, Math.floor(worldMin.y));
-    const sxEnd = Math.min(mapData.width, Math.ceil(worldMax.x));
-    const syEnd = Math.min(mapData.height, Math.ceil(worldMax.y));
+    const viewBounds = this.worldViewport;
+    const halfWidth = this.viewWidth / (2 * camera.zoom);
+    const halfHeight = this.viewHeight / (2 * camera.zoom);
+    viewBounds.minX = camera.x - halfWidth;
+    viewBounds.maxX = camera.x + halfWidth;
+    viewBounds.minY = camera.y - halfHeight;
+    viewBounds.maxY = camera.y + halfHeight;
+    const sx = Math.max(0, Math.floor(viewBounds.minX));
+    const sy = Math.max(0, Math.floor(viewBounds.minY));
+    const sxEnd = Math.min(mapData.width, Math.ceil(viewBounds.maxX));
+    const syEnd = Math.min(mapData.height, Math.ceil(viewBounds.maxY));
     const sw = sxEnd - sx;
     const sh = syEnd - sy;
-
-    const viewBounds = {
-      minX: sx - 36,
-      maxX: sxEnd + 36,
-      minY: sy - 36,
-      maxY: syEnd + 36,
-    };
+    const buildingBounds = this.buildingViewport;
+    buildingBounds.minX = viewBounds.minX - 36;
+    buildingBounds.minY = viewBounds.minY - 36;
+    buildingBounds.maxX = viewBounds.maxX + 36;
+    buildingBounds.maxY = viewBounds.maxY + 36;
 
     // 3. Ostre pikselowe renderowanie mapy bazowej + warstwy terytoriów + zbuforowanej warstwy torów
     ctx.imageSmoothingEnabled = false;
@@ -551,7 +586,7 @@ export class MapRenderer {
         }
 
         // Jedno szybkie drawImage dla całej statycznej sieci torów kolejowych (cache offscreen)
-        this.syncRailwaysCache(simulation);
+        this.syncRailwaysCache(simulation, viewBounds);
         if (this.railCanvas && simulation.railways && simulation.railways.tracks.length > 0) {
           ctx.drawImage(this.railCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
         }
@@ -588,15 +623,15 @@ export class MapRenderer {
     let hoveredResource = null;
     // 7. Budynki wszystkich frakcji (Miasta, Duże Miasta, Forty, Fabryki, Porty, założone Stolice) + ostrzał obronny
     if (simulation && simulation.active) {
-      this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds);
+      this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, buildingBounds);
       this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
       this.drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds);
       this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
       const resourcePointer = options.placementMode && options.placementMode !== 'none' ? null : options.pointerScreen;
-      hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, resourcePointer);
+      hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, buildingBounds, animTimeSec, resourcePointer);
       this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
       this.drawMinesLayer(ctx, simulation, camera, viewBounds);
-      this.drawMissilesLayer(ctx, simulation, camera);
+      this.drawMissilesLayer(ctx, simulation, camera, viewBounds);
       this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
     }
 
@@ -888,32 +923,25 @@ export class MapRenderer {
     const zoom = camera.zoom;
     const scale = Math.max(0.7, Math.min(2.1, zoom * 0.42));
 
+    const margin = 20 * scale / zoom;
+    const locoL = 7.5 * scale;
+    const locoW = 4.2 * scale;
+    const carL = 5.4 * scale;
+    const carW = 3.6 * scale;
+    const gap = 1.6 * scale;
+    const xOffset = this.viewWidth * 0.5 - camera.x * zoom;
+    const yOffset = this.viewHeight * 0.5 - camera.y * zoom;
+
     ctx.save();
     for (let i = 0; i < trains.length; i += 1) {
       const tr = trains[i];
-      if (
-        viewBounds &&
-        (tr.x < viewBounds.minX ||
-          tr.x > viewBounds.maxX ||
-          tr.y < viewBounds.minY ||
-          tr.y > viewBounds.maxY)
-      ) {
-        continue;
-      }
-      const pos = camera.worldToScreen(tr.x, tr.y);
-
+      if (!inViewport(viewBounds, tr.x, tr.y, margin)) continue;
       const owner = simulation.factions.get(tr.ownerFactionId);
       const accent = owner ? owner.colorHex : '#f59e0b';
 
       ctx.save();
-      ctx.translate(pos.x, pos.y);
+      ctx.translate(tr.x * zoom + xOffset, tr.y * zoom + yOffset);
       ctx.rotate(tr.angle);
-
-      const locoL = 7.5 * scale;
-      const locoW = 4.2 * scale;
-      const carL = 5.4 * scale;
-      const carW = 3.6 * scale;
-      const gap = 1.6 * scale;
 
       // Cień składu
       ctx.fillStyle = 'rgba(7, 13, 20, 0.52)';
@@ -955,12 +983,11 @@ export class MapRenderer {
     const naval = simulation.naval;
     if (!naval) return;
 
-    const inView = (x, y) =>
-      !viewBounds ||
-      (x >= viewBounds.minX && x <= viewBounds.maxX && y >= viewBounds.minY && y <= viewBounds.maxY);
-
     const zoom = camera.zoom;
     const shipScale = Math.max(0.75, Math.min(2.2, zoom * 0.48));
+    const hullMargin = 24 * shipScale / zoom;
+    const xOffset = this.viewWidth * 0.5 - camera.x * zoom;
+    const yOffset = this.viewHeight * 0.5 - camera.y * zoom;
 
     ctx.save();
 
@@ -976,26 +1003,7 @@ export class MapRenderer {
       for (const route of naval.tradeRoutes) {
         const points = route.points;
         if (!points || points.length < 2) continue;
-        let cached = this.routePaths.get(points);
-        if (!cached) {
-          const path = new Path2D();
-          const first = points[0];
-          let minX = first.x;
-          let maxX = first.x;
-          let minY = first.y;
-          let maxY = first.y;
-          path.moveTo(first.x, first.y);
-          for (let i = 1; i < points.length; i += 1) {
-            const { x, y } = points[i];
-            path.lineTo(x, y);
-            minX = Math.min(minX, x);
-            maxX = Math.max(maxX, x);
-            minY = Math.min(minY, y);
-            maxY = Math.max(maxY, y);
-          }
-          cached = { path, minX, maxX, minY, maxY };
-          this.routePaths.set(points, cached);
-        }
+        const cached = this.getRouteGeometry(points);
         if (viewBounds && (cached.maxX < viewBounds.minX || cached.minX > viewBounds.maxX ||
             cached.maxY < viewBounds.minY || cached.minY > viewBounds.maxY)) continue;
         ctx.stroke(cached.path);
@@ -1007,14 +1015,13 @@ export class MapRenderer {
     if (naval.tradeShips && naval.tradeShips.length > 0) {
       for (let i = 0; i < naval.tradeShips.length; i += 1) {
         const ship = naval.tradeShips[i];
-        if (!inView(ship.x, ship.y)) continue;
-        const pos = camera.worldToScreen(ship.x, ship.y);
+        if (!inViewport(viewBounds, ship.x, ship.y, hullMargin)) continue;
         const owner = simulation.factions.get(ship.ownerFactionId);
         const accent = owner ? owner.colorHex : '#f59e0b';
         const s = shipScale * 0.85;
 
         ctx.save();
-        ctx.translate(pos.x, pos.y);
+        ctx.translate(ship.x * zoom + xOffset, ship.y * zoom + yOffset);
         ctx.rotate(ship.angle);
 
         // Kilwater (piana za rufą)
@@ -1054,8 +1061,12 @@ export class MapRenderer {
     // 3. Statki desantowe (kurs + kadłub + plakietka "⚓ 2.4K")
     if (naval.transports && naval.transports.length > 0) {
       const wakePulse = 0.5 + 0.5 * Math.sin(animTimeSec * 6.5);
+      const wakeColor = `rgba(186, 230, 253, ${(0.52 + wakePulse * 0.22).toFixed(2)})`;
       for (let i = 0; i < naval.transports.length; i += 1) {
         const tr = naval.transports[i];
+        const shipVisible = inViewport(viewBounds, tr.x, tr.y, Math.max(hullMargin, 48 / zoom));
+        const targetVisible = inViewport(viewBounds, tr.targetLandX, tr.targetLandY, 8 / zoom);
+        if (!shipVisible && !targetVisible) continue;
         const isPlayer = tr.ownerId === PLAYER_ID;
         const owner = simulation.factions.get(tr.ownerId);
         const ownerColor = owner ? owner.colorHex : tr.colorHex || '#38bdf8';
@@ -1064,21 +1075,20 @@ export class MapRenderer {
         if (tr.points && tr.points.length >= 2) {
           ctx.save();
           ctx.beginPath();
-          const curPos = camera.worldToScreen(tr.x, tr.y);
-          ctx.moveTo(curPos.x, curPos.y);
+          ctx.moveTo(tr.x * zoom + xOffset, tr.y * zoom + yOffset);
           if (tr.returning) {
             for (let j = tr.points.length - 1; j >= 0; j -= 1) {
               if (tr.cumLens && tr.cumLens[j] >= tr.distance) continue;
-              const pt = camera.worldToScreen(tr.points[j].x, tr.points[j].y);
-              ctx.lineTo(pt.x, pt.y);
+              const pt = tr.points[j];
+              ctx.lineTo(pt.x * zoom + xOffset, pt.y * zoom + yOffset);
             }
-            const homePt = camera.worldToScreen(tr.points[0].x, tr.points[0].y);
-            ctx.lineTo(homePt.x, homePt.y);
+            const home = tr.points[0];
+            ctx.lineTo(home.x * zoom + xOffset, home.y * zoom + yOffset);
           } else {
             for (let j = 1; j < tr.points.length; j += 1) {
               if (tr.cumLens && tr.cumLens[j] <= tr.distance) continue;
-              const pt = camera.worldToScreen(tr.points[j].x, tr.points[j].y);
-              ctx.lineTo(pt.x, pt.y);
+              const pt = tr.points[j];
+              ctx.lineTo(pt.x * zoom + xOffset, pt.y * zoom + yOffset);
             }
             const landPt = camera.worldToScreen(tr.targetLandX, tr.targetLandY);
             ctx.lineTo(landPt.x, landPt.y);
@@ -1087,13 +1097,13 @@ export class MapRenderer {
           ctx.strokeStyle = tr.returning ? '#fbbf24' : ownerColor;
           ctx.globalAlpha = isPlayer ? 0.68 : 0.42;
           ctx.lineWidth = isPlayer ? 1.8 : 1.25;
-          ctx.setLineDash([5, 4]);
+          ctx.setLineDash(ROUTE_DASH);
           ctx.stroke();
 
           // Mały pierścień celu na wybrzeżu (tylko dla aktywnego desantu gracza)
-          if (isPlayer && !tr.returning && inView(tr.targetLandX, tr.targetLandY)) {
+          if (isPlayer && !tr.returning && targetVisible) {
             const landPt = camera.worldToScreen(tr.targetLandX, tr.targetLandY);
-            ctx.setLineDash([]);
+            ctx.setLineDash(EMPTY_DASH);
             ctx.beginPath();
             ctx.arc(landPt.x, landPt.y, 4.5 + wakePulse * 1.5, 0, Math.PI * 2);
             ctx.strokeStyle = '#7dd3fc';
@@ -1103,7 +1113,7 @@ export class MapRenderer {
           ctx.restore();
         }
 
-        if (!inView(tr.x, tr.y)) continue;
+        if (!shipVisible) continue;
         const pos = camera.worldToScreen(tr.x, tr.y);
         const s = shipScale * 1.1;
 
@@ -1112,7 +1122,7 @@ export class MapRenderer {
         ctx.rotate(tr.angle);
 
         // Kilwater (piana morska)
-        ctx.strokeStyle = `rgba(186, 230, 253, ${(0.52 + wakePulse * 0.22).toFixed(2)})`;
+        ctx.strokeStyle = wakeColor;
         ctx.lineWidth = Math.max(1.2, 1.3 * s);
         ctx.beginPath();
         ctx.moveTo(-6 * s, 0);
@@ -1824,7 +1834,7 @@ export class MapRenderer {
     if (!pCentroid) return;
 
     for (const faction of simulation.factions.values()) {
-      if (faction.id === PLAYER_ID || faction.type !== 'nation' || faction.tileCount <= 0) continue;
+      if (faction.id === PLAYER_ID || (faction.type !== 'nation' && faction.type !== 'player') || faction.tileCount <= 0) continue;
       if (!simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds)) continue;
 
       const fCentroid = simulation.getFactionCentroid(faction);
@@ -1852,10 +1862,14 @@ export class MapRenderer {
     const baseZoom = camera.getFitZoom();
     const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
 
+    const labelMargin = 150 / camera.zoom;
     const factions = this.labelFactions;
     factions.length = 0;
     for (const faction of simulation.factions.values()) {
-      if (faction.tileCount >= 16) factions.push(faction);
+      if (faction.tileCount < 16 || (viewBounds &&
+          (faction.bboxMaxX < viewBounds.minX - labelMargin || faction.bboxMinX > viewBounds.maxX + labelMargin ||
+            faction.bboxMaxY < viewBounds.minY - labelMargin || faction.bboxMinY > viewBounds.maxY + labelMargin))) continue;
+      factions.push(faction);
     }
     const rank = (f) =>
       f.id === PLAYER_ID ? 0 : f.type === 'nation' ? 1 : f.type === 'garrison' ? 2 : 3;
@@ -1866,7 +1880,7 @@ export class MapRenderer {
     });
 
     const placedBoxes = this.labelBoxes;
-    placedBoxes.length = 0;
+    let placedCount = 0;
 
     for (let i = 0; i < factions.length; i += 1) {
       const faction = factions[i];
@@ -1881,15 +1895,7 @@ export class MapRenderer {
 
       const centroid = simulation.getFactionLabelPosition(faction);
       if (!centroid) continue;
-      if (
-        viewBounds &&
-        (centroid.x < viewBounds.minX ||
-          centroid.x > viewBounds.maxX ||
-          centroid.y < viewBounds.minY ||
-          centroid.y > viewBounds.maxY)
-      ) {
-        continue;
-      }
+      if (!inViewport(viewBounds, centroid.x, centroid.y, labelMargin)) continue;
 
       const pos = camera.worldToScreen(centroid.x, centroid.y);
       const sx = Math.round(pos.x);
@@ -1909,7 +1915,7 @@ export class MapRenderer {
 
       const isLeader = faction.id === leaderId;
       const isAllied =
-        isNation && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
+        !isPlayer && (isNation || faction.type === 'player') && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
       const isTraitor = simulation.diplomacy.isTraitor(faction.id, simulation.elapsedSeconds);
       const name = this.playerNameOverrides?.get(faction.id) ?? faction.name;
       const nameText = isTraitor ? `⚠ ${name}` : name;
@@ -1945,20 +1951,28 @@ export class MapRenderer {
       const flagSpace = hasFlag ? flagW + nameSize * 0.35 : 0;
       const boxW = Math.max(54, nameW + flagSpace + 8);
       const boxH = Math.round(nameSize + troopSize + 8);
-      const cand = { x: sx - boxW * 0.5, y: sy - boxH * 0.5, w: boxW, h: boxH };
+      const boxX = sx - boxW * 0.5;
+      const boxY = sy - boxH * 0.5;
+      if (boxX + boxW < 0 || boxX > this.viewWidth || boxY + boxH + 10 < 0 || boxY - 18 > this.viewHeight) continue;
 
-      // Unikanie nachodzenia przy 80 Nacjach i 200 Botach
-      if (!isPlayer) {
-        const overlaps = placedBoxes.some(
-          (other) =>
-            cand.x < other.x + other.w + 3 &&
-            cand.x + cand.w + 3 > other.x &&
-            cand.y < other.y + other.h + 3 &&
-            cand.y + cand.h + 3 > other.y
-        );
-        if (overlaps && (isBot || relativeZoom < 2.1)) continue;
+      if (!isPlayer && (isBot || relativeZoom < 2.1)) {
+        let overlaps = false;
+        for (let k = 0; k < placedCount; k += 1) {
+          const other = placedBoxes[k];
+          if (boxX < other.x + other.w + 3 && boxX + boxW + 3 > other.x &&
+              boxY < other.y + other.h + 3 && boxY + boxH + 3 > other.y) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
       }
-      placedBoxes.push(cand);
+      const box = placedBoxes[placedCount] ??= {};
+      box.x = boxX;
+      box.y = boxY;
+      box.w = boxW;
+      box.h = boxH;
+      placedCount += 1;
 
       ctx.save();
       ctx.textAlign = 'center';
@@ -2109,14 +2123,16 @@ export class MapRenderer {
     if (ships.length === 0) return;
     ctx.save();
     try {
-      const { minX, maxX, minY, maxY } = viewBounds;
       const radius = DEFENSE_SHIP_RADIUS;
       const hullScale = Math.max(0.9, Math.min(2.2, camera.zoom * 0.51));
       for (const ship of ships) {
-        if (ship.mode === 'docked' || ship.x < minX - radius || ship.x > maxX + radius ||
-            ship.y < minY - radius || ship.y > maxY + radius) continue;
+        if (ship.mode === 'docked') continue;
+        const hullVisible = inViewport(viewBounds, ship.x, ship.y, 10 * hullScale / camera.zoom);
+        const ringVisible = ship.ownerId === PLAYER_ID && ship.mode === 'stationed' &&
+          inViewport(viewBounds, ship.x, ship.y, radius);
+        if (!hullVisible && !ringVisible) continue;
         const pos = camera.worldToScreen(ship.x, ship.y);
-        if (ship.ownerId === PLAYER_ID && ship.mode === 'stationed') {
+        if (ringVisible) {
           ctx.beginPath();
           ctx.arc(pos.x, pos.y, radius * camera.zoom, 0, Math.PI * 2);
           ctx.strokeStyle = '#2dd4bf';
@@ -2126,6 +2142,7 @@ export class MapRenderer {
           ctx.setLineDash([]);
         }
 
+        if (!hullVisible) continue;
         ctx.save();
         ctx.translate(pos.x, pos.y);
         ctx.rotate(ship.angle);
@@ -2159,28 +2176,25 @@ export class MapRenderer {
     if (simulation.airPatrols.length === 0 && simulation.airTradeFlights.length === 0 && !simulation.getPlayerFaction()?.radars.length) return;
     ctx.save();
     try {
-      const { minX, maxX, minY, maxY } = viewBounds;
-      const inView = (x, y, margin = 0) => x >= minX - margin && x <= maxX + margin &&
-        y >= minY - margin && y <= maxY + margin;
-
+      const margin = 25 / camera.zoom;
       ctx.strokeStyle = '#7dd3fc';
       ctx.lineWidth = 1.3;
-      ctx.setLineDash([6, 5]);
+      ctx.setLineDash(EFFECT_DASH);
       for (const plane of simulation.airPatrols) {
         if (plane.ownerId !== PLAYER_ID || plane.mode === 'returning' ||
-            !inView(plane.targetX, plane.targetY, PATROL_RADIUS)) continue;
+            !inViewport(viewBounds, plane.targetX, plane.targetY, PATROL_RADIUS)) continue;
         const center = camera.worldToScreen(plane.targetX, plane.targetY);
         ctx.beginPath();
         ctx.arc(center.x, center.y, PATROL_RADIUS * camera.zoom, 0, 2 * Math.PI);
         ctx.stroke();
       }
-      ctx.setLineDash([]);
+      ctx.setLineDash(EMPTY_DASH);
 
       const patrols = simulation.airPatrols;
       const flights = simulation.airTradeFlights;
       for (let i = 0; i < patrols.length + flights.length; i += 1) {
         const plane = i < patrols.length ? patrols[i] : flights[i - patrols.length];
-        if (!inView(plane.x, plane.y)) continue;
+        if (!inViewport(viewBounds, plane.x, plane.y, margin)) continue;
         const pos = camera.worldToScreen(plane.x, plane.y);
         ctx.save();
         ctx.translate(pos.x, pos.y);
@@ -2215,12 +2229,14 @@ export class MapRenderer {
         ctx.restore();
       }
 
+      if (!simulation.getPlayerFaction()?.radars.length &&
+          !patrols.some((plane) => plane.ownerId === PLAYER_ID && plane.mode !== 'returning')) return;
       const naval = simulation.naval;
       for (let i = 0; i < naval.transports.length + naval.tradeShips.length + naval.defenseShips.length; i += 1) {
         const tradeIndex = i - naval.transports.length;
         const ship = tradeIndex < 0 ? naval.transports[i] : naval.tradeShips[tradeIndex] ??
           naval.defenseShips[tradeIndex - naval.tradeShips.length];
-        if (ship.mode === 'docked' || !inView(ship.x, ship.y)) continue;
+        if (ship.mode === 'docked' || !inViewport(viewBounds, ship.x, ship.y, margin)) continue;
         const ownerId = ship.ownerId ?? ship.ownerFactionId;
         const radar = simulation.isShipDetectedByRadar(PLAYER_ID, ownerId, ship.x, ship.y);
         if (!radar && (ship.portId != null || !simulation.isShipDetectedByPatrol(PLAYER_ID, ownerId, ship.x, ship.y))) continue;
@@ -2237,7 +2253,7 @@ export class MapRenderer {
     }
   }
 
-  drawMissilesLayer(ctx, simulation, camera) {
+  drawMissilesLayer(ctx, simulation, camera, viewBounds) {
     if (!simulation.missiles.length && !simulation.missileFlashes.length) return;
     const now = simulation.elapsedSeconds;
     ctx.save();
@@ -2246,21 +2262,27 @@ export class MapRenderer {
         const from = camera.worldToScreen(missile.fromX, missile.fromY);
         const target = camera.worldToScreen(missile.x, missile.y);
         const lift = Math.min(68, Math.hypot(target.x - from.x, target.y - from.y) * 0.25);
+        const visibleFlight = Math.max(from.x, target.x) >= -5 && Math.min(from.x, target.x) <= this.viewWidth + 5 &&
+          Math.max(from.y, target.y) >= -5 && Math.min(from.y, target.y) - lift * 2 <= this.viewHeight + 5;
+        if (!visibleFlight && !missile.intercepts.some((shot) =>
+          now < shot.arrivalAt && inViewport(viewBounds, shot.x, shot.y, 72 / camera.zoom))) continue;
         const position = simulation.getMissilePosition(missile);
         const point = camera.worldToScreen(position.x, position.y);
         point.y -= 4 * lift * position.progress * (1 - position.progress);
-        ctx.beginPath();
-        ctx.moveTo(from.x, from.y);
-        ctx.quadraticCurveTo((from.x + target.x) / 2, (from.y + target.y) / 2 - lift * 2, target.x, target.y);
-        ctx.strokeStyle = '#fb923c';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 5]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
-        ctx.fillStyle = '#fff1cc';
-        ctx.fill();
+        if (visibleFlight) {
+          ctx.beginPath();
+          ctx.moveTo(from.x, from.y);
+          ctx.quadraticCurveTo((from.x + target.x) / 2, (from.y + target.y) / 2 - lift * 2, target.x, target.y);
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 2;
+          ctx.setLineDash(EFFECT_DASH);
+          ctx.stroke();
+          ctx.setLineDash(EMPTY_DASH);
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
+          ctx.fillStyle = '#fff1cc';
+          ctx.fill();
+        }
 
         for (const shot of missile.intercepts) {
           if (now >= shot.arrivalAt) continue;
@@ -2281,6 +2303,7 @@ export class MapRenderer {
       }
 
       for (const flash of simulation.missileFlashes) {
+        if (!inViewport(viewBounds, flash.x, flash.y, Math.max(5 / camera.zoom, flash.radius))) continue;
         const center = camera.worldToScreen(flash.x, flash.y);
         const progress = Math.max(0, (now - flash.startedAt) / (flash.expiresAt - flash.startedAt));
         ctx.globalAlpha = Math.max(0, 1 - progress);
@@ -2320,6 +2343,7 @@ export class MapRenderer {
       }
 
       for (const blast of simulation.mineBlasts) {
+        if (!inViewport(viewBounds, blast.x, blast.y, Math.max(7 / camera.zoom, MINE_BLAST_RADIUS))) continue;
         const pos = camera.worldToScreen(blast.x + 0.5, blast.y + 0.5);
         const progress = blast.age / blast.duration;
         const radius = Math.max(6, MINE_BLAST_RADIUS * camera.zoom);

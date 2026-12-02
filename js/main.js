@@ -30,6 +30,7 @@ import {
   GAME_ERROR_MESSAGE,
   GAME_ERROR_TOAST_MS,
   GameSimulation,
+  ONLINE_SIMULATION_VERSION,
   PLAYER_ID,
   setLocalPlayerId,
   formatGold,
@@ -350,46 +351,46 @@ class FloatWarsApp {
         return result;
       },
       onProposeAlliance: (nationId) => {
-        const res = this.runPlayerCommand('diplomacy', 'propose', [nationId],
+        const res = this.runPlayerCommand('diplomacy', 'propose_alliance', [nationId],
           () => this.simulation.proposeAllianceToNation(nationId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res;
       },
       onBreakAlliance: (nationId) => {
-        const res = this.runPlayerCommand('diplomacy', 'break', [nationId],
+        const res = this.runPlayerCommand('diplomacy', 'break_alliance', [nationId],
           () => this.simulation.breakAllianceWithNation(nationId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res.ok;
       },
       onSendTroops: (nationId, pct) => {
-        const res = this.runPlayerCommand('diplomacy', 'troops', [nationId, pct],
+        const res = this.runPlayerCommand('diplomacy', 'send_troops', [nationId, pct],
           () => this.simulation.sendTroopsToNation(nationId, pct));
         this.hud.sync(this.simulation, this.placementMode, true);
         return res;
       },
       onSendGold: (nationId, pct) => {
-        const res = this.runPlayerCommand('diplomacy', 'gold', [nationId, pct],
+        const res = this.runPlayerCommand('diplomacy', 'send_gold', [nationId, pct],
           () => this.simulation.sendGoldToNation(nationId, pct));
         this.hud.sync(this.simulation, this.placementMode, true);
         return res;
       },
       onRespondAllianceOffer: (offerId, accept) => {
-        this.runPlayerCommand('diplomacy', 'respond', [offerId, accept],
+        this.runPlayerCommand('diplomacy', 'respond_alliance', [offerId, accept],
           () => this.simulation.respondToAllianceOffer(offerId, accept));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
       },
       onToggleEmbargo: (nationId) => {
-        const res = this.runPlayerCommand('diplomacy', 'embargo', [nationId],
+        const res = this.runPlayerCommand('diplomacy', 'toggle_embargo', [nationId],
           () => this.simulation.toggleEmbargoWithNation(nationId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
         return res;
       },
       onQuickChat: (nationId, type, attackTargetId) => {
-        const res = this.runPlayerCommand('diplomacy', 'chat', [nationId, type, attackTargetId ?? null],
+        const res = this.runPlayerCommand('diplomacy', 'quick_chat', [nationId, type, attackTargetId ?? null],
           () => this.simulation.sendQuickChatToNation(nationId, type, attackTargetId));
         this.hud.sync(this.simulation, this.placementMode, true);
         this.needsRender = true;
@@ -401,6 +402,7 @@ class FloatWarsApp {
         this.needsRender = true;
       },
       onEndgameReplay: () => this.restartMatch(),
+      onEndgameSpectate: () => this.observeOnlineMatch(),
       onEndgameLobby: () => this.returnToLobbyFromGame(),
       onEndgameMenu: () => this.returnToMainMenu(),
     });
@@ -1079,7 +1081,7 @@ class FloatWarsApp {
     return (
       (this.state === 'countdown' || this.state === 'running') &&
       !this.isEscapeModalOpen &&
-      this.simulation.matchResult === 'none'
+      (this.simulation.matchResult === 'none' || this.hud.spectating)
     );
   }
 
@@ -1195,6 +1197,7 @@ class FloatWarsApp {
   }
 
   resetSimulationState() {
+    this.hud.setSpectating(false);
     this.simulation.active = false;
     this.simulation.paused = false;
     this.simulation.matchResult = 'none';
@@ -1795,7 +1798,48 @@ class FloatWarsApp {
     this.needsRender = true;
   }
 
+  observeOnlineMatch() {
+    try {
+      if (!this.onlineMatch || this.simulation.onlineFinished || !this.simulation.isPlayerEliminated()) return;
+      this.closeEscapeModal();
+      this.setPlacementMode('none');
+      this.hud.setSpectating(true);
+      this.hud.sync(this.simulation, 'none', true);
+      this.updateReadoutPrompt();
+      this.needsRender = true;
+    } catch (error) {
+      reportGameError(error);
+    }
+  }
+
+  keepEliminatedHostRelaying() {
+    const room = this.online;
+    const sim = this.simulation;
+    if (!room?.isHost || !this.onlineMatch || !sim.isPlayerEliminated(room.localPlayerId) || sim.onlineFinished) return;
+    try {
+      // Serwer nadal oczekuje ramek od Hosta. W Menu używamy osobnej instancji gry.
+      room.onClock = () => {
+        room.advance(sim, null);
+        if (room.finished) Promise.resolve(room.ending).finally(() => room.close());
+      };
+      room.onControl = ({ paused, speed }) => {
+        sim.setPaused(paused);
+        sim.setGameSpeed(speed);
+      };
+      room.onLobbyStatus = null;
+      room.onProblem = () => {};
+      room.onExit = () => {};
+      this.rememberOnlineRoom(null);
+      this.online = null;
+      this.cloudSaveRoomCode = null;
+      this.simulation = new GameSimulation();
+    } catch (error) {
+      reportGameError(error);
+    }
+  }
+
   returnToMainMenu({ leaveRoom = true } = {}) {
+    if (leaveRoom) this.keepEliminatedHostRelaying();
     this.leaveCloudSaveLobby(leaveRoom);
     this.cancelPublicSearch();
     this.cancelSaveVote();
@@ -2480,6 +2524,7 @@ class FloatWarsApp {
         matchId: crypto.randomUUID(),
         hostClientId: room.hostClientId,
         rulesVersion: ONLINE_RULES_VERSION,
+        simulationVersion: ONLINE_SIMULATION_VERSION,
         mapId: resume?.mapId ?? lobby.mapId,
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
         ...(!resume && { atlasSource: this.baseMapData.atlasSource, landing: true }),
@@ -2680,6 +2725,7 @@ class FloatWarsApp {
   runPlayerCommand(type, action, args, offline) {
     if (!this.onlineMatch) return offline();
     try {
+      if (this.simulation.isPlayerEliminated()) return { ok: false, message: 'W trybie obserwacji nie można wydawać poleceń.' };
       if (this.online?.queue(type, { action, args })) return { ok: true, queued: true };
     } catch (error) {
       console.warn('Nie udało się dodać polecenia online.', error);
@@ -3431,6 +3477,10 @@ class FloatWarsApp {
     }
 
     if (this.state === 'running') {
+      if (this.hud.spectating) {
+        this.readoutPrimary.textContent = '👁 Obserwujesz mecz';
+        return;
+      }
       if (this.placementMode === 'missile') {
         this.readoutPrimary.textContent = 'Wskaż cel rakiety na wrogim terytorium';
       } else if (this.placementMode !== 'none') {
@@ -3810,7 +3860,7 @@ class FloatWarsApp {
       if (this.openSiloAtScreen(local.x, local.y)) return;
       const port = faction.ports.find(({ x, y }) => Math.hypot(x - worldPos.x, y - worldPos.y) <= 3);
       this.hud.openAirPatrol(worldPos, clientX, clientY, this.simulation, port?.id);
-    } else if (faction?.type === 'nation') {
+    } else if (this.simulation.canUseDiplomacyWith(faction?.id)) {
       this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation);
     } else if (this.simulation.naval.isDefenseShipStation(
       this.simulation, PLAYER_ID, Math.floor(worldPos.x), Math.floor(worldPos.y)
@@ -4381,7 +4431,7 @@ class FloatWarsApp {
       (e) => {
         if (!this.isMapInteractive()) return;
         e.preventDefault();
-        if (e.shiftKey && this.state === 'running' && this.simulation.active) {
+        if (e.shiftKey && this.state === 'running' && this.simulation.active && !this.hud.spectating) {
           try {
             const delta = e.deltaY || e.deltaX;
             if (delta) {
@@ -4674,6 +4724,7 @@ class FloatWarsApp {
     // Klawiatura: ESC, 1–5 (budynki), T (Badania), P (pauza), WASD/Strzałki, R (reset), +/- (zoom)
     window.addEventListener('keydown', (e) => {
       if (this.onlineVoteDialog?.open) return;
+      if (this.hud.spectating && ['KeyT', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].includes(e.code)) return;
       if (this.changelogDialog?.open || this.newsDialog?.open || this.profileDialog?.open) return;
       if (e.code === 'Escape') {
         if (this.isLoadModalOpen) {

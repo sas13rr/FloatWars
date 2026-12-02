@@ -23,6 +23,7 @@ class LobbyBackend:
         self.room = None
         self.manifest = None
         self.frames = []
+        self.commands = []
         self.hashes = {}
         self.start_requests = []
         self.nicks = {HOST: "Gość482", GUEST: "Gracz"}
@@ -111,7 +112,7 @@ class LobbyBackend:
             assert [(p["id"], p["clientId"]) for p in body["players"]] == [(p, p) for p in roster]
             self.room["status"] = "running"
             self.manifest = body
-            assert body["landing"] is True and body["rulesVersion"] == 18
+            assert body["landing"] is True and body["rulesVersion"] == 18 and body["simulationVersion"] == 181
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
             return {"status": "running"}
@@ -162,11 +163,21 @@ class LobbyBackend:
         if kind == "ready":
             assert self.landing["closed"]
             self.hashes[user] = body["hash"]
+        if kind == "command":
+            if self.control["paused"] or self.control["vote"]:
+                return {"accepted": False}
+            item = {key: body[key] for key in ("id", "type", "payload")}
+            item["playerId"] = 1 if user == HOST else 2
+            if not any(item["id"] == old["id"] for old in self.commands):
+                self.commands.append(item)
+            return {"accepted": True}
         if kind == "frame":
             assert user == HOST
             if self.control["paused"] or self.control["vote"] or not self.landing["closed"]:
                 return None
-            frame = dict(body, commands=[])
+            commands = [dict(item, tick=body["tick"]) for item in sorted(self.commands, key=lambda item: item["playerId"])]
+            self.commands.clear()
+            frame = dict(body, commands=commands)
             self.frames.append(frame)
             return frame
         return {}
@@ -196,7 +207,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.8')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.8.1')")
     nick = "Gość482" if user == HOST else "Gość483"
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -207,7 +218,7 @@ def new_client(browser, backend, user, errors):
     page.on("console", lambda message: errors.append(message.text)
             if message.type == "error" and message.text.startswith(("Nie udało", "Desynchronizacja")) else None)
     page.goto(ORIGIN, wait_until="domcontentloaded")
-    page.wait_for_function("__floatWars?.baseMapData")
+    page.wait_for_function("window.__floatWars?.baseMapData")
     return page
 
 
@@ -312,7 +323,75 @@ def assert_votes(host, player, backend):
     print("PASS: głosowania zainicjowane przez gracza, jednomyślność, zamrożenie ticków i osobne cooldowny.")
 
 
-def test_online_lobby(browser):
+def assert_player_diplomacy(host, player):
+    host.locator("#hud-leaderboard-toggle").click()
+    row = host.locator("#hud-leaderboard-body tr.is-diplomacy-target").filter(has_text="Gracz")
+    if row.count():
+        row.first.click()
+    else:
+        host.evaluate("""() => {
+          const app = __floatWars;
+          const guest = app.simulation.factions.get(2);
+          const idx = app.simulation.ownerGrid.findIndex(owner => owner === guest.id);
+          const pos = app.camera.worldToScreen(idx % app.simulation.width + 0.5, Math.floor(idx / app.simulation.width) + 0.5);
+          const rect = app.canvas.getBoundingClientRect();
+          app.handleRunningRightClick(pos.x + rect.left, pos.y + rect.top);
+        }""")
+    expect(host.locator("#diplomacy-popover")).to_be_visible()
+    bounds = host.locator("#diplomacy-popover").bounding_box()
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 360
+    host.locator("#dip-alliance-btn").click()
+    offer = player.locator("#hud-alliance-offers")
+    expect(offer).to_contain_text("Propozycja sojuszu od")
+    expect(offer).to_contain_text("5 min")
+    offer.get_by_role("button", name="Akceptuj").click()
+    expect(offer).to_be_hidden()
+    for page in (host, player):
+        page.wait_for_function("__floatWars.simulation.diplomacy.isAllied(1,2,__floatWars.simulation.elapsedSeconds)")
+    host.keyboard.press("Escape")
+    expect(host.locator("#diplomacy-popover")).to_be_hidden()
+    print("PASS: oferta sojuszu gracz → gracz, akceptacja synchronizowana komendą.")
+
+
+def assert_player_defeat(host, player, backend, eliminated_id):
+    eliminated, survivor = (host, player) if eliminated_id == 1 else (player, host)
+    # Wspólny stan graniczny przy zatrzymanym zegarze. Front wygrywa dokładnie 9% lądu.
+    for page in (host, player):
+        page.wait_for_function("__floatWars.online.tick === __floatWars.online.liveTick && __floatWars.simulation.paused")
+        page.evaluate("""eliminatedId => {
+          const sim = __floatWars.simulation;
+          const target = Math.ceil(sim.totalLandPixels * 0.09);
+          const survivor = sim.factions.get(3 - eliminatedId);
+          const eliminated = sim.factions.get(eliminatedId);
+          for (let i = 0; i < sim.ownerGrid.length; i++) {
+            if (sim.ownerGrid[i] === eliminatedId) sim.claimPixel(i, 0, true);
+          }
+          sim.onFactionEliminated(survivor, eliminated, 0, 0);
+          for (let i = 0; i < sim.ownerGrid.length && survivor.tileCount < target; i++) {
+            if (sim.ownerGrid[i] === 0 && sim.mapData.grid[i] !== 0) sim.claimPixel(i, survivor.id, true);
+          }
+          if (sim.getFactionControlPercent(survivor).toFixed(1) !== '9.0') throw new Error('Zły stan graniczny');
+        }""", eliminated_id)
+    tick = backend.frames[-1]["tick"]
+    backend.control["paused"] = False
+    backend.control["revision"] += 1
+    expect(eliminated.locator("#endgame-title")).to_have_text("Porażka")
+    expect(survivor.locator("#endgame-modal")).to_be_hidden()
+    eliminated.locator("#endgame-spectate-btn").click()
+    expect(eliminated.locator("#endgame-modal")).to_be_hidden()
+    expect(eliminated.locator("#frontwars-hud")).to_be_hidden()
+    expect(eliminated.locator("#readout-primary")).to_contain_text("Obserwujesz mecz")
+    assert not eliminated.evaluate("__floatWars.online.queue('diplomacy',{action:'send_gold',args:[3-__floatWars.online.localPlayerId,0.2]})")
+    for page in (host, player):
+        page.wait_for_function("tick => __floatWars.online.tick >= tick + 20 && !__floatWars.simulation.onlineFinished", arg=tick)
+    eliminated.locator("#hud-settings-btn").click()
+    eliminated.locator("#esc-menu-btn").click()
+    survivor.wait_for_function("tick => __floatWars.online.tick >= tick + 30 && !__floatWars.simulation.onlineFinished", arg=tick)
+    role = "Host" if eliminated_id == 1 else "Gość"
+    print(f"PASS: {role} odpada, obserwuje i wraca do Menu. Drugi gracz kontynuuje mecz z AI przy 9%.")
+
+
+def test_online_lobby(browser, eliminated_id=2):
     errors = []
     backend = LobbyBackend()
     host = new_client(browser, backend, HOST, errors)
@@ -348,7 +427,9 @@ def test_online_lobby(browser):
     backend.landing["endsAt"] = int(time.time() * 1000) - 1
     assert_match_runs((host, player))
     assert host.evaluate("point => __floatWars.simulation.ownerGrid[point.y * __floatWars.simulation.width + point.x] === 1", picked)
+    assert_player_diplomacy(host, player)
     assert_votes(host, player, backend)
+    assert_player_defeat(host, player, backend, eliminated_id)
     assert backend.start_requests == [HOST]
     assert backend.hashes[HOST] == backend.hashes[GUEST]
     assert backend.track_received
@@ -385,6 +466,7 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(executable_path=os.getenv("FLOATWARS_CHROMIUM", "/usr/bin/chromium"))
         try:
             test_online_lobby(browser)
+            test_online_lobby(browser, eliminated_id=1)
             test_single_host(browser)
         finally:
             browser.close()

@@ -2,6 +2,8 @@ import { realtimeEndpoint } from './onlinePresence.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 
+import { ONLINE_SIMULATION_VERSION } from './simulation.js';
+
 export const ONLINE_RULES_VERSION = 18;
 export const INPUT_DELAY_TICKS = 3;
 export const HASH_CHECK_INTERVAL = 100;
@@ -30,13 +32,13 @@ const ACTION_ARGS = {
   'build:ship': ['id'],
   'build:disarm': ['n'],
   'build:ratio': ['fraction'],
-  'diplomacy:propose': ['n'],
-  'diplomacy:break': ['n'],
-  'diplomacy:troops': ['n', 'fraction'],
-  'diplomacy:gold': ['n', 'fraction'],
-  'diplomacy:embargo': ['n'],
-  'diplomacy:chat': ['n', 's', 'target'],
-  'diplomacy:respond': ['id', 'bool'],
+  'diplomacy:propose_alliance': ['n'],
+  'diplomacy:break_alliance': ['n'],
+  'diplomacy:send_troops': ['n', 'fraction'],
+  'diplomacy:send_gold': ['n', 'fraction'],
+  'diplomacy:toggle_embargo': ['n'],
+  'diplomacy:quick_chat': ['n', 's', 'target'],
+  'diplomacy:respond_alliance': ['id', 'bool'],
   'missile:launch': ['id', 's', 'n', 'n'],
 };
 
@@ -520,7 +522,7 @@ export class OnlineClient {
           !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostClientId) {
         throw new Error('Nieprawidłowe dane meczu.');
       }
-      if (manifest.rulesVersion !== ONLINE_RULES_VERSION) {
+      if (manifest.rulesVersion !== ONLINE_RULES_VERSION || manifest.simulationVersion !== ONLINE_SIMULATION_VERSION) {
         throw new Error('Ten mecz rozpoczęto w innej wersji gry. Utwórz nowy pokój lub wczytaj zapis.');
       }
       const checkpointTick = manifest.tick ?? 0;
@@ -674,7 +676,7 @@ export class OnlineClient {
 
   queue(type, payload) {
     try {
-      if (!this.ready || this.closed || this.finished || this.control?.paused ||
+      if (!this.ready || this.closed || this.finished || this.localEliminated || this.control?.paused ||
           this.pendingCommands.length >= MAX_INPUTS_PER_PLAYER || !validInput(type, payload)) return false;
       this.pendingCommands.push({ id: crypto.randomUUID(), matchId: this.manifest.matchId, type, payload });
       this.flushCommands();
@@ -744,7 +746,7 @@ export class OnlineClient {
         while (this.tick < frame.tick && !this.closed && !sim.onlineFinished) {
           this.tick += 1;
           const live = this.tick >= this.liveTick - HASH_CHECK_INTERVAL;
-          sim.stepOnline(this.tick === frame.tick ? frame.commands : [], live ? onResult : null);
+          sim.stepOnline(this.tick === frame.tick ? frame.commands : [], live ? onResult : null, this.localPlayerId);
           if (sim.simTickCount !== this.tick) return this.fail('Desynchronizacja licznika ticków online.');
           if (live && this.tick % HASH_CHECK_INTERVAL === 0) {
             const hash = sim.getOnlineStateHash();
@@ -755,6 +757,10 @@ export class OnlineClient {
           }
         }
         advanced = true;
+      }
+      if (!this.localEliminated && sim.isPlayerEliminated(this.localPlayerId)) {
+        this.localEliminated = true;
+        this.pendingCommands.length = 0;
       }
       if (sim.onlineFinished) {
         this.finished = true;

@@ -1,6 +1,6 @@
-# FloatWars · Beta 1.8
+# FloatWars · Beta 1.8.1
 
-![Wersja Beta 1.8](https://img.shields.io/badge/wersja-Beta%201.8-e8aa3b)
+![Wersja Beta 1.8.1](https://img.shields.io/badge/wersja-Beta%201.8.1-e8aa3b)
 ![Sterowanie na komputerze i telefonie](https://img.shields.io/badge/sterowanie-komputer%20%2F%20telefon-3178c6)
 [![Wdrożenie GitHub Pages](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml/badge.svg)](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml)
 
@@ -19,6 +19,8 @@ Beta 1.3 dodaje profil gracza ze zmianą nicku, flagi ze zdjęć i aktualizację
 Beta 1.4 dodaje nicki GośćXXX, wspólny modal profilu i konta, handel lotniczy oraz większy Świat (Wielki).
 
 Beta 1.5 wstrzymuje handel między walczącymi krajami, ustawia dominację na 85% lądu, zachowuje pełne odliczanie w Multiplayerze i daje graczom 11% premii do regeneracji żołnierzy.
+
+Beta 1.8.1 naprawia przedwczesne zakończenie Multiplayer, dodaje tryb obserwacji po porażce i dyplomację między graczami. Interfejs, rysowanie mapy i odświeżanie tras handlowych wykonują mniej pracy w późnej fazie meczu.
 
 Beta 1.8 dodaje wspólne lądowanie oraz głosowania nad pauzą i prędkością w Multiplayer. Mapy są większe, stolice losowane z katalogów geograficznych, a front domyka małe otoczone enklawy.
 

@@ -280,6 +280,8 @@ export function computeTrainDeliveryGold({
   );
 }
 
+const railwayTrackLookups = new WeakMap();
+
 export class RailwayManager {
   constructor() {
     this.tracks = [];
@@ -573,7 +575,7 @@ export class RailwayManager {
     let processed = 0;
     let created = 0;
 
-    let remaining = this.pathQueue.length;
+    let remaining = Math.min(this.pathQueue.length, maxJobs * 4);
     while (remaining-- > 0 && processed < maxJobs) {
       const job = this.pathQueue.shift();
       if (!job) break;
@@ -801,14 +803,24 @@ export class RailwayManager {
     return true;
   }
 
+  getTrackLookup() {
+    const cached = railwayTrackLookups.get(this);
+    if (cached?.tracks === this.tracks && cached.version === this.tracksVersion) return cached.byId;
+    const byId = new Map();
+    for (const track of this.tracks) byId.set(track.id, track);
+    railwayTrackLookups.set(this, { tracks: this.tracks, version: this.tracksVersion, byId });
+    return byId;
+  }
+
   stopBlockedTrains(sim) {
     this.suspendBlockedTracks(sim);
 
     for (const track of this.logisticsTracks.values()) {
       if (track.transfers?.length) track.transfers = track.transfers.filter((transfer) => !this.isTrackTradeBlocked(sim, track, transfer));
     }
+    const byId = this.getTrackLookup();
     for (let i = this.trains.length - 1; i >= 0; i -= 1) {
-      const track = this.tracks.find((t) => t.id === this.trains[i].trackId);
+      const track = byId.get(this.trains[i].trackId);
       if (track) this.cancelBlockedTrain(sim, track, i);
     }
   }
@@ -834,9 +846,11 @@ export class RailwayManager {
   /**
    * Przetwarza kolejkę A* (maks. 2/tick), aktualizuje pociągi i nalicza spokojny zysk Złota.
    */
-  step(sim, tickDt, playerId) {
-    this.refreshLogisticsRoutes(sim);
-    this.suspendBlockedTracks(sim);
+  step(sim, tickDt, playerId, refreshTrade = true) {
+    if (refreshTrade) {
+      this.refreshLogisticsRoutes(sim);
+      this.suspendBlockedTracks(sim);
+    }
     if (this.pathQueue.length > 0) {
       this.processPathQueue(sim, MAX_ASTAR_PER_TICK);
     }
@@ -861,10 +875,11 @@ export class RailwayManager {
       }
     }
 
+    const byId = this.getTrackLookup();
     const movementDt = tickDt * RAIL_PACE_MULT * (sim.season?.railSpeed ?? 1);
     for (let i = this.trains.length - 1; i >= 0; i -= 1) {
       const train = this.trains[i];
-      const track = this.tracks.find((t) => t.id === train.trackId);
+      const track = byId.get(train.trackId);
       if (!track) {
         this.trains.splice(i, 1);
         continue;

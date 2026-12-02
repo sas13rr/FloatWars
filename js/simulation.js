@@ -48,6 +48,8 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
+export const ONLINE_SIMULATION_VERSION = 181;
+const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
 
@@ -2223,13 +2225,27 @@ export class GameSimulation {
    * Zwraca posortowaną tabelę liderów (Top N + pozycję Gracza jeśli jest poza Top N).
    */
   getLeaderboard(limit = 5) {
-    const alive = [];
-    for (const f of this.factions.values()) {
-      if (f.tileCount > 0 && f.type !== 'garrison' && f.type !== 'resource_guard') {
-        alive.push(f);
+    const leaders = [];
+    const player = this.getPlayerFaction();
+    let seenPlayer = false;
+    let playerRank = player?.tileCount > 0 ? 1 : -1;
+    let totalAlive = 0;
+    for (const faction of this.factions.values()) {
+      if (faction.tileCount <= 0 || faction.type === 'garrison' || faction.type === 'resource_guard') continue;
+      totalAlive += 1;
+      if (faction === player) {
+        seenPlayer = true;
+      } else if (playerRank > 0 && (faction.tileCount > player.tileCount ||
+          (!seenPlayer && faction.tileCount === player.tileCount))) {
+        playerRank += 1;
       }
+
+      let position = leaders.length;
+      while (position > 0 && leaders[position - 1].tileCount < faction.tileCount) position -= 1;
+      if (position >= limit) continue;
+      leaders.splice(position, 0, faction);
+      if (leaders.length > limit) leaders.pop();
     }
-    alive.sort((a, b) => b.tileCount - a.tileCount);
 
     const makeRow = (f, rank) => ({
       rank,
@@ -2245,38 +2261,14 @@ export class GameSimulation {
       isPlayer: f.id === PLAYER_ID,
       isAllied:
         f.id !== PLAYER_ID &&
-        f.type === 'nation' &&
+        (f.type === 'nation' || f.type === 'player') &&
         this.diplomacy.isAllied(PLAYER_ID, f.id, this.elapsedSeconds),
       isTraitor: this.diplomacy.isTraitor(f.id, this.elapsedSeconds),
     });
 
-    const top = [];
-    let playerRow = null;
-    let playerRank = -1;
-
-    for (let i = 0; i < alive.length; i += 1) {
-      const f = alive[i];
-      const rank = i + 1;
-      if (i < limit) {
-        const row = makeRow(f, rank);
-        top.push(row);
-        if (f.id === PLAYER_ID) {
-          playerRow = row;
-          playerRank = rank;
-        }
-      } else if (f.id === PLAYER_ID) {
-        playerRow = makeRow(f, rank);
-        playerRank = rank;
-        break;
-      }
-    }
-
-    return {
-      top,
-      playerRow,
-      playerRank,
-      totalAlive: alive.length,
-    };
+    const top = leaders.map((faction, index) => makeRow(faction, index + 1));
+    const playerRow = playerRank > 0 ? top[playerRank - 1] ?? makeRow(player, playerRank) : null;
+    return { top, playerRow, playerRank, totalAlive };
   }
 
   getBuildingCostForFaction(faction, type) {
@@ -2396,7 +2388,7 @@ export class GameSimulation {
     this.paused = Boolean(value);
   }
 
-  pushEvent(text, tone = 'info') {
+  pushEvent(text, tone = 'info', recipients = null) {
     this.events.unshift({
       id: this.nextEventId++,
       timeSec: Math.floor(this.elapsedSeconds),
@@ -2404,6 +2396,7 @@ export class GameSimulation {
       createdAtMs: Date.now(), // Czas wygasania powiadomienia w interfejsie.
       text,
       tone,
+      recipients,
     });
     if (this.events.length > 4) {
       this.events.length = 4;
@@ -2749,15 +2742,29 @@ export class GameSimulation {
 
   // --- Akcje Dyplomatyczne gracza (wywoływane z panelu PPM i paska ofert) ---
 
+  canUseDiplomacyWith(targetId) {
+    const player = this.getPlayerFaction();
+    const target = this.factions.get(targetId);
+    return Boolean(player?.tileCount > 0 && target?.tileCount > 0 && target.id !== player.id &&
+      (target.type === 'nation' || (this.onlinePlayerCount > 0 && target.type === 'player')));
+  }
+
   proposeAllianceToNation(targetId) {
     const player = this.getPlayerFaction();
     const target = this.factions.get(targetId);
-    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
-      return { ok: false, message: 'Sojusz można zawrzeć wyłącznie z Nacją' };
+    if (!this.canUseDiplomacyWith(targetId)) {
+      return { ok: false, message: 'Ta frakcja nie może zawrzeć sojuszu.' };
     }
 
     if (this.diplomacy.isAllied(PLAYER_ID, targetId, this.elapsedSeconds)) {
       return { ok: false, message: 'Już macie aktywny sojusz' };
+    }
+
+    if (target.type === 'player') {
+      const offer = this.diplomacy.queuePlayerAllianceOffer(player.id, target.id, this.elapsedSeconds);
+      return offer
+        ? { ok: true, message: `Wysłano propozycję sojuszu do ${target.name}.` }
+        : { ok: false, message: 'Propozycja jest już aktywna lub obowiązuje przerwa między ofertami.' };
     }
 
     const evalRes = this.diplomacy.evaluateAllianceAcceptance(
@@ -2788,7 +2795,7 @@ export class GameSimulation {
 
   breakAllianceWithNation(targetId) {
     const target = this.factions.get(targetId);
-    if (!target) return { ok: false };
+    if (!this.canUseDiplomacyWith(targetId)) return { ok: false };
     const broken = this.diplomacy.breakAlliance(PLAYER_ID, targetId, this.elapsedSeconds);
     if (broken) {
       this.fullOverlayDirty = true;
@@ -2803,14 +2810,14 @@ export class GameSimulation {
 
   toggleEmbargoWithNation(targetId) {
     const target = this.factions.get(targetId);
-    if (!target || target.type !== 'nation' || target.tileCount <= 0) {
-      return { ok: false, message: 'Embargo dotyczy wyłącznie aktywnych Nacji' };
+    if (!this.canUseDiplomacyWith(targetId)) {
+      return { ok: false, message: 'Embargo dotyczy wyłącznie aktywnych państw.' };
     }
     const active = this.diplomacy.toggleEmbargo(PLAYER_ID, targetId);
     let message;
     if (active) {
       this.diplomacy.adjustAttitude(PLAYER_ID, targetId, -12);
-      message = `Nałożono embargo handlowe na ${target.name}. Kolej i statki handlowe są zablokowane.`;
+      message = `Nałożono embargo handlowe na ${target.name}. Handel kolejowy, morski i lotniczy jest zablokowany.`;
     } else {
       this.diplomacy.adjustAttitude(PLAYER_ID, targetId, 6);
       message = `Zniesiono embargo handlowe wobec ${target.name}.`;
@@ -2823,7 +2830,7 @@ export class GameSimulation {
   }
 
   isQuickChatEnemy(nationId, faction) {
-    return Boolean(faction && faction.tileCount > 0 &&
+    return Boolean(faction && faction.tileCount > 0 && faction.id !== PLAYER_ID && faction.id !== nationId &&
       !this.diplomacy.isAllied(PLAYER_ID, faction.id, this.elapsedSeconds) &&
       !this.diplomacy.isAllied(nationId, faction.id, this.elapsedSeconds));
   }
@@ -2832,27 +2839,36 @@ export class GameSimulation {
     const nation = this.factions.get(nationId);
     if (!nation || nation.tileCount <= 0) return null;
 
-    // 1. Najpierw sprawdź, kto obecnie walczy z graczem lub z daną Nacją
-    for (let i = 0; i < this.attacks.length; i += 1) {
-      const a = this.attacks[i];
-      if (a.attackerId !== PLAYER_ID && a.targetOwnerId !== PLAYER_ID) continue;
-      const factionId = a.attackerId === PLAYER_ID ? a.targetOwnerId : a.attackerId;
-      const faction = this.factions.get(factionId);
-      if (faction?.type === 'nation' && this.isQuickChatEnemy(nationId, faction)) return faction;
+    const isEligible = (f) => f && (f.type === 'nation' || (nation.type === 'player' && f.type === 'player')) &&
+      this.isQuickChatEnemy(nationId, f);
+    for (const attack of this.attacks) {
+      if (attack.attackerId !== PLAYER_ID && attack.targetOwnerId !== PLAYER_ID) continue;
+      const faction = this.factions.get(attack.attackerId === PLAYER_ID ? attack.targetOwnerId : attack.attackerId);
+      if (isEligible(faction)) return faction;
     }
 
-    // 2. Najpierw szukaj celu na granicy sojusznika, potem na pozostałym obszarze mapy.
-    const { neighbors } = this.aiController.sampleBorderTargets(this, nation, nation.borderList.length);
+    // Stałe próbki granicy pozwalają pokazać podpowiedź w HUD bez używania RNG symulacji.
+    const border = nation.borderList;
+    const stride = Math.max(1, Math.ceil(border.length / 96));
     let bestNeighbor = null;
     let best = null;
-    for (const f of this.factions.values()) {
-      if (f.type !== 'nation' || !this.isQuickChatEnemy(nationId, f)) continue;
-      if (neighbors.has(f.id) && (!bestNeighbor || f.tileCount > bestNeighbor.tileCount)) bestNeighbor = f;
-      if (!best || f.tileCount > best.tileCount) {
-        best = f;
+    for (let i = 0; i < border.length; i += stride) {
+      const idx = border[i];
+      const x = idx % this.width;
+      const y = Math.floor(idx / this.width);
+      for (let d = 0; d < 4; d += 1) {
+        const nx = x + CARDINAL_DX[d];
+        const ny = y + CARDINAL_DY[d];
+        if (nx < 0 || nx >= this.width || ny < 0 || ny >= this.height) continue;
+        const faction = this.factions.get(this.ownerGrid[ny * this.width + nx]);
+        if (isEligible(faction) && (!bestNeighbor || faction.tileCount > bestNeighbor.tileCount)) bestNeighbor = faction;
       }
     }
-    return bestNeighbor || best;
+    if (bestNeighbor) return bestNeighbor;
+    for (const faction of this.factions.values()) {
+      if (isEligible(faction) && (!best || faction.tileCount > best.tileCount)) best = faction;
+    }
+    return best;
   }
 
   /**
@@ -2862,12 +2878,28 @@ export class GameSimulation {
     try {
       const player = this.getPlayerFaction();
       const target = this.factions.get(targetId);
-      if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+      if (!this.canUseDiplomacyWith(targetId)) {
         return { ok: false, message: 'Nieprawidłowy odbiorca wiadomości.' };
       }
       if (!QUICKCHAT_KINDS.includes(kind)) return { ok: false, message: 'Nieznana wiadomość szybkiego czatu.' };
 
       const nowSec = this.elapsedSeconds;
+      if (target.type === 'player') {
+        const relation = this.diplomacy.ensureRelation(player.id, target.id);
+        const cooldownKey = `quickChatUntil:${player.id}`;
+        const cooldown = relation[cooldownKey] ?? 0;
+        if (nowSec < cooldown) return { ok: false, message: `Następna wiadomość za ${Math.ceil(cooldown - nowSec)} s.` };
+        const enemy = kind === 'attack'
+          ? (extraTargetId === null ? this.findSuggestedCoopTarget(targetId) : this.factions.get(extraTargetId)) : null;
+        if (kind === 'attack' && !this.isQuickChatEnemy(targetId, enemy)) {
+          return { ok: false, message: 'Brak wspólnego celu do ataku.' };
+        }
+        const text = kind === 'attack' ? `Zaatakujmy państwo ${enemy.name}!`
+          : kind === 'help' ? 'Pomóż mi!' : kind === 'truce' ? 'Rozejm?' : 'Dzięki!';
+        relation[cooldownKey] = nowSec + QUICKCHAT_COOLDOWN_SEC;
+        this.pushEvent(`${player.name}: ${text}`, 'diplomacy', [player.id, target.id]);
+        return { ok: true, message: 'Wysłano wiadomość.' };
+      }
       const remaining = QUICKCHAT_COOLDOWN_SEC - (nowSec - (target.lastQuickChatAt ?? -999));
       if (remaining > 0) {
         return { ok: false, reason: 'cooldown', message: `Następna wiadomość do ${target.name} za ${Math.ceil(remaining)} s.` };
@@ -2971,11 +3003,13 @@ export class GameSimulation {
   sendTroopsToNation(targetId, percent) {
     const player = this.getPlayerFaction();
     const target = this.factions.get(targetId);
-    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+    if (!this.canUseDiplomacyWith(targetId)) {
       return { ok: false, message: 'Nieprawidłowy odbiorca' };
     }
     const pct = Math.max(0.1, Math.min(1.0, Number(percent) || 0.25));
-    const amount = Math.floor(player.soldiers * pct);
+    const requested = Math.floor(player.soldiers * pct);
+    const amount = target.type === 'player'
+      ? Math.min(requested, Math.floor(target.maxSoldiers * 1.15 - target.soldiers)) : requested;
     if (amount < 25) {
       return { ok: false, message: 'Za mało żołnierzy do wysłania' };
     }
@@ -2984,6 +3018,11 @@ export class GameSimulation {
     target.soldiers = Math.min(target.maxSoldiers * 1.15, target.soldiers + amount);
     this.recomputeFactionStats(player);
     this.recomputeFactionStats(target);
+
+    if (target.type === 'player') {
+      this.pushEvent(`${player.name} przesyła ${formatTroops(amount)} żołnierzy do ${target.name}.`, 'diplomacy', [player.id, target.id]);
+      return { ok: true, amount };
+    }
 
     const attitudeBoost = Math.round(10 + pct * 22);
     this.diplomacy.adjustAttitude(PLAYER_ID, targetId, attitudeBoost);
@@ -3002,7 +3041,7 @@ export class GameSimulation {
   sendGoldToNation(targetId, percent) {
     const player = this.getPlayerFaction();
     const target = this.factions.get(targetId);
-    if (!player || !target || target.type !== 'nation' || target.tileCount <= 0) {
+    if (!this.canUseDiplomacyWith(targetId)) {
       return { ok: false, message: 'Nieprawidłowy odbiorca' };
     }
     const pct = Math.max(0.1, Math.min(1.0, Number(percent) || 0.25));
@@ -3013,6 +3052,11 @@ export class GameSimulation {
 
     player.gold = Math.max(0, player.gold - amount);
     target.gold += amount;
+
+    if (target.type === 'player') {
+      this.pushEvent(`${player.name} przesyła ${formatGold(amount)} złota do ${target.name}.`, 'diplomacy', [player.id, target.id]);
+      return { ok: true, amount };
+    }
 
     const attitudeBoost = Math.round(14 + pct * 30);
     this.diplomacy.adjustAttitude(PLAYER_ID, targetId, attitudeBoost);
@@ -3029,8 +3073,19 @@ export class GameSimulation {
   }
 
   respondToAllianceOffer(offerId, accept) {
+    const offer = this.diplomacy.pendingOffers.find((entry) => entry.id === offerId && entry.toId === PLAYER_ID);
+    if (!offer || offer.expiresAt <= this.elapsedSeconds || !this.canUseDiplomacyWith(offer.fromId)) return false;
     const res = this.diplomacy.resolveOffer(offerId, accept, this.elapsedSeconds);
     if (!res) return false;
+    if (res.offer.fromPlayer) {
+      const from = this.factions.get(offer.fromId);
+      const to = this.factions.get(offer.toId);
+      const text = res.accepted ? `${from.name} i ${to.name} zawierają 5-minutowy sojusz.`
+        : res.reason === 'traitor' ? 'Nie zawarto sojuszu — obowiązuje status Zdrajcy.'
+          : `${to.name} odrzuca propozycję sojuszu od ${from.name}.`;
+      this.pushEvent(text, 'diplomacy', [from.id, to.id]);
+      return true;
+    }
     const nation = this.factions.get(res.offer.fromId);
     const name = nation ? nation.name : 'Nacja';
     if (res.accepted) {
@@ -3062,7 +3117,7 @@ export class GameSimulation {
   }
 
   launchAttackForFaction(attackerId, clickX, clickY, sendPct) {
-    if (!this.active || !this.mapData || !this.ownerGrid || this.matchResult !== 'none') {
+    if (!this.active || !this.mapData || !this.ownerGrid || this.hasMatchEnded()) {
       return { ok: false, message: 'Mecz nie jest aktywny' };
     }
     const attacker = this.factions.get(attackerId);
@@ -3735,7 +3790,7 @@ export class GameSimulation {
   }
 
   getMissileLaunchInfo(factionId, siloId, type) {
-    if (!Object.hasOwn(NUKE_COSTS, type) || !this.active || this.matchResult !== 'none') {
+    if (!Object.hasOwn(NUKE_COSTS, type) || !this.active || this.hasMatchEnded()) {
       return { ok: false, message: 'Nie można odpalić rakiety' };
     }
     const faction = this.factions.get(factionId);
@@ -3936,7 +3991,7 @@ export class GameSimulation {
     const x = Math.floor(gridX);
     const y = Math.floor(gridY);
     const faction = this.factions.get(factionId);
-    if (!this.active || this.matchResult !== 'none' || !faction || this.getFactionAt(x, y)?.id !== factionId) {
+    if (!this.active || this.hasMatchEnded() || !faction || this.getFactionAt(x, y)?.id !== factionId) {
       return { ok: false, message: 'Wskaż punkt na własnym terenie' };
     }
 
@@ -4246,7 +4301,7 @@ export class GameSimulation {
 
   disarmMine(factionId, idx) {
     try {
-      if (!this.active || this.matchResult !== 'none' || !this.isEnemyMineRevealed(factionId, idx)) {
+      if (!this.active || this.hasMatchEnded() || !this.isEnemyMineRevealed(factionId, idx)) {
         return { ok: false, message: 'Mina jest poza zasięgiem Saperów' };
       }
       const faction = this.factions.get(factionId);
@@ -4523,7 +4578,7 @@ export class GameSimulation {
   getFarmUpgradeInfo(factionId, farmId) {
     const faction = this.factions.get(factionId);
     const farm = faction?.farms.find((building) => building.id === farmId);
-    if (!this.active || this.matchResult !== 'none' || !farm || this.getFactionAt(farm.x, farm.y)?.id !== factionId) {
+    if (!this.active || this.hasMatchEnded() || !farm || this.getFactionAt(farm.x, farm.y)?.id !== factionId) {
       return { ok: false, message: 'Gospodarstwo jest poza twoim terytorium' };
     }
     const converting = farm.level === FARM_REGEN_BONUS.length;
@@ -5023,7 +5078,7 @@ export class GameSimulation {
    * Krok czasu rzeczywistego (stałe ticki 20 Hz z akumulatorem i obsługą prędkości aż do 8×).
    */
   update(dt) {
-    if (!this.active || this.paused || this.matchResult !== 'none') return false;
+    if (!this.active || this.paused || this.hasMatchEnded()) return false;
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     const scaledDt = clampedDt * this.speedMultiplier;
 
@@ -5080,11 +5135,20 @@ export class GameSimulation {
       if (this.factions.get(id)?.type !== 'player') return false;
     }
     this.onlinePlayerCount = playerCount;
+    this.matchResult = this.isPlayerEliminated(localPlayerId) ? 'defeat' : 'none';
     this.onlineWinner = 0;
     this.simTickCount = tick;
     this.aiController.reset(new Map([...this.factions].filter(([id]) => id > playerCount)));
     setLocalPlayerId(localPlayerId);
     return true;
+  }
+
+  hasMatchEnded() {
+    return this.onlinePlayerCount > 0 ? this.onlineFinished : this.matchResult !== 'none';
+  }
+
+  isPlayerEliminated(playerId = PLAYER_ID) {
+    return this.onlinePlayerCount > 0 && this.factions.get(playerId)?.tileCount === 0;
   }
 
   applyOnlineCommand({ playerId, type, payload }) {
@@ -5116,13 +5180,13 @@ export class GameSimulation {
           case 'build:ratio':
             this.setPlayerSoldierRatio(args[0]);
             return { ok: true };
-          case 'diplomacy:propose': return this.proposeAllianceToNation(...args);
-          case 'diplomacy:break': return this.breakAllianceWithNation(...args);
-          case 'diplomacy:troops': return this.sendTroopsToNation(...args);
-          case 'diplomacy:gold': return this.sendGoldToNation(...args);
-          case 'diplomacy:embargo': return this.toggleEmbargoWithNation(...args);
-          case 'diplomacy:chat': return this.sendQuickChatToNation(...args);
-          case 'diplomacy:respond':
+          case 'diplomacy:propose_alliance': return this.proposeAllianceToNation(...args);
+          case 'diplomacy:break_alliance': return this.breakAllianceWithNation(...args);
+          case 'diplomacy:send_troops': return this.sendTroopsToNation(...args);
+          case 'diplomacy:send_gold': return this.sendGoldToNation(...args);
+          case 'diplomacy:toggle_embargo': return this.toggleEmbargoWithNation(...args);
+          case 'diplomacy:quick_chat': return this.sendQuickChatToNation(...args);
+          case 'diplomacy:respond_alliance':
             return this.diplomacy.pendingOffers.some((offer) => offer.id === args[0] && offer.toId === playerId)
               ? { ok: this.respondToAllianceOffer(...args) } : rejected();
           case 'missile:launch': return this.launchMissile(playerId, ...args);
@@ -5135,22 +5199,24 @@ export class GameSimulation {
     }
   }
 
-  stepOnline(commands, onResult) {
+  stepOnline(commands, onResult, localId = PLAYER_ID) {
     if (!this.active || this.onlineFinished) return;
     for (const command of commands) {
       const result = this.applyOnlineCommand(command);
-      if (command.playerId === PLAYER_ID) onResult?.(command, result);
+      if (command.playerId === localId) onResult?.(command, result);
     }
-    const localId = PLAYER_ID;
     asPlayer(PRIMARY_PLAYER_ID, () => this.stepSimulation(SIM_TICK_DT));
     if (this.onlineFinished) {
       this.matchResult = localId === this.onlineWinner ? 'victory' : 'defeat';
+    } else if (this.isPlayerEliminated(localId)) {
+      this.matchResult = 'defeat';
     }
   }
 
   getOnlineStateHash() {
     let hash = 2166136261;
     const add = (value) => { hash = Math.imul(hash ^ value, 16777619); };
+    add(ONLINE_SIMULATION_VERSION);
     add(this.width);
     add(this.height);
     for (let i = 0; i < this.ownerGrid.length; i += 1) {
@@ -5217,7 +5283,7 @@ export class GameSimulation {
    * Pojedynczy deterministyczny tick symulacji (50 ms czasu gry).
    */
   stepSimulation(tickDt = SIM_TICK_DT) {
-    if (!this.active || this.matchResult !== 'none') return;
+    if (!this.active || this.hasMatchEnded()) return;
 
     this.simTickCount += 1;
     this.elapsedSeconds += tickDt;
@@ -5237,10 +5303,10 @@ export class GameSimulation {
     });
 
     this.checkMatchResult();
-    if (this.onlineFinished || this.matchResult !== 'none') return;
+    if (this.hasMatchEnded()) return;
     this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
     this.checkMatchResult();
-    if (this.onlineFinished || this.matchResult !== 'none') return;
+    if (this.hasMatchEnded()) return;
     if (this.missiles.length || this.missileFlashes.length) this.runTickSubsystem('Rakiety', () => this.stepMissiles());
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
     this.runTickSubsystem('Handel lotniczy', () => this.stepAirTrade(tickDt));
@@ -5262,40 +5328,40 @@ export class GameSimulation {
       }
     });
 
-    this.runTickSubsystem('Pociągi', () => this.railways.step(this, tickDt, PLAYER_ID));
+    const refreshTrade = this.simTickCount % TRADE_REFRESH_INTERVAL_TICKS === 0;
+    this.runTickSubsystem('Pociągi', () => this.railways.step(this, tickDt, PLAYER_ID, refreshTrade));
     this.runTickSubsystem('Marynarka', () => {
-      this.naval.step(this, tickDt, PLAYER_ID, (name, step) => this.runTickSubsystem(name, step));
+      this.naval.step(this, tickDt, PLAYER_ID, (name, step) => this.runTickSubsystem(name, step), refreshTrade);
     });
     this.checkMatchResult();
-    if (this.onlineFinished || this.matchResult !== 'none') return;
+    if (this.hasMatchEnded()) return;
     this.runTickSubsystem('AI', () => this.aiController.step(this));
   }
 
   checkMatchResult() {
     if (!this.active || !this.startPositionsReady || this.totalLandPixels <= 0) return;
     this.runTickSubsystem('Wynik meczu', () => {
-      const leader = this.getLeaderFaction();
-      const dominant = leader && leader.tileCount * 100 >= this.totalLandPixels * VICTORY_LAND_PERCENT;
       if (this.onlinePlayerCount) {
-        if (dominant) {
-          this.onlineFinished = true;
-          this.onlineWinner = leader.id;
-          return;
-        }
-        let remaining = 0;
         let survivor = 0;
+        let remaining = 0;
         for (const faction of this.factions.values()) {
-          if (faction.type !== 'player' || faction.tileCount <= 0) continue;
+          if (faction.tileCount <= 0) continue;
+          if (faction.tileCount * 100 >= this.totalLandPixels * VICTORY_LAND_PERCENT) {
+            this.onlineFinished = true;
+            this.onlineWinner = faction.id;
+            return;
+          }
           remaining += 1;
-          if (remaining > 1) return;
           survivor = faction.id;
         }
-        if (remaining === 0 || this.onlinePlayerCount > 1) {
+        if (remaining <= 1) {
           this.onlineFinished = true;
           this.onlineWinner = survivor;
         }
         return;
       }
+      const leader = this.getLeaderFaction();
+      const dominant = leader && leader.tileCount * 100 >= this.totalLandPixels * VICTORY_LAND_PERCENT;
       const player = this.getPlayerFaction();
       if (!player) return;
       this.stats.peakControlPct = Math.max(this.stats.peakControlPct, this.getFactionControlPercent(player));
@@ -5753,6 +5819,7 @@ export class GameSimulation {
   }
 
   onFactionEliminated(conqueror, victim, x, y) {
+    this.diplomacy.removeOffersForFaction(victim.id);
     // Wyczyść ewentualne ataki oraz pozostałe tory pokonanej frakcji
     for (let i = this.attacks.length - 1; i >= 0; i -= 1) {
       if (this.attacks[i].attackerId === victim.id) {
@@ -6351,7 +6418,7 @@ export function runDeterminismTest(seed = 777) {
     ]);
     const nation = [...host.factions.values()].find((faction) => faction.type === 'nation');
     if (!nation) throw new Error('Brak nacji w teście C4.');
-    orders.set(9, [{ tick: 9, playerId: 2, type: 'diplomacy', payload: { action: 'gold', args: [nation.id, 0.1] } }]);
+    orders.set(9, [{ tick: 9, playerId: 2, type: 'diplomacy', payload: { action: 'send_gold', args: [nation.id, 0.1] } }]);
 
     let hash = '';
     for (let tick = 0; tick <= ticks; tick += 1) {

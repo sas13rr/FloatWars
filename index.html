@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.8</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.8.1</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -1163,7 +1163,7 @@
         id="diplomacy-popover"
         class="diplomacy-popover"
         role="dialog"
-        aria-label="Panel Dyplomacji Nacji"
+        aria-label="Panel Dyplomacji"
         hidden
       >
         <header class="dip-header">
@@ -1335,15 +1335,14 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.8</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.8</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.8.1</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.8.1</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Wybierz miejsce lądowania i zdecyduj z pozostałymi graczami o tempie meczu.</p>
+        <p class="release-news-summary">Mecz trwa dalej po eliminacji gracza. Pokonani mogą obserwować rozgrywkę.</p>
         <ul class="release-news-list">
-          <li><span class="release-news-icon" aria-hidden="true">📍</span><div><strong>Lądowanie w Multiplayer</strong><span>Gracze widzą swoje znaczniki i mają 18 s na wybór miejsca.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">🗳</span><div><strong>Głosowania w Multiplayer</strong><span>Każdy gracz może zaproponować pauzę, wznowienie lub zmianę prędkości.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">🗺</span><div><strong>Większe mapy</strong><span>Więcej miejsca na ekspansję, zwłaszcza na Świecie (Małym), i losowany zestaw stolic.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">⚔</span><div><strong>Domykanie frontu</strong><span>Atak uwzględnia teren także przy przejmowaniu małych, okrążonych enklaw.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🏆</span><div><strong>Poprawka zwycięstwa online</strong><span>Wygrywa frakcja kontrolująca 85% lądu lub ostatnia żywa frakcja na mapie.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🤝</span><div><strong>Dyplomacja między graczami</strong><span>Składaj oferty sojuszu, nakładaj embargo, przekazuj wojsko i złoto oraz wysyłaj szybkie wiadomości.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">⚡</span><div><strong>Lżejsza rozgrywka</strong><span>Mniej rysowania poza ekranem i rzadsze sprawdzanie sieci handlowych.</span></div></li>
         </ul>
         <p class="release-news-summary"><strong>W poprzednich wersjach</strong><br>
           Stałe położenie stolic i 205 zabytków 2.5D, dynamiczny podbój, góry oraz Multiplayer Online.
@@ -1377,6 +1376,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.8.1</dt><dd>Tryb obserwacji, dyplomacja graczy i sprawniejsza rozgrywka na dużych mapach.</dd>
           <dt>Beta 1.8</dt><dd>Lądowanie i głosowania w Multiplayer, większe mapy, losowane stolice i domykanie enklaw.</dd>
           <dt>Beta 1.7.3</dt><dd>Lżejszy widok mobilny, klikalne złoża i integracja zdobyczy.</dd>
           <dt>Beta 1.7.2</dt><dd>Role w Lobby i start online również przy 1/1.</dd>
@@ -1578,6 +1578,9 @@
           <p id="endgame-subtitle" class="endgame-subtitle">Opanowałeś co najmniej 85% lądu na mapie.</p>
           <div id="endgame-stats" class="endgame-stats"></div>
           <div class="endgame-actions">
+            <button id="endgame-spectate-btn" type="button" class="primary-cta" hidden>
+              👁 Obserwuj mecz
+            </button>
             <button id="endgame-replay-btn" type="button" class="primary-cta">
               Zagraj ponownie
             </button>

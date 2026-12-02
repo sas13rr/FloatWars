@@ -1220,7 +1220,7 @@ export class NavalManager {
     let processed = 0;
     let created = 0;
 
-    let remaining = this.routeQueue.length;
+    let remaining = Math.min(this.routeQueue.length, maxJobs * 4);
     while (remaining-- > 0 && processed < maxJobs) {
       const job = this.routeQueue.shift();
       if (!job) break;
@@ -1309,14 +1309,14 @@ export class NavalManager {
     return ship;
   }
 
-  step(sim, tickDt, playerId, runSubsystem = (_name, step) => step()) {
+  step(sim, tickDt, playerId, runSubsystem = (_name, step) => step(), refreshTrade = true) {
     runSubsystem('Trasy handlowe', () => {
       if (this.routeQueue.length > 0) {
         this.processRouteQueue(sim, MAX_WATER_ASTAR_PER_TICK);
       }
     });
     runSubsystem('Statki transportowe', () => this.stepTransports(sim, tickDt));
-    runSubsystem('Handel morski', () => this.stepTradeShips(sim, tickDt, playerId));
+    runSubsystem('Handel morski', () => this.stepTradeShips(sim, tickDt, playerId, refreshTrade));
   }
 
   stepTransports(sim, tickDt) {
@@ -1570,23 +1570,23 @@ export class NavalManager {
     }
   }
 
-  stepTradeShips(sim, tickDt, playerId) {
+  hasTradePorts(sim, route) {
+    const facA = sim.factions.get(route.ownerAId);
+    const facB = sim.factions.get(route.ownerBId);
+    return facA?.tileCount > 0 && facB?.tileCount > 0 &&
+      facA.ports?.some((port) => port.id === route.portAId) &&
+      facB.ports?.some((port) => port.id === route.portBId);
+  }
+
+  stepTradeShips(sim, tickDt, playerId, refreshTrade = true) {
     if (this.tradeRoutes.length === 0) return;
     const nowSec = sim.elapsedSeconds;
 
     for (let i = this.tradeRoutes.length - 1; i >= 0; i -= 1) {
       const route = this.tradeRoutes[i];
-      const facA = sim.factions.get(route.ownerAId);
-      const facB = sim.factions.get(route.ownerBId);
-      const validPorts =
-        facA &&
-        facB &&
-        facA.tileCount > 0 &&
-        facB.tileCount > 0 &&
-        facA.ports?.some((p) => p.id === route.portAId) &&
-        facB.ports?.some((p) => p.id === route.portBId);
+      if (!refreshTrade && nowSec < route.nextDispatchAt) continue;
 
-      if (!validPorts) {
+      if (!this.hasTradePorts(sim, route)) {
         this.removeTradeRouteAt(i);
         continue;
       }
@@ -1631,6 +1631,7 @@ export class NavalManager {
   }
 
   handleTradeArrival(sim, route, destEnd, playerId) {
+    if (!this.hasTradePorts(sim, route)) return;
     const senderId = destEnd === 'B' ? route.ownerAId : route.ownerBId;
     const receiverId = destEnd === 'B' ? route.ownerBId : route.ownerAId;
     const destX = destEnd === 'B' ? route.bx : route.ax;

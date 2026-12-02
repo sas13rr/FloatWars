@@ -67,6 +67,7 @@ export class GameHud {
    *   onQuickChat: (nationId: number, type: string, attackTargetId: number | null) => { ok: boolean, accepted?: boolean, message?: string },
    *   onSound?: (effect: string) => void,
    *   onEndgameReplay: () => void,
+   *   onEndgameSpectate: () => void,
    *   onEndgameLobby: () => void,
    *   onEndgameMenu: () => void,
    * }} callbacks
@@ -305,6 +306,7 @@ export class GameHud {
     this.endgameSubtitleEl = document.getElementById('endgame-subtitle');
     this.endgameStatsEl = document.getElementById('endgame-stats');
     this.endgameReplayBtn = document.getElementById('endgame-replay-btn');
+    this.endgameSpectateBtn = document.getElementById('endgame-spectate-btn');
     this.endgameLobbyBtn = document.getElementById('endgame-lobby-btn');
     this.endgameMenuBtn = document.getElementById('endgame-menu-btn');
     this.shownEndgameResult = 'none';
@@ -696,7 +698,7 @@ export class GameHud {
       } else {
         const res = this.callbacks.onProposeAlliance(this.openDiplomacyNationId);
         if (res.message) {
-          this.setDiplomacyFeedback(res.message, res.accepted ? 'ok' : 'warn');
+          this.setDiplomacyFeedback(res.message, res.ok && res.accepted !== false ? 'ok' : 'warn');
         }
       }
       this.syncDiplomacyPopover(this.lastSim);
@@ -730,7 +732,7 @@ export class GameHud {
           const attackTargetId = qcType === 'attack' ? Number(btn.dataset.targetId) || null : null;
           const res = this.callbacks.onQuickChat(this.openDiplomacyNationId, qcType, attackTargetId);
           if (res?.message) {
-            this.setDiplomacyFeedback(res.message, res.ok && res.accepted ? 'ok' : 'warn');
+            this.setDiplomacyFeedback(res.message, res.ok && res.accepted !== false ? 'ok' : 'warn');
           }
           if (this.lastSim) this.syncDiplomacyPopover(this.lastSim);
         } catch (error) {
@@ -802,6 +804,7 @@ export class GameHud {
 
     // Endgame modal
     this.endgameReplayBtn?.addEventListener('click', () => this.callbacks.onEndgameReplay());
+    this.endgameSpectateBtn?.addEventListener('click', () => this.callbacks.onEndgameSpectate());
     this.endgameLobbyBtn?.addEventListener('click', () => {
       this.hideEndgameModal();
       this.callbacks.onEndgameLobby();
@@ -892,7 +895,7 @@ export class GameHud {
 
   ensureDockVisible() {
     try {
-      if (document.body.dataset.state !== 'running' || !this.commandDock) return;
+      if (this.spectating || document.body.dataset.state !== 'running' || !this.commandDock) return;
       for (const element of [this.gameHud, this.frontHud, this.commandDock]) {
         if (!element) continue;
         if (element.hidden) element.hidden = false;
@@ -970,24 +973,48 @@ export class GameHud {
         cells[1].append(wrap);
         tr.append(...cells);
         this.leaderboardBodyEl.append(tr);
-        entry = rows[i] = { tr, cells, dot, flag, label };
+        entry = rows[i] = { tr, cells, dot, flag, label, factionId: null };
+        const open = (x, y) => {
+          try {
+            if (entry.factionId == null || !this.lastSim?.canUseDiplomacyWith(entry.factionId)) return;
+            this.openDiplomacy(entry.factionId, x, y, this.lastSim);
+          } catch (error) {
+            console.error('Nie udało się otworzyć Dyplomacji z rankingu.', error);
+          }
+        };
+        tr.addEventListener('click', (event) => open(event.clientX, event.clientY));
+        tr.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          const rect = tr.getBoundingClientRect();
+          open(rect.right, rect.top);
+        });
       }
 
       const row = i < top.length ? top[i] : playerRow;
       const { tr, cells, dot, flag, label } = entry;
       tr.hidden = false;
-      const style = `lb-row${row.isPlayer ? ' is-player' : ''}${row.isAllied ? ' is-ally' : ''}${row.isTraitor ? ' is-traitor' : ''}${i >= top.length ? ' is-player-extra' : ''}`;
+      const canOpen = !sim.hasMatchEnded() && sim.canUseDiplomacyWith(row.id);
+      if (entry.factionId !== row.id) entry.factionId = row.id;
+      if (canOpen && !tr.hasAttribute('tabindex')) tr.tabIndex = 0;
+      else if (!canOpen && tr.hasAttribute('tabindex')) tr.removeAttribute('tabindex');
+      const style = `lb-row${row.isPlayer ? ' is-player' : ''}${row.isAllied ? ' is-ally' : ''}${row.isTraitor ? ' is-traitor' : ''}${i >= top.length ? ' is-player-extra' : ''}${canOpen ? ' is-diplomacy-target' : ''}`;
       if (tr.className !== style) tr.className = style;
       const prefix = row.isAllied ? '★ ' : '';
       const suffix = row.isTraitor ? ' ☠' : '';
       const name = `${prefix}${this.playerNameOverrides?.get(row.id) ?? row.name}${suffix}`;
       if (label.textContent !== name) label.title = label.textContent = name;
-      const countryFlag = row.type === 'nation' && nationalFlagSource(row.name);
-      const source = countryFlag || (row.type === 'player'
-        ? playerFlagImageSource(this.playerFlagOverrides?.get(row.id) ?? row.flag) : '');
-      flag.hidden = !source;
-      dot.hidden = Boolean(source);
-      if (source && flag.getAttribute('src') !== source) flag.src = source;
+      const design = row.type === 'player' ? this.playerFlagOverrides?.get(row.id) ?? row.flag : null;
+      if (entry.flagName !== row.name || entry.flagDesign !== design || entry.flagType !== row.type) {
+        const source = row.type === 'nation' ? nationalFlagSource(row.name)
+          : row.type === 'player' ? playerFlagImageSource(design) : '';
+        flag.hidden = !source;
+        dot.hidden = Boolean(source);
+        if (source && flag.getAttribute('src') !== source) flag.src = source;
+        entry.flagName = row.name;
+        entry.flagDesign = design;
+        entry.flagType = row.type;
+      }
       if (entry.color !== row.colorHex) {
         entry.color = row.colorHex;
         dot.style.backgroundColor = row.colorHex;
@@ -1197,9 +1224,9 @@ export class GameHud {
 
   openDiplomacy(nationId, clientX, clientY, sim) {
     if (!this.dipPopoverEl || !sim) return;
-    const nation = sim.factions.get(nationId);
-    if (!nation || nation.type !== 'nation' || nation.tileCount <= 0) return;
+    if (!sim.canUseDiplomacyWith(nationId) || sim.hasMatchEnded()) return;
 
+    if (this.mobileViewport.matches) this.setLeaderboardCollapsed(true);
     this.closeDiplomacy();
     this.closeTechModal();
     this.closeCityUpgradePopover();
@@ -1217,22 +1244,14 @@ export class GameHud {
 
     // Ustaw pozycję blisko kursora PPM bez ucinania poza viewportem i ponad dolnym HUD/ofertami sojuszu
     const margin = 10;
-    const popW = Math.min(308, window.innerWidth - margin * 2);
-    const popH = Math.max(360, this.dipPopoverEl.offsetHeight || 395);
+    const popW = this.dipPopoverEl.offsetWidth || Math.min(308, window.innerWidth - margin * 2);
+    const popH = this.dipPopoverEl.offsetHeight || 395;
     const topSafe = 58;
-    const bottomReserved = window.innerWidth <= 768 ? 132 : 206;
-    const maxTop = Math.max(topSafe, window.innerHeight - popH - bottomReserved);
-    let left = clientX + 12;
-    let top = clientY - 24;
-    if (left + popW > window.innerWidth - margin) {
-      left = Math.max(margin, clientX - popW - 12);
-    }
-    if (left < margin) left = margin;
-    if (top > maxTop) {
-      top = maxTop;
-    }
-    if (top < topSafe) top = topSafe;
-
+    const maxTop = Math.max(topSafe, window.innerHeight - popH - margin);
+    const maxLeft = Math.max(margin, window.innerWidth - popW - margin);
+    const proposedLeft = clientX + 12 > maxLeft ? clientX - popW - 12 : clientX + 12;
+    const left = Math.max(margin, Math.min(maxLeft, proposedLeft));
+    const top = Math.max(topSafe, Math.min(maxTop, clientY - 24));
     this.dipPopoverEl.style.left = `${Math.round(left)}px`;
     this.dipPopoverEl.style.top = `${Math.round(top)}px`;
   }
@@ -1358,6 +1377,19 @@ export class GameHud {
     el.style.background = `linear-gradient(180deg, ${colors[0]} 0 33.3%, ${colors[1]} 33.3% 66.6%, ${colors[2]} 66.6% 100%)`;
   }
 
+  applyFactionFlag(el, faction) {
+    if (!el) return;
+    if (faction.type === 'player') {
+      const design = this.playerFlagOverrides?.get(faction.id) ?? faction.flag;
+      const source = playerFlagImageSource(design);
+      if (source) {
+        el.style.background = `center / 100% 100% no-repeat url("${source}")`;
+        return;
+      }
+    }
+    this.applyFlagStyle(el, faction.flagColors, faction.colorHex, faction.type === 'nation' ? faction.name : '');
+  }
+
   syncDiplomacySliderPreviews(sim) {
     const player = sim.getPlayerFaction();
     if (!player) return;
@@ -1382,13 +1414,14 @@ export class GameHud {
       return;
     }
     const nation = sim.factions.get(this.openDiplomacyNationId);
-    if (!nation || nation.tileCount <= 0) {
+    if (!sim.canUseDiplomacyWith(nation?.id)) {
       this.closeDiplomacy();
       return;
     }
 
-    this.applyFlagStyle(this.dipFlagEl, nation.flagColors, nation.colorHex, nation.name);
-    if (this.dipNameEl) this.dipNameEl.textContent = nation.name;
+    const name = this.playerNameOverrides?.get(nation.id) ?? nation.name;
+    this.applyFactionFlag(this.dipFlagEl, nation);
+    setHudText(this.dipNameEl, name);
     if (this.dipArmyEl) {
       const pct = sim.getFactionControlPercent(nation).toFixed(1);
       this.dipArmyEl.textContent = `Armia: ${formatTroops(nation.soldiers)} · ${pct}% mapy`;
@@ -1429,7 +1462,11 @@ export class GameHud {
     }
 
     if (this.dipAllianceBtn) {
-      this.dipAllianceBtn.textContent = isAllied ? 'Zerwij Sojusz (☠ 30s)' : 'Sojusz (5 min)';
+      const pending = sim.diplomacy.pendingOffers.some((offer) => offer.fromPlayer &&
+        ((offer.fromId === PLAYER_ID && offer.toId === nation.id) || (offer.fromId === nation.id && offer.toId === PLAYER_ID)));
+      setHudText(this.dipAllianceBtn, isAllied ? 'Zerwij Sojusz (☠ 30s)'
+        : pending ? 'Propozycja w toku' : 'Sojusz (5 min)');
+      this.dipAllianceBtn.disabled = pending && !isAllied;
       this.dipAllianceBtn.classList.toggle('is-danger', isAllied);
     }
 
@@ -1448,7 +1485,7 @@ export class GameHud {
     if (this.dipQcAttackBtn && typeof sim.findSuggestedCoopTarget === 'function') {
       const target = sim.findSuggestedCoopTarget(nation.id);
       const label = target ? `Zaatakujmy ${target.name}` : 'Zaatakujmy';
-      this.dipQcAttackBtn.textContent = label;
+      setHudText(this.dipQcAttackBtn, label);
       this.dipQcAttackBtn.title = target ? label : 'Brak wspólnego celu';
       this.dipQcAttackBtn.dataset.targetId = target ? String(target.id) : '';
     }
@@ -1571,13 +1608,14 @@ export class GameHud {
       if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
     } else {
       const isNation = faction.type === 'nation';
+      const isOtherPlayer = faction.type === 'player';
       const isGarrison = faction.type === 'garrison';
       const isResourceGuard = faction.type === 'resource_guard';
       const isAllied =
-        isNation && sim.diplomacy.isAllied(PLAYER_ID, faction.id, sim.elapsedSeconds);
+        (isNation || isOtherPlayer) && sim.diplomacy.isAllied(PLAYER_ID, faction.id, sim.elapsedSeconds);
       if (this.ttFlagEl) {
-        this.ttFlagEl.hidden = !isNation;
-        if (isNation) this.applyFlagStyle(this.ttFlagEl, faction.flagColors, faction.colorHex, faction.name);
+        this.ttFlagEl.hidden = !isNation && !isOtherPlayer;
+        if (isNation || isOtherPlayer) this.applyFactionFlag(this.ttFlagEl, faction);
       }
       if (this.ttNameEl) this.ttNameEl.textContent = faction.name;
       if (this.ttTypeEl) {
@@ -1585,11 +1623,11 @@ export class GameHud {
           ? 'Sojusznik'
           : isNation
             ? 'Nacja'
-            : isGarrison
+            : isOtherPlayer ? 'Gracz' : isGarrison
               ? 'Garnizon'
               : isResourceGuard ? 'Posterunek' : 'Bot';
         this.ttTypeEl.className = `tt-type-tag is-${
-          isAllied ? 'ally' : isNation ? 'nation' : (isGarrison || isResourceGuard) ? 'garrison' : 'bot'
+          isAllied ? 'ally' : isNation ? 'nation' : isOtherPlayer ? 'player' : (isGarrison || isResourceGuard) ? 'garrison' : 'bot'
         }`;
       }
       if (this.ttStatsEl) {
@@ -1617,8 +1655,13 @@ export class GameHud {
       }
       if (this.ttHintRmbEl) {
         this.ttHintRmbEl.textContent = 'PPM: Dyplomacja';
-        this.ttHintRmbEl.hidden = !isNation;
+        this.ttHintRmbEl.hidden = !sim.canUseDiplomacyWith(faction.id);
       }
+    }
+
+    if (this.spectating) {
+      if (this.ttHintLmbEl) this.ttHintLmbEl.hidden = true;
+      if (this.ttHintRmbEl) this.ttHintRmbEl.hidden = true;
     }
 
     this.tooltipEl.hidden = false;
@@ -1673,10 +1716,21 @@ export class GameHud {
 
   // --- Modal Zwycięstwa / Porażki ---
 
+  setSpectating(active) {
+    this.spectating = active;
+    this.gameHud?.classList.toggle('is-spectating', active);
+    if (active && this.endgameModalEl) this.endgameModalEl.hidden = true;
+  }
+
   showEndgameModal(sim) {
     if (!this.endgameModalEl || sim.matchResult === 'none') return;
-    if (this.shownEndgameResult === sim.matchResult) return;
-    this.shownEndgameResult = sim.matchResult;
+    const canSpectate = sim.isPlayerEliminated() && !sim.onlineFinished;
+    const resultKey = `${sim.matchResult}:${canSpectate}`;
+    if (this.shownEndgameResult === resultKey) return;
+    this.shownEndgameResult = resultKey;
+    if (this.endgameSpectateBtn) this.endgameSpectateBtn.hidden = !canSpectate;
+    if (this.endgameReplayBtn) this.endgameReplayBtn.hidden = Boolean(sim.onlinePlayerCount);
+    if (this.endgameLobbyBtn) this.endgameLobbyBtn.hidden = Boolean(sim.onlinePlayerCount);
 
     this.closeTechModal();
     this.closeDiplomacy();
@@ -1695,7 +1749,11 @@ export class GameHud {
         ? sim.getFactionControlPercent(sim.getPlayerFaction()) >= VICTORY_LAND_PERCENT
           ? `Opanowałeś co najmniej ${VICTORY_LAND_PERCENT}% lądu na mapie ${sim.mapData?.config?.name || ''}.`
           : 'Twoja frakcja przetrwała jako ostatnia.'
-        : 'Twoje ostatnie terytorium zostało podbite przez przeciwników.';
+        : canSpectate
+          ? 'Twoje ostatnie terytorium zostało podbite. Pozostali gracze nadal walczą.'
+          : sim.onlineFinished && sim.onlineWinner
+            ? `Wygrywa ${sim.factions.get(sim.onlineWinner)?.name ?? 'inna frakcja'}.`
+            : 'Twoje ostatnie terytorium zostało podbite przez przeciwników.';
     }
 
     if (this.endgameStatsEl) {
@@ -1733,7 +1791,7 @@ export class GameHud {
     } catch {
       // Dźwięk nie wpływa na ekran wyników.
     }
-    this.endgameReplayBtn?.focus();
+    (canSpectate ? this.endgameSpectateBtn : sim.onlinePlayerCount ? this.endgameMenuBtn : this.endgameReplayBtn)?.focus();
   }
 
   hideEndgameModal() {
@@ -1767,12 +1825,14 @@ export class GameHud {
       !force &&
       placementMode === this.lastPlacementMode &&
       sim.paused === this.lastPaused &&
-      sim.matchResult === 'none' &&
+      sim.matchResult === this.lastDomMatchResult && sim.onlineFinished === this.lastDomOnlineFinished &&
       nowMs - this.lastDomSyncMs < HUD_SYNC_INTERVAL_MS
     ) {
       return;
     }
     this.lastDomSyncMs = nowMs;
+    this.lastDomMatchResult = sim.matchResult;
+    this.lastDomOnlineFinished = sim.onlineFinished;
 
     const player = sim.getPlayerFaction();
     if (!player) return;
@@ -1781,7 +1841,7 @@ export class GameHud {
     const timerText = formatMatchTime(sim.elapsedSeconds);
     if (this.matchTimerEl && timerText !== this.lastTimerText) {
       this.lastTimerText = timerText;
-      this.matchTimerEl.textContent = timerText;
+      setHudText(this.matchTimerEl, timerText);
     }
     const season = sim.season;
     const seasonId = season?.id ?? null;
@@ -1790,7 +1850,7 @@ export class GameHud {
       this.matchSeasonEl.hidden = !season;
       if (season) {
         const description = `${season.name} · ${season.tooltip}`;
-        this.matchSeasonEl.textContent = season.icon;
+        setHudText(this.matchSeasonEl, season.icon);
         this.matchSeasonEl.title = description;
         this.matchSeasonEl.setAttribute('aria-label', description);
       }
@@ -1798,7 +1858,7 @@ export class GameHud {
     if (this.speedBadgeBtn) {
       const spdCfg = getGameSpeedConfig(sim.gameSpeed);
       if (this.speedBadgeBtn.textContent !== spdCfg.label) {
-        this.speedBadgeBtn.textContent = spdCfg.label;
+        setHudText(this.speedBadgeBtn, spdCfg.label);
       }
       if (this.speedDecBtn) {
         this.speedDecBtn.disabled = spdCfg.id === 'slow';
@@ -1811,7 +1871,7 @@ export class GameHud {
       this.lastPaused = sim.paused;
       this.pauseBtn.setAttribute('aria-pressed', sim.paused ? 'true' : 'false');
       this.pauseBtn.title = sim.paused ? 'Wznów symulację (P)' : 'Pauza (P)';
-      this.pauseBtn.textContent = sim.paused ? '▶ Wznów' : '❚❚ Pauza';
+      setHudText(this.pauseBtn, sim.paused ? '▶ Wznów' : '❚❚ Pauza');
     }
 
     try {
@@ -1851,10 +1911,17 @@ export class GameHud {
     if (this.shieldBadgeEl) {
       if (sim.spawnShieldRemaining > 0) {
         this.shieldBadgeEl.hidden = false;
-        this.shieldBadgeEl.textContent = `🛡 Ochrona: ${Math.ceil(sim.spawnShieldRemaining)}s`;
+        setHudText(this.shieldBadgeEl, `🛡 Ochrona: ${Math.ceil(sim.spawnShieldRemaining)}s`);
       } else {
         this.shieldBadgeEl.hidden = true;
       }
+    }
+
+    if (this.spectating) {
+      this.syncLeaderboard(sim);
+      this.syncEventLog(sim);
+      if (sim.onlineFinished) this.showEndgameModal(sim);
+      return;
     }
 
     // 3. Złoto i przychód/s
@@ -1875,7 +1942,7 @@ export class GameHud {
       this.buildCityBtn.disabled = !canCity && placementMode !== 'city';
     }
     if (this.buildCityMetaEl) {
-      this.buildCityMetaEl.textContent = `${formatGold(cityCost)} zł · ${player.cities.length}/${cityLimit}`;
+      setHudText(this.buildCityMetaEl, `${formatGold(cityCost)} zł · ${player.cities.length}/${cityLimit}`);
     }
 
     const fortCost = sim.getNextBuildingCost('fort');
@@ -1887,7 +1954,7 @@ export class GameHud {
       this.buildFortBtn.disabled = !canFort && placementMode !== 'fort';
     }
     if (this.buildFortMetaEl) {
-      this.buildFortMetaEl.textContent = `${formatGold(fortCost)} zł · ${player.forts.length}/${fortLimit}`;
+      setHudText(this.buildFortMetaEl, `${formatGold(fortCost)} zł · ${player.forts.length}/${fortLimit}`);
     }
 
     const factoryCost = sim.getNextBuildingCost('factory');
@@ -1901,7 +1968,7 @@ export class GameHud {
       this.buildFactoryBtn.disabled = !canFactory && !isFactoryMode;
     }
     if (this.buildFactoryMetaEl) {
-      this.buildFactoryMetaEl.textContent = `${formatGold(factoryCost)} zł · ${factoryCount}/${factoryLimit}`;
+      setHudText(this.buildFactoryMetaEl, `${formatGold(factoryCost)} zł · ${factoryCount}/${factoryLimit}`);
     }
 
     const capProg = sim.getCapitalProgress();
@@ -1912,16 +1979,16 @@ export class GameHud {
         this.foundCapitalBtn.classList.remove('is-ready', 'is-active-mode');
         this.foundCapitalBtn.classList.add('is-founded');
         if (titleEl) titleEl.textContent = `★ ${capProg.capital.landmarkName}`;
-        this.foundCapitalMetaEl.textContent = 'Stolica aktywna';
+        setHudText(this.foundCapitalMetaEl, 'Stolica aktywna');
       } else {
         this.foundCapitalBtn.classList.remove('is-founded');
         this.foundCapitalBtn.classList.toggle('is-ready', capProg.canFound);
         this.foundCapitalBtn.classList.toggle('is-active-mode', placementMode === 'capital');
         this.foundCapitalBtn.disabled = !capProg.canFound && placementMode !== 'capital';
         if (titleEl) titleEl.textContent = capProg.canFound ? 'Załóż Stolicę!' : 'Stolica';
-        this.foundCapitalMetaEl.textContent = capProg.canFound
+        setHudText(this.foundCapitalMetaEl, capProg.canFound
           ? 'Gotowe — kliknij'
-          : `${capProg.cities}/${capProg.reqCities}M · ${formatTroops(Math.min(capProg.tiles, capProg.reqTiles))}/${formatTroops(capProg.reqTiles)}`;
+          : `${capProg.cities}/${capProg.reqCities}M · ${formatTroops(Math.min(capProg.tiles, capProg.reqTiles))}/${formatTroops(capProg.reqTiles)}`);
       }
     }
 
@@ -1941,9 +2008,9 @@ export class GameHud {
       if (portCount > 0) this.buildPortBtn.title += ' PPM na własnym Porcie: budowa okrętów obronnych.';
     }
     if (this.buildPortMetaEl) {
-      this.buildPortMetaEl.textContent = hasPortTech
+      setHudText(this.buildPortMetaEl, hasPortTech
         ? `${formatGold(portCost)} zł · ${portCount}/${portLimit}`
-        : '🔒 Badania [T]';
+        : '🔒 Badania [T]');
     }
 
     if (this.buildMineBtn && this.buildMineMetaEl) {
@@ -1955,7 +2022,7 @@ export class GameHud {
       this.buildMineBtn.classList.toggle('is-affordable', canBuild);
       this.buildMineBtn.classList.toggle('is-active-mode', isActive);
       this.buildMineBtn.disabled = !canBuild && !isActive;
-      this.buildMineMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
+      setHudText(this.buildMineMetaEl, `${formatGold(cost)} zł · ${count}/${limit}`);
     }
 
     if (this.buildMilitaryBaseBtn && this.buildMilitaryBaseMetaEl) {
@@ -1974,7 +2041,7 @@ export class GameHud {
         : unlocks.canBuildAirfield && unlocks.canBuildDefenseShips
           ? '+10% regeneracji i tempa ataku w promieniu 40 px. Spełniono warunek Lotniska i okrętów obronnych.'
           : '+10% regeneracji i tempa ataku w promieniu 40 px. Baza jest wymagana do odblokowania Lotniska i okrętów obronnych.';
-      this.buildMilitaryBaseMetaEl.textContent = hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Militaryzacja';
+      setHudText(this.buildMilitaryBaseMetaEl, hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Militaryzacja');
     }
 
     if (this.buildAirbaseBtn && this.buildAirbaseMetaEl) {
@@ -1989,7 +2056,7 @@ export class GameHud {
       this.buildAirbaseBtn.classList.toggle('is-active-mode', isActive);
       this.buildAirbaseBtn.disabled = !canBuild && !isActive;
       this.buildAirbaseBtn.title = unlocked ? 'Do 3 patroli o zasięgu 38 px i automatyczny handel lotniczy.' : 'Wymaga Bazy wojskowej';
-      this.buildAirbaseMetaEl.textContent = unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa';
+      setHudText(this.buildAirbaseMetaEl, unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa');
     }
     if (this.buildRadarBtn && this.buildRadarMetaEl) {
       const cost = sim.getBuildingCostForFaction(player, 'radar');
@@ -2000,7 +2067,7 @@ export class GameHud {
       this.buildRadarBtn.classList.toggle('is-affordable', canBuild);
       this.buildRadarBtn.classList.toggle('is-active-mode', isActive);
       this.buildRadarBtn.disabled = !canBuild && !isActive;
-      this.buildRadarMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
+      setHudText(this.buildRadarMetaEl, `${formatGold(cost)} zł · ${count}/${limit}`);
     }
     if (this.buildFarmBtn && this.buildFarmMetaEl) {
       const cost = sim.getBuildingCostForFaction(player, 'farm');
@@ -2011,7 +2078,7 @@ export class GameHud {
       this.buildFarmBtn.classList.toggle('is-affordable', affordable);
       this.buildFarmBtn.classList.toggle('is-active-mode', isActive);
       this.buildFarmBtn.disabled = !affordable && !isActive;
-      this.buildFarmMetaEl.textContent = `${formatGold(cost)} zł · ${count}/${limit}`;
+      setHudText(this.buildFarmMetaEl, `${formatGold(cost)} zł · ${count}/${limit}`);
     }
     this.syncAirPatrolPopover(sim);
     this.syncDefenseShipOrder(sim);
@@ -2043,13 +2110,13 @@ export class GameHud {
       this.techBtn.setAttribute('aria-expanded', this.isTechModalOpen ? 'true' : 'false');
     }
     if (this.techMetaEl) {
-      this.techMetaEl.textContent = hasCapital
+      setHudText(this.techMetaEl, hasCapital
         ? '3×3 ulepsz.'
         : hasPortTech
           ? 'Wymaga Stolicy'
           : cityCount > 0
             ? 'Porty gotowe!'
-            : 'Porty (1M)';
+            : 'Porty (1M)');
     }
     if (this.techDotEl) {
       this.techDotEl.hidden = !techAvailable;
@@ -2064,7 +2131,7 @@ export class GameHud {
           .map((c) => `${c.name} (${c.label})`)
           .join(' · ');
         const extra = bonuses.cities.length > 4 ? ` +${bonuses.cities.length - 4}` : '';
-        this.cityBonusesTextEl.textContent = `${summary}${extra}`;
+        setHudText(this.cityBonusesTextEl, `${summary}${extra}`);
         this.cityBonusesEl.hidden = false;
       } else {
         this.cityBonusesEl.hidden = true;
@@ -2104,10 +2171,10 @@ export class GameHud {
       this.popBarFillEl.style.transform = `scaleX(${fillRatio.toFixed(4)})`;
     }
     if (this.popTextEl) {
-      this.popTextEl.textContent = `Żołnierze: ${formatTroops(player.soldiers)} / ${formatTroops(player.maxSoldiers)} (${formatRate(player.soldierGrowthPerSec)})`;
+      setHudText(this.popTextEl, `Żołnierze: ${formatTroops(player.soldiers)} / ${formatTroops(player.maxSoldiers)} (${formatRate(player.soldierGrowthPerSec)})`);
     }
     if (this.workersTextEl) {
-      this.workersTextEl.textContent = `Pracownicy: ${formatTroops(player.workers)}`;
+      setHudText(this.workersTextEl, `Pracownicy: ${formatTroops(player.workers)}`);
     }
 
     // 8. Suwak 1 (Siła ataku %) i Suwak 2 (Żołnierze ↔ Pracownicy)
@@ -2116,10 +2183,10 @@ export class GameHud {
       this.armySliderEl.value = String(pctInt);
     }
     if (this.armyPercentEl) {
-      this.armyPercentEl.textContent = `${pctInt}%`;
+      setHudText(this.armyPercentEl, `${pctInt}%`);
     }
     if (this.armyTroopsPreviewEl) {
-      this.armyTroopsPreviewEl.textContent = `⚔ ${formatTroops(Math.floor(player.soldiers * sim.sendPercent))}`;
+      setHudText(this.armyTroopsPreviewEl, `⚔ ${formatTroops(Math.floor(player.soldiers * sim.sendPercent))}`);
     }
 
     const solPct = Math.round(player.soldierRatio * 100);
@@ -2128,7 +2195,7 @@ export class GameHud {
       this.ratioSliderEl.value = String(solPct);
     }
     if (this.ratioLabelEl) {
-      this.ratioLabelEl.textContent = `${solPct}% / ${wrkPct}%`;
+      setHudText(this.ratioLabelEl, `${solPct}% / ${wrkPct}%`);
     }
 
     // 9. Listy in-place: Tabela liderów, Alerty desantu, Oferty sojuszu, Aktywne ataki, Dziennik zdarzeń
@@ -2157,13 +2224,13 @@ export class GameHud {
 
   syncAllianceOffers(sim) {
     if (!this.allianceOffersEl) return;
-    const offers = sim.diplomacy.pendingOffers.filter((o) => o.toId === PLAYER_ID);
-    const activeIds = new Set();
+    const activeIds = this.activeOfferIds ??= new Set();
+    activeIds.clear();
 
-    for (const offer of offers) {
-      activeIds.add(offer.id);
+    for (const offer of sim.diplomacy.pendingOffers) {
+      if (offer.toId !== PLAYER_ID || !sim.canUseDiplomacyWith(offer.fromId)) continue;
       const nation = sim.factions.get(offer.fromId);
-      if (!nation) continue;
+      activeIds.add(offer.id);
 
       let entry = this.offerRowNodes.get(offer.id);
       if (!entry) {
@@ -2173,11 +2240,11 @@ export class GameHud {
 
         const flag = document.createElement('span');
         flag.className = 'mini-flag-swatch';
-        this.applyFlagStyle(flag, nation.flagColors, nation.colorHex, nation.name);
+        this.applyFactionFlag(flag, nation);
 
         const text = document.createElement('span');
         text.className = 'alliance-offer-text';
-        text.textContent = `${nation.name} proponuje sojusz (5 min)`;
+        text.title = text.textContent = `Propozycja sojuszu od ${this.playerNameOverrides?.get(nation.id) ?? nation.name} (5 min)`;
 
         const timer = document.createElement('span');
         timer.className = 'alliance-offer-timer';
@@ -2447,7 +2514,7 @@ export class GameHud {
       const nowWall = Date.now();
       const maxToasts = this.mobileViewport.matches ? 1 : 2;
       const latest = sim.events
-        .filter((ev) => nowWall - ev.createdAtMs < TOAST_TTL_MS)
+        .filter((ev) => nowWall - ev.createdAtMs < TOAST_TTL_MS && (!ev.recipients || ev.recipients.includes(PLAYER_ID)))
         .slice(0, maxToasts);
       const key = latest.map((ev) => `${ev.id}:${ev.createdAtMs}:${ev.text}`).join('|');
       if (key === this.lastEventKey) return;

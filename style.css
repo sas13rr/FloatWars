@@ -5309,3 +5309,47 @@ body.admin-page {
 .online-vote-dialog:not([open]) {
   display: none;
 }
+
+
+.lb-row.is-diplomacy-target {
+  cursor: pointer;
+}
+
+.lb-row.is-diplomacy-target:hover,
+.lb-row.is-diplomacy-target:focus-visible {
+  outline: 1px solid var(--accent-gold);
+  outline-offset: -1px;
+}
+
+#game-hud.is-spectating #frontwars-hud {
+  display: none;
+}
+
+#diplomacy-popover {
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 68px);
+  overflow-y: auto;
+}
+
+
+.hud-alliance-offers {
+  max-height: min(28dvh, 180px);
+  overflow-y: auto;
+}
+
+@media (max-width: 480px) {
+  .alliance-offer-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  .alliance-offer-text {
+    grid-column: 2 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .alliance-offer-timer {
+    grid-column: 2;
+  }
+}

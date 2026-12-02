@@ -11,6 +11,7 @@ export const TRAITOR_DURATION_SEC = 30; // 30 sekund kary Zdrajcy za zerwanie so
 export const PROPOSAL_EXPIRE_SEC = 26;
 export const GLOBAL_OFFER_COOLDOWN_SEC = 75; // max 1 przychodząca oferta co 75s
 export const REJECT_COOLDOWN_SEC = 210; // 3.5 min po odrzuceniu
+const PLAYER_OFFER_COOLDOWN_SEC = 90;
 export const MAX_PENDING_OFFERS = 1; // zawsze max 1 baner na ekranie
 
 export function makePairKey(idA, idB) {
@@ -202,8 +203,6 @@ export class DiplomacyManager {
     rel.status = 'ally';
     rel.allianceEndsAt = nowSec + ALLIANCE_DURATION_SEC;
     rel.attitude = Math.min(100, Math.max(45, rel.attitude + 22));
-    // Zawarcie sojuszu znosi wzajemne embargo
-    this.setMutualEmbargo(idA, idB, false, wasBlocked);
     this.pendingOffers = this.pendingOffers.filter(
       (o) => !((o.fromId === idA && o.toId === idB) || (o.fromId === idB && o.toId === idA))
     );
@@ -212,6 +211,8 @@ export class DiplomacyManager {
     } catch (error) {
       console.error('Nie udało się wycofać wojsk po zawarciu sojuszu.', error);
     }
+    // Wznów handel, gdy ataki i desanty obu stron są już wycofane.
+    this.setMutualEmbargo(idA, idB, false, wasBlocked);
     return rel;
   }
 
@@ -279,7 +280,7 @@ export class DiplomacyManager {
   queueOfferToPlayer(fromNationId, playerId, nowSec) {
     if (this.isAllied(fromNationId, playerId, nowSec)) return null;
     if (this.isTraitor(fromNationId, nowSec) || this.isTraitor(playerId, nowSec)) return null;
-    if (this.pendingOffers.length >= MAX_PENDING_OFFERS) return null;
+    if (this.pendingOffers.filter((offer) => !offer.fromPlayer).length >= MAX_PENDING_OFFERS) return null;
     if (nowSec - this.lastGlobalOfferAt < GLOBAL_OFFER_COOLDOWN_SEC) return null;
     if (this.pendingOffers.some((o) => o.fromId === fromNationId && o.toId === playerId)) {
       return null;
@@ -300,6 +301,24 @@ export class DiplomacyManager {
     };
     this.pendingOffers.push(offer);
     return offer;
+  }
+
+  queuePlayerAllianceOffer(fromId, toId, nowSec) {
+    if (this.isAllied(fromId, toId, nowSec) || this.isTraitor(fromId, nowSec) || this.isTraitor(toId, nowSec)) return null;
+    const rel = this.ensureRelation(fromId, toId);
+    if (nowSec < rel.rejectedUntil || nowSec - rel.lastProposalAt < PLAYER_OFFER_COOLDOWN_SEC ||
+        this.pendingOffers.some((offer) => offer.fromPlayer && offer.fromId === fromId)) return null;
+    const offer = { id: this.nextOfferId++, fromId, toId, expiresAt: nowSec + PROPOSAL_EXPIRE_SEC, fromPlayer: true };
+    rel.lastProposalAt = nowSec;
+    this.pendingOffers.push(offer);
+    return offer;
+  }
+
+  removeOffersForFaction(id) {
+    for (let i = this.pendingOffers.length - 1; i >= 0; i -= 1) {
+      const { fromId, toId } = this.pendingOffers[i];
+      if (fromId === id || toId === id) this.pendingOffers.splice(i, 1);
+    }
   }
 
   resolveOffer(offerId, accept, nowSec) {
