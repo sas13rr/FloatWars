@@ -77,13 +77,11 @@
           </div>
 
           <div id="account-bar" class="topbar-account" aria-label="Konto i status zapisów">
-            <span
-              id="account-logged-badge"
-              class="topbar-account-badge"
-              hidden
-            >
-              <span id="account-user-label" class="account-user-label">Konto: —</span>
-            </span>
+            <button id="btn-open-profile" type="button" class="account-action-btn topbar-account-badge"
+              aria-haspopup="dialog" aria-controls="profile-modal">
+              <span id="account-user-label" class="account-user-label">👤 Profil (Gość)</span>
+              <img id="topbar-profile-flag" width="21" height="14" alt="" />
+            </button>
             <span
               id="cloud-status-pill"
               class="topbar-cloud-indicator"
@@ -116,63 +114,6 @@
               </button>
               <button type="button" class="account-action-btn sound-mute-btn" data-sound-mute aria-label="Wyciszenie dźwięku" aria-pressed="false" title="Wycisz dźwięk">🔊</button>
             </div>
-
-            <details class="player-flag-editor">
-              <summary>
-                <span>👤 Profil</span>
-                <img id="player-flag-preview" width="36" height="24" alt="Podgląd flagi gracza" />
-              </summary>
-              <p id="player-profile-mode" class="profile-help"></p>
-              <div class="flag-photo">
-                <div class="flag-photo-actions">
-                  <input id="player-flag-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="player-flag-photo-status" />
-                  <label class="flag-photo-trigger" for="player-flag-photo">📷 Wybierz zdjęcie</label>
-                  <button id="player-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
-                </div>
-                <p id="player-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
-              </div>
-              <p class="profile-help">Przycinamy środek zdjęcia do 160 × 108 px. Zmień układ lub kolor, aby wrócić do flagi z paskami.</p>
-              <div id="player-flag-controls" class="player-flag-controls">
-                <label for="player-flag-layout">Układ
-                  <select id="player-flag-layout" class="text-input">
-                    <option value="h3">Paski poziome</option>
-                    <option value="v3">Paski pionowe</option>
-                    <option value="bicolor">Dwukolorowy</option>
-                  </select>
-                </label>
-                <label for="player-flag-symbol">Symbol
-                  <select id="player-flag-symbol" class="text-input">
-                    <option value="none">Brak</option>
-                    <option value="star">Gwiazda</option>
-                    <option value="cross">Krzyż</option>
-                    <option value="crown">Korona</option>
-                    <option value="shield">Tarcza</option>
-                  </select>
-                </label>
-                <label for="player-flag-color-1">Kolor 1
-                  <select id="player-flag-color-1" class="text-input"></select>
-                </label>
-                <label for="player-flag-color-2">Kolor 2
-                  <select id="player-flag-color-2" class="text-input"></select>
-                </label>
-                <label for="player-flag-color-3">Kolor 3
-                  <select id="player-flag-color-3" class="text-input"></select>
-                </label>
-              </div>
-              <button id="player-flag-save" type="button" class="account-action-btn profile-save-btn">Zapisz flagę</button>
-              <p id="player-flag-status" class="profile-help" role="status"></p>
-              <form id="profile-nickname-form" class="profile-nickname-form" hidden>
-                <label for="profile-nickname">Nowy nick
-                  <input id="profile-nickname" class="text-input" required minlength="3" maxlength="20" autocomplete="nickname" />
-                </label>
-                <label for="profile-password">Obecne hasło
-                  <input id="profile-password" class="text-input" type="password" required maxlength="64" autocomplete="current-password" />
-                </label>
-                <button type="submit" class="account-action-btn">Zmień nick</button>
-                <p class="profile-help">Do logowania używaj dotychczasowego loginu.</p>
-                <p id="profile-nickname-status" class="profile-help" role="status"></p>
-              </form>
-            </details>
 
             <div class="menu-modes">
               <button id="mode-solo-btn" type="button" class="primary-cta mode-btn-main">
@@ -1450,6 +1391,66 @@
           <dt>B0</dt><dd>Rzeźba terenu z wyżynami, górami i szczytami wpływającymi na walkę.</dd>
           <dt>5.6</dt><dd>Usprawnienia budowy, dyplomacji, lobby, sterowania mobilnego i zapisów meczu.</dd>
         </dl>
+      </dialog>
+
+      <dialog id="profile-modal" class="escape-modal-panel profile-modal" aria-labelledby="profile-modal-title">
+        <header class="profile-modal-header">
+          <h2 id="profile-modal-title" class="escape-modal-title">Profil</h2>
+          <img id="player-flag-preview" width="36" height="24" alt="Podgląd flagi gracza" />
+          <form method="dialog">
+            <button type="submit" class="account-action-btn is-muted" aria-label="Zamknij profil">✕</button>
+          </form>
+        </header>
+        <p id="player-profile-mode" class="profile-help"></p>
+        <div class="flag-photo">
+          <div class="flag-photo-actions">
+            <input id="player-flag-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="player-flag-photo-status" />
+            <label class="flag-photo-trigger" for="player-flag-photo">📷 Wybierz zdjęcie</label>
+            <button id="player-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
+          </div>
+          <p id="player-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
+        </div>
+        <p class="profile-help">Przycinamy środek zdjęcia do 160 × 108 px. Zmień układ lub kolor, aby wrócić do flagi z paskami.</p>
+        <div id="player-flag-controls" class="player-flag-controls">
+          <label for="player-flag-layout">Układ
+            <select id="player-flag-layout" class="text-input">
+              <option value="h3">Paski poziome</option>
+              <option value="v3">Paski pionowe</option>
+              <option value="bicolor">Dwukolorowy</option>
+            </select>
+          </label>
+          <label for="player-flag-symbol">Symbol
+            <select id="player-flag-symbol" class="text-input">
+              <option value="none">Brak</option>
+              <option value="star">Gwiazda</option>
+              <option value="cross">Krzyż</option>
+              <option value="crown">Korona</option>
+              <option value="shield">Tarcza</option>
+            </select>
+          </label>
+          <label for="player-flag-color-1">Kolor 1
+            <select id="player-flag-color-1" class="text-input"></select>
+          </label>
+          <label for="player-flag-color-2">Kolor 2
+            <select id="player-flag-color-2" class="text-input"></select>
+          </label>
+          <label for="player-flag-color-3">Kolor 3
+            <select id="player-flag-color-3" class="text-input"></select>
+          </label>
+        </div>
+        <button id="player-flag-save" type="button" class="account-action-btn profile-save-btn">Zapisz flagę</button>
+        <p id="player-flag-status" class="profile-help" role="status"></p>
+        <form id="profile-nickname-form" class="profile-nickname-form" hidden>
+          <label for="profile-nickname">Nowy nick
+            <input id="profile-nickname" class="text-input" required minlength="3" maxlength="20" autocomplete="nickname" />
+          </label>
+          <label for="profile-password">Obecne hasło
+            <input id="profile-password" class="text-input" type="password" required maxlength="64" autocomplete="current-password" />
+          </label>
+          <button type="submit" class="account-action-btn">Zmień nick</button>
+          <p class="profile-help">Do logowania używaj dotychczasowego loginu.</p>
+          <p id="profile-nickname-status" class="profile-help" role="status"></p>
+        </form>
       </dialog>
 
       <!-- 7B. Minimalist Account Login / Register Modal (Login + Password ONLY) -->

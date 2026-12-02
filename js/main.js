@@ -70,7 +70,7 @@ class FloatWarsApp {
     this.canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('map-canvas'));
 
     // Menu Główne — pasek konta (Top Bar) i Wczytaj grę
-    this.accountLoggedBadge = document.getElementById('account-logged-badge');
+    this.topbarProfileFlag = document.getElementById('topbar-profile-flag');
     this.accountUserLabel = document.getElementById('account-user-label');
     this.cloudStatusPill = document.getElementById('cloud-status-pill');
     this.cloudStatusDot = document.getElementById('cloud-status-dot');
@@ -459,6 +459,15 @@ class FloatWarsApp {
 
   bindPlayerFlagEditor() {
     try {
+      const modal = document.getElementById('profile-modal');
+      this.profileDialog = modal;
+      document.getElementById('btn-open-profile').addEventListener('click', () => {
+        try {
+          if (!modal.open) modal.showModal();
+        } catch (error) {
+          console.warn('Nie udało się otworzyć profilu.', error);
+        }
+      });
       const controls = document.getElementById('player-flag-controls');
       const preview = document.getElementById('player-flag-preview');
       const layout = document.getElementById('player-flag-layout');
@@ -562,6 +571,7 @@ class FloatWarsApp {
             this.guestFlag = flag;
           }
           this.lobbyManager.setFlag(flag, !session);
+          this.renderProfileBadge();
           this.applyVisualProfileFlags();
           status.textContent = 'Flaga została zapisana.';
         } catch (error) {
@@ -1729,6 +1739,19 @@ class FloatWarsApp {
 
   // --- Konta (Login + Hasło) oraz Zapis/Wczytanie Meczu ---
 
+  renderProfileBadge() {
+    try {
+      const session = this.accountManager.getSession();
+      if (this.accountUserLabel) {
+        this.accountUserLabel.textContent = session ? `👤 Profil: ${session.nickname || session.login}` : '👤 Profil (Gość)';
+        this.accountUserLabel.closest('button').title = this.accountUserLabel.textContent;
+      }
+      if (this.topbarProfileFlag) this.topbarProfileFlag.src = playerFlagImageSource(this.lobbyManager.profile.flag);
+    } catch (error) {
+      console.warn('Nie udało się odświeżyć przycisku profilu.', error);
+    }
+  }
+
   renderAccountState() {
     const session = this.accountManager.getSession();
     this.syncLiveProfileSubscription(session?.userId);
@@ -1743,12 +1766,7 @@ class FloatWarsApp {
     if (this.cloudStatusPill) {
       this.cloudStatusPill.title = cloudInfo.label;
     }
-    if (this.accountLoggedBadge) {
-      this.accountLoggedBadge.hidden = !session;
-    }
-    if (this.accountUserLabel) {
-      this.accountUserLabel.textContent = session ? `Konto: ${session.nickname || session.login}` : 'Tryb Gościa';
-    }
+    this.renderProfileBadge();
     if (this.openAuthBtn) {
       this.openAuthBtn.hidden = Boolean(session);
       this.openAuthBtn.textContent = 'Zaloguj się';
@@ -2168,6 +2186,8 @@ class FloatWarsApp {
         return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
       }
       if (roster.length < 2) return this.showOnlineProblem('Poczekaj, aż drugi gracz dołączy do pokoju.');
+      const profilePhotoSnapshot = !resume && roster.every(({ id }) =>
+        [...room.presence.get(id).values()].every(({ profilePhotoSnapshot }) => profilePhotoSnapshot === true));
       const players = roster.map(({ id, nick }) => {
         const visibleFlag = normalizePlayerFlag(room.presence.get(id).values().next().value?.flag);
         return { id, nick, flag: visibleFlag?.image ? null : visibleFlag };
@@ -2179,6 +2199,7 @@ class FloatWarsApp {
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
         settings: { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled },
         players,
+        ...(profilePhotoSnapshot && { profilePhotoSnapshot }),
         ...(resume ? { saveId: resume.saveId, tick: resume.tick } : {}),
       });
     } catch (error) {
@@ -4124,7 +4145,7 @@ class FloatWarsApp {
 
     // Klawiatura: ESC, 1–5 (budynki), T (Badania), P (pauza), WASD/Strzałki, R (reset), +/- (zoom)
     window.addEventListener('keydown', (e) => {
-      if (this.changelogDialog?.open || this.newsDialog?.open) return;
+      if (this.changelogDialog?.open || this.newsDialog?.open || this.profileDialog?.open) return;
       if (e.code === 'Escape') {
         if (this.isAuthModalOpen) {
           e.preventDefault();

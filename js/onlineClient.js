@@ -1,3 +1,4 @@
+import { normalizePlayerFlag } from './playerFlag.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 
 export const INPUT_DELAY_TICKS = 3;
@@ -372,7 +373,7 @@ export class OnlineClient {
     this.reconnectDeadline = null;
     this.nextRelease = performance.now();
     this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
-    this.send('presence', { event: 'track', payload: { flag: this.player.flag } });
+    this.send('presence', { event: 'track', payload: { flag: this.player.flag, profilePhotoSnapshot: true } });
     this.sync();
     this.flushCommands();
   }
@@ -499,7 +500,25 @@ export class OnlineClient {
       }
       this.tick = checkpointTick;
       this.manifest = manifest;
-      this.initialHash = await this.onStart(manifest, this.localPlayerId);
+      let matchOptions = manifest;
+      if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
+        const { ok, data } = await this.accountManager.profileRpc('fw_match_photo_flags', {
+          p_code: this.code,
+          p_match_id: manifest.matchId,
+        }, this.player.id);
+        if (!ok || !data || typeof data !== 'object' || Array.isArray(data)) {
+          throw new Error('Nie udało się pobrać flag startowych.');
+        }
+        if (this.closed) return;
+        matchOptions = {
+          ...manifest,
+          players: manifest.players.map((player) => ({
+            ...player,
+            flag: normalizePlayerFlag(data[player.id]) ?? player.flag,
+          })),
+        };
+      }
+      this.initialHash = await this.onStart(matchOptions, this.localPlayerId);
       this.loaded = true;
     } catch (error) {
       console.warn('Błąd wspólnego startu meczu.', error);

@@ -110,6 +110,19 @@ export class MapRenderer {
     }
   }
 
+  drawFactionPhoto(ctx, faction, x, y) {
+    try {
+      if (faction?.type !== 'player') return false;
+      const flag = this.playerFlagOverrides.get(faction.id) ?? faction.flag;
+      const photo = this.getPhotoFlag(flag?.image);
+      if (!photo) return false;
+      ctx.fillStyle = '#0c1520';
+      ctx.fillRect(x - 1, y - 1, 16, 11);
+      ctx.drawImage(photo, x, y, 14, 9);
+      return true;
+    } catch { return false; }
+  }
+
   resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
     this.viewWidth = Math.max(1, Math.round(cssWidth));
     this.viewHeight = Math.max(1, Math.round(cssHeight));
@@ -1568,11 +1581,12 @@ export class MapRenderer {
       if (faction.tileCount <= 0) continue;
 
       // Założone stolice 2.5D Nacji AI poza historycznymi lokacjami mapy
-      if (faction.type === 'nation' && faction.capital && !faction.capital.originalCapId) {
+      if ((faction.type === 'nation' || (faction.type === 'player' && faction.id !== PLAYER_ID)) &&
+          faction.capital && !faction.capital.originalCapId) {
         const cap = faction.capital;
         if (inView(cap.x, cap.y)) {
           const pos = camera.worldToScreen(cap.x, cap.y);
-          drawLandmark25D(
+          const height = drawLandmark25D(
             ctx,
             Math.round(pos.x),
             Math.round(pos.y),
@@ -1585,6 +1599,7 @@ export class MapRenderer {
               showGoldAura: true,
             }
           );
+          this.drawFactionPhoto(ctx, faction, Math.round(pos.x) - 7, Math.round(pos.y - height * unit) - 14);
         }
       }
 
@@ -1676,10 +1691,12 @@ export class MapRenderer {
         const label = `★ ${cap.landmarkName}`;
         ctx.font = '700 11.5px Outfit, system-ui, sans-serif';
         const tw = Math.ceil(ctx.measureText(label).width);
-        const bw = tw + 14;
         const bh = 20;
-        const bx = Math.round(sx - bw * 0.5);
         const by = Math.round(sy - hUnits * capUnit - bh - 16);
+        const flag = this.playerFlagOverrides.get(player.id) ?? player.flag;
+        const hasPhoto = Boolean(this.getPhotoFlag(flag?.image));
+        const bw = tw + 14 + (hasPhoto ? 20 : 0);
+        const bx = Math.round(sx - bw * 0.5);
 
         ctx.fillStyle = 'rgba(13, 25, 39, 0.94)';
         ctx.fillRect(bx, by, bw, bh);
@@ -1690,7 +1707,9 @@ export class MapRenderer {
         ctx.fillStyle = '#fff3c4';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, Math.round(bx + bw * 0.5), Math.round(by + bh * 0.5) + 0.5);
+        if (hasPhoto) this.drawFactionPhoto(ctx, player, bx + 5, by + 6);
+        ctx.fillStyle = '#fff3c4';
+        ctx.fillText(label, Math.round(bx + bw * 0.5) + (hasPhoto ? 10 : 0), Math.round(by + bh * 0.5) + 0.5);
       }
     }
   }
@@ -1838,12 +1857,7 @@ export class MapRenderer {
       if (hasFlag) {
         const flagX = Math.round(textCenterX - nameW * 0.5 - 17);
         const flagY = Math.round(sy - lineGap - 5);
-        const photo = this.getPhotoFlag(playerFlag?.image);
-        if (photo) {
-          ctx.fillStyle = '#0c1520';
-          ctx.fillRect(flagX - 1, flagY - 1, 16, 11);
-          ctx.drawImage(photo, flagX, flagY, 14, 9);
-        } else {
+        if (!this.drawFactionPhoto(ctx, faction, flagX, flagY)) {
           drawNationFlag25D(ctx, flagX, flagY, faction.flagColors, isHuman ? playerFlag ?? null : undefined);
         }
       }
@@ -2339,6 +2353,9 @@ export class MapRenderer {
         }
       );
       item.heightUnits = modelHeight;
+      if (!(isActiveFoundedCap && item.ownerFaction?.id === PLAYER_ID)) {
+        this.drawFactionPhoto(ctx, item.ownerFaction, item.sx + Math.round(unit * 5), item.sy - Math.round(modelHeight * unit));
+      }
 
       if (isHovered) {
         this.drawHoverBrackets(ctx, item.sx, item.sy, unit, modelHeight);

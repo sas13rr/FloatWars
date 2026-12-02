@@ -298,24 +298,36 @@ input:focus-visible {
   gap: 16px;
 }
 
-.player-flag-editor {
-  padding: 8px 12px;
-  border: 1px solid rgba(148, 181, 210, 0.28);
-  border-radius: 10px;
-  background: rgba(14, 28, 42, 0.5);
-}
-
-.player-flag-editor summary {
-  min-height: 28px;
-  cursor: pointer;
-  line-height: 28px;
-}
-
-#player-flag-preview {
-  float: right;
+#player-flag-preview, #topbar-profile-flag {
+  flex: none;
   border-radius: 2px;
-  margin-top: 2px;
+  object-fit: cover;
 }
+
+.profile-modal:not([open]) { display: none; }
+
+dialog.profile-modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(440px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: clamp(14px, 4vw, 24px);
+  overflow: auto;
+  color: var(--text-primary);
+}
+
+.profile-modal::backdrop { background: #070f18bd; }
+
+.profile-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-modal-header form { margin-inline-start: auto; }
+#btn-open-profile { gap: 6px; max-width: min(200px, 55vw); }
+#btn-open-profile .account-user-label { min-width: 0; }
 
 .player-flag-controls {
   display: grid;
@@ -4689,7 +4701,7 @@ body[data-state='running'] .hud-bottom-left {
 /* Wspólne wykończenie przycisków Menu, Lobby i HUD-u. */
 body :is(
   .primary-cta, .secondary-cta, .ghost-btn, .join-submit-btn, .account-action-btn,
-  .release-news-pill, .player-flag-editor summary, .flag-photo-trigger, .segment-btn, .code-action-btn,
+  .release-news-pill, .flag-photo-trigger, .segment-btn, .code-action-btn,
   .hud-menu-btn, .lb-header, .fw-tile-btn, .match-bar-btn, .match-speed-badge,
   .match-speed-step-btn, .minimap-toggle-btn, .hud-icon-btn, .countdown-skip-btn,
   .popover-close-btn, .dip-alliance-btn, .dip-embargo-btn, .dip-qc-btn, .dip-send-btn,
@@ -4773,7 +4785,7 @@ body :is(
   --button-ink: #312337;
 }
 
-.player-flag-editor summary,
+#btn-open-profile,
 .flag-photo-trigger,
 .dip-alliance-btn,
 .dip-embargo-btn,
@@ -4810,11 +4822,6 @@ body .release-news-pill {
 .release-news-pill .changelog-unread:not([hidden]) {
   background: #d74566;
   box-shadow: 0 0 0 2px #fff4d6;
-}
-
-body .player-flag-editor summary {
-  padding: 1px 9px;
-  font-weight: 750;
 }
 
 .menu-modes .mode-btn-sub,
