@@ -214,7 +214,8 @@ export class LobbyManager {
 
   applyOnlinePresence(roster, presence, localId, hostId) {
     if (!this.lobby) return false;
-    const players = roster.filter((player) => presence.has(player.id)).map((player) => ({
+    const players = roster.map((player) => ({
+      connected: presence.has(player.id),
       id: player.id, nick: player.nick, isHost: player.id === hostId, isLocal: player.id === localId,
     }));
     if (JSON.stringify(this.lobby.players) === JSON.stringify(players)) return false;

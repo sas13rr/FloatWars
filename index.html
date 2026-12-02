@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.5</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.5.1</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -479,6 +479,7 @@
                   <h3 class="section-heading">Gracze w pokoju</h3>
                   <span id="lobby-players-count" class="section-meta">1 / 6</span>
                 </div>
+                <p id="lobby-ready-count" class="section-meta" aria-live="polite" hidden></p>
                 <ul id="lobby-players-list" class="players-list"></ul>
               </div>
             </div>
@@ -488,14 +489,13 @@
             <button id="lobby-back-btn" type="button" class="ghost-btn">
               Wróć do menu
             </button>
-            <button
-              id="lobby-start-btn"
-              type="button"
-              class="primary-cta lobby-start-cta"
-              data-start="true"
-            >
-              Rozpocznij mecz
-            </button>
+            <div class="lobby-start-actions">
+              <p id="lobby-ready-hint" class="section-meta" aria-live="polite" hidden></p>
+              <button id="lobby-ready-btn" type="button" class="secondary-cta" hidden>✅ Zgłoś gotowość</button>
+              <button id="lobby-start-btn" type="button" class="primary-cta lobby-start-cta" data-start="true">
+                Rozpocznij mecz
+              </button>
+            </div>
           </footer>
         </div>
       </section>
@@ -1319,15 +1319,13 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.5</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.5</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.5.1</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.5.1</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Sprawdź nowe zasady handlu, dominacji i przyrostu wojska.</p>
+        <p class="release-news-summary">Zbierz graczy w Lobby i rozpocznij wspólny mecz, gdy wszyscy będą gotowi.</p>
         <ul class="release-news-list">
-          <li><span class="release-news-icon" aria-hidden="true">🚧</span><div><strong>Handel przerwany przez wojnę</strong><span>Atak lub wojna zatrzymuje handel kolejowy, morski i lotniczy między wrogami.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">♛</span><div><strong>Dominacja od 85% lądu</strong><span>Pasek pokazuje postęp lidera do progu zwycięstwa w jego kolorze.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">⏳</span><div><strong>Pełne odliczanie w Multiplayerze</strong><span>Przycisk „Pomiń” jest dostępny w Solo.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">🪖</span><div><strong>Szybszy przyrost żołnierzy</strong><span>Frakcje graczy mają 11% premii do tempa regeneracji wojska.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🚀</span><div><strong>Poprawiony start meczu</strong><span>Gracze korzystają z atlasu Hosta, a problemy ze startem zgłaszane są komunikatem.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">✅</span><div><strong>Gotowość w Lobby</strong><span>Goście zgłaszają gotowość, a Host startuje po potwierdzeniu wszystkich graczy.</span></div></li>
         </ul>
         <p class="release-news-summary"><strong>W poprzednich wersjach</strong><br>
           Stałe położenie stolic i 205 zabytków 2.5D, dynamiczny podbój, góry oraz Multiplayer Online.
@@ -1348,6 +1346,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.5.1</dt><dd>Poprawiony start meczu i gotowość w Lobby.</dd>
           <dt>Beta 1.5</dt><dd>Blokada handlu w wojnie, próg dominacji 85%, pełne odliczanie w Multiplayerze i premia do przyrostu wojska graczy.</dd>
           <dt>Beta 1.4</dt><dd>Tryb Gościa, wspólny Profil, handel lotniczy i większy Świat.</dd>
           <dt>Beta 1.3</dt><dd>Profil gracza, zdjęcia jako flagi oraz aktualizacja flag na żywo.</dd>

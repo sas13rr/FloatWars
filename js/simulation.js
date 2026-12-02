@@ -684,6 +684,7 @@ export class GameSimulation {
     this.sendPercent = DEFAULT_ATTACK_PERCENT;
     this.paused = false;
     this.active = false;
+    this.startPositionsReady = false;
     /** @type {'none' | 'victory' | 'defeat'} */
     this.matchResult = 'none';
 
@@ -757,6 +758,8 @@ export class GameSimulation {
       onlinePlayers = [],
     } = options;
 
+    this.active = false;
+    this.startPositionsReady = false;
     this.onlinePlayerCount = onlinePlayers.length;
     this.onlineFinished = false;
     this.onlineWinner = 0;
@@ -841,7 +844,7 @@ export class GameSimulation {
     this.difficultyConfig = getDifficultyConfig(this.difficultyId);
     this.sendPercent = DEFAULT_ATTACK_PERCENT;
     this.paused = false;
-    this.active = true;
+
     this.matchResult = 'none';
     this.botCount = botCount;
     this.nationCount = nationCount;
@@ -1062,6 +1065,12 @@ export class GameSimulation {
       `Mecz rozpoczęty (${totalNationsSpawned} Nacji, ${spawnedGarrisons} Garnizonów, ${spawnedBots} Botów, ${startingBotPorts} Portów botów)! Ochrona: ${SPAWN_SHIELD_SECONDS}s.`,
       'info'
     );
+
+    if (!playerFaction.tileCount || onlinePlayers.some((_player, index) => !this.factions.get(index + 1)?.tileCount)) {
+      throw new Error('Na tej mapie brakuje wolnych miejsc startowych dla graczy.');
+    }
+    this.startPositionsReady = true;
+    this.active = true;
 
     return {
       spawn: resolvedSpawn,
@@ -2154,7 +2163,7 @@ export class GameSimulation {
 
   getFactionControlPercent(faction) {
     if (!faction || faction.tileCount <= 0) return 0;
-    return (faction.tileCount / this.totalLandPixels) * 100;
+    return this.totalLandPixels > 0 ? (faction.tileCount / this.totalLandPixels) * 100 : 0;
   }
 
   getLeaderFaction() {
@@ -3957,10 +3966,10 @@ export class GameSimulation {
   }
 
   stopHostileTrade() {
-    this.runTickSubsystem('Blokada kolei', () => this.railways.stopBlockedTrains(this));
-    this.runTickSubsystem('Blokada handlu morskiego', () => this.naval.stopBlockedTradeRoutes(this));
+    this.runTickSubsystem('Blokada kolei', () => this.railways?.stopBlockedTrains(this));
+    this.runTickSubsystem('Blokada handlu morskiego', () => this.naval?.stopBlockedTradeRoutes(this));
     this.runTickSubsystem('Blokada handlu lotniczego', () => {
-      this.airTradeFlights = this.airTradeFlights.filter((flight) =>
+      this.airTradeFlights = (this.airTradeFlights ?? []).filter((flight) =>
         !isFactionTradeBlocked(this, flight.ownerId, flight.partnerId));
     });
   }
@@ -5183,6 +5192,7 @@ export class GameSimulation {
   }
 
   checkMatchResult() {
+    if (!this.active || !this.startPositionsReady || this.totalLandPixels <= 0) return;
     this.runTickSubsystem('Wynik meczu', () => {
       const leader = this.getLeaderFaction();
       const dominant = leader && leader.tileCount * 100 >= this.totalLandPixels * VICTORY_LAND_PERCENT;
@@ -5784,6 +5794,7 @@ export class GameSimulation {
     }
 
     return {
+      atlasSource: this.mapData?.atlasSource,
       mapId: this.mapData?.config?.id || 'world-small',
       width: this.width,
       height: this.height,
@@ -5938,6 +5949,7 @@ export class GameSimulation {
         : 'none';
     this.paused = false;
     this.active = true;
+    this.startPositionsReady = true;
     this.tickAccumulator = 0;
 
     this.nextAttackId = Math.max(1, Number(payload.nextAttackId) || 1);

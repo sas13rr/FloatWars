@@ -59,16 +59,31 @@ export class MapEngine {
     return this.atlasSource;
   }
 
-  async buildMap(mapConfig) {
-    await this.ensureAtlasLoaded();
-
-    const cacheKey = `${mapConfig.id}:${mapConfig.width}x${mapConfig.height}:${this.atlasSource}`;
-    if (this.cache.has(cacheKey)) {
-      return this.cache.get(cacheKey);
+  async getAtlasForMatch(source) {
+    if (source === this.atlasSource && this.landPolygons) return this.landPolygons;
+    if (source === 'offline') return getOfflineLandPolygons();
+    const url = ATLAS_SOURCES.find((entry) => source === (entry.includes('50m') ? 'cdn-50m' : 'cdn-110m'));
+    if (!url) throw new Error('Pokój podał nieznane źródło mapy.');
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
+      if (!response.ok) throw new Error('Atlas jest niedostępny.');
+      const polygons = decodeTopoJsonLand(await response.json());
+      if (polygons.length) return polygons;
+    } catch (error) {
+      console.warn('Nie udało się pobrać atlasu pokoju.', error);
     }
+    throw new Error('Nie udało się pobrać mapy Hosta. Ponawiam próbę.');
+  }
+
+  async buildMap(mapConfig, requiredSource) {
+    if (!requiredSource) await this.ensureAtlasLoaded();
+    const atlasSource = requiredSource ?? this.atlasSource;
+    const cacheKey = `${mapConfig.id}:${mapConfig.width}x${mapConfig.height}:${atlasSource}`;
+    if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
+    const polygons = requiredSource ? await this.getAtlasForMatch(requiredSource) : this.landPolygons;
 
     const { width, height } = mapConfig;
-    const landMask = this.rasterizeLandMask(mapConfig);
+    const landMask = this.rasterizeLandMask(mapConfig, polygons);
     const relief = new Uint8Array(width * height);
     const grid = classifyTerrainGrid(landMask, width, height, {
       mapConfig,
@@ -92,7 +107,7 @@ export class MapEngine {
       grid,
       bufferCanvas,
       capitals: visibleCapitals,
-      atlasSource: this.atlasSource,
+      atlasSource,
     };
 
     this.cache.set(cacheKey, builtMap);
@@ -102,7 +117,7 @@ export class MapEngine {
   /**
    * Rysuje wielokąty geograficzne na ukrytym canvasie i zamienia je na binarną maskę lądu.
    */
-  rasterizeLandMask(mapConfig) {
+  rasterizeLandMask(mapConfig, polygons = this.landPolygons ?? []) {
     const { width, height } = mapConfig;
     const offscreen = document.createElement('canvas');
     offscreen.width = width;
@@ -117,7 +132,6 @@ export class MapEngine {
     ctx.fillStyle = '#ffffff';
     ctx.imageSmoothingEnabled = false;
 
-    const polygons = this.landPolygons || [];
     for (let p = 0; p < polygons.length; p += 1) {
       const rings = polygons[p];
       ctx.beginPath();

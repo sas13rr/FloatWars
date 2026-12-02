@@ -244,8 +244,8 @@ function validInput(type, payload) {
 }
 
 export class OnlineClient {
-  constructor({ code, hostId, player, accountManager, onPresence, onStart, onClock, onProblem, onExit, onControl }) {
-    Object.assign(this, { code, hostId, player, accountManager, onPresence, onStart, onClock, onProblem, onExit, onControl });
+  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onStart, onClock, onProblem, onExit, onControl }) {
+    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onStart, onClock, onProblem, onExit, onControl });
     this.topic = `realtime:room:${code}`;
     this.isHost = player.id === hostId;
     this.presence = new Map();
@@ -410,7 +410,13 @@ export class OnlineClient {
       signal: AbortSignal.timeout(SOCKET_ATTEMPT_MS),
     });
     if (!response.ok) {
-      const error = new Error('Supabase odrzuciło operację w pokoju.');
+      const failure = await response.json().catch(() => null);
+      const messages = {
+        fw_players_not_ready: 'Poczekaj, aż wszyscy goście zgłoszą gotowość.',
+        fw_lobby_settings_changed: 'Ustawienia zmieniły się. Odświeżono gotowość w Lobby.',
+        invalid_online_start: 'Serwer odrzucił dane startowe pokoju.',
+      };
+      const error = new Error(messages[failure?.message] ?? 'Supabase odrzuciło operację w pokoju.');
       error.retryable = response.status >= 500 || response.status === 429;
       throw error;
     }
@@ -421,14 +427,16 @@ export class OnlineClient {
     if (!this.isHost || !this.connected || this.closed || this.starting || this.manifest) return false;
     this.starting = manifest;
     try {
-      await this.request('start', manifest);
+      const result = await this.request('start', manifest);
+      if (result?.status !== 'running') throw new Error('Pokój jest już zamknięty lub wygasł.');
       await this.sync();
       return true;
-    } catch {
+    } catch (error) {
       // Odpowiedź mogła zaginąć po zatwierdzeniu startu. Odczyt stanu rozstrzyga wynik.
       await this.sync();
       if (this.manifest) return true;
-      this.onProblem('Nie udało się potwierdzić startu. Spróbuj ponownie.');
+      this.onProblem(error.message || 'Nie udało się potwierdzić startu. Spróbuj ponownie.');
+      this.onLobbyStatus?.();
       return false;
     } finally {
       this.starting = null;
@@ -453,17 +461,22 @@ export class OnlineClient {
         return this.fail(messages[data.reason] ?? 'Pokój online został zamknięty.');
       }
       if (!data.manifest) {
-        if (expected || data.status === 'running') return this.fail('Nie można wznowić tego meczu online.');
+        if (expected || data.status === 'running') {
+          const message = 'Nie udało się odczytać danych startowych meczu. Ponawiam próbę…';
+          if (this.loaded) return this.fail('Nie można wznowić tego meczu online.');
+          this.showStartProblem(message);
+        }
         return;
       }
-      if (!this.manifest) await this.loadMatch(data.manifest);
+      if (!this.manifest && performance.now() >= (this.nextStartAttempt ?? 0)) await this.loadMatch(data.manifest);
       if (this.closed || !this.loaded) return;
       this.liveTick = Math.max(this.liveTick, data.tick);
       this.applyControl(data.control);
       const hashes = this.manifest.players.map(({ id }) => data.ready[id]);
       if (hashes.every((hash) => HEX_HASH.test(hash ?? ''))) {
         if (new Set(hashes).size !== 1 || hashes[0] !== this.initialHash) {
-          return this.fail('Desynchronizacja mapy startowej.');
+          this.showStartProblem('Dane startowe graczy różnią się. Wszyscy gracze powinni odświeżyć grę do tej samej wersji.');
+          return;
         }
         this.ready = true;
       }
@@ -474,10 +487,16 @@ export class OnlineClient {
       this.flushCommands();
     } catch (error) {
       if (this.closed) return;
-      if (error.retryable === false) return this.fail('Pokój nie jest już dostępny dla tego konta.');
+      if (error.retryable === false) {
+        const message = 'Pokój nie jest już dostępny dla tego konta.';
+        if (this.loaded) return this.fail(message);
+        return this.showStartProblem(message);
+      }
       this.syncFailedAt ??= performance.now();
       if (performance.now() - this.syncFailedAt >= RECONNECT_TIMEOUT_MS) {
-        return this.fail('Nie udało się przywrócić synchronizacji z pokojem.');
+        const message = 'Nie udało się przywrócić synchronizacji z pokojem.';
+        if (this.loaded) return this.fail(message);
+        this.showStartProblem(`${message} Ponawiam próbę…`);
       }
     } finally {
       this.syncing = false;
@@ -520,15 +539,30 @@ export class OnlineClient {
       }
       this.initialHash = await this.onStart(matchOptions, this.localPlayerId);
       this.loaded = true;
+      this.lastStartProblem = null;
     } catch (error) {
-      console.warn('Błąd wspólnego startu meczu.', error);
-      this.fail('Nie udało się uruchomić wspólnego meczu online.');
+      if (this.closed) return;
+      this.loaded = false;
+      this.manifest = null;
+      this.nextStartAttempt = performance.now() + 2500;
+      this.showStartProblem(error.message || 'Nie udało się wczytać meczu online.');
+
     }
+  }
+
+  showStartProblem(message) {
+    if (this.lastStartProblem === message) return;
+    this.lastStartProblem = message;
+    this.onProblem(message);
   }
 
   handleBroadcast(message) {
     const { senderId, kind, body } = message ?? {};
     if (!body) return;
+    if (kind === 'lobby_status' && body.code === this.code) {
+      this.onLobbyStatus?.();
+      return;
+    }
     const fromHost = senderId === this.hostId;
     if (fromHost && kind === 'start') {
       this.sync();

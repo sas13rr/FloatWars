@@ -162,6 +162,9 @@ class FloatWarsApp {
     this.lobbyPlayersList = document.getElementById('lobby-players-list');
     this.lobbyPlayersCount = document.getElementById('lobby-players-count');
     this.lobbyStartBtn = document.getElementById('lobby-start-btn');
+    this.lobbyReadyBtn = document.getElementById('lobby-ready-btn');
+    this.lobbyReadyCount = document.getElementById('lobby-ready-count');
+    this.lobbyReadyHint = document.getElementById('lobby-ready-hint');
     this.lobbyBackBtn = document.getElementById('lobby-back-btn');
 
     // HUD gry
@@ -1081,7 +1084,7 @@ class FloatWarsApp {
   updateLobbyMapSelection() {
     if (!this.lobbyMapGrid) return;
     const lobby = this.lobbyManager.getActiveLobby();
-    const isLocked = Boolean(lobby && lobby.isSavedLobby);
+    const isLocked = Boolean(lobby && (lobby.isSavedLobby || (isCloudConfigured() && lobby.mode !== 'solo' && !lobby.isHost)));
     this.lobbyMapGrid.querySelectorAll('.map-card-btn').forEach((btn) => {
       const isSelected = btn.getAttribute('data-map-id') === this.selectedMapId;
       btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
@@ -1097,7 +1100,7 @@ class FloatWarsApp {
 
   async selectMapInLobby(mapId) {
     const lobby = this.lobbyManager.getActiveLobby();
-    if (lobby && lobby.isSavedLobby) return;
+    if (lobby && (lobby.isSavedLobby || (isCloudConfigured() && lobby.mode !== 'solo' && !lobby.isHost))) return;
     this.lobbyManager.setMapId(mapId);
     this.selectedMapId = mapId;
     this.renderLobbyState();
@@ -1179,6 +1182,8 @@ class FloatWarsApp {
 
     const isSolo = lobby.mode === 'solo';
     const isSaved = Boolean(lobby.isSavedLobby);
+    const isCloudGuest = isCloudConfigured() && lobby.mode !== 'solo' && !lobby.isHost;
+    const settingsLocked = isSaved || isCloudGuest;
 
     if (this.lobbyTitle) {
       if (isSaved) {
@@ -1238,9 +1243,7 @@ class FloatWarsApp {
       }
     }
 
-    if (this.lobbyStartBtn) {
-      this.lobbyStartBtn.textContent = isSaved ? 'Wznów mecz' : 'Rozpocznij mecz';
-    }
+    this.renderLobbyReadiness(lobby);
 
     if (this.visPrivateBtn && this.visPublicBtn) {
       this.visPrivateBtn.setAttribute('aria-pressed', lobby.visibility === 'private' ? 'true' : 'false');
@@ -1264,7 +1267,7 @@ class FloatWarsApp {
       this.maxPlayersSlider.min = String(minP);
       this.maxPlayersSlider.max = String(maxP);
       this.maxPlayersSlider.value = String(curP);
-      this.maxPlayersSlider.disabled = isSaved;
+      this.maxPlayersSlider.disabled = settingsLocked;
     }
     if (this.maxPlayersValue) {
       this.maxPlayersValue.textContent = String(curP);
@@ -1284,7 +1287,7 @@ class FloatWarsApp {
       this.botCountSlider.min = String(minBots);
       this.botCountSlider.max = String(maxBots);
       this.botCountSlider.value = String(curBots);
-      this.botCountSlider.disabled = isSaved;
+      this.botCountSlider.disabled = settingsLocked;
     }
     if (this.botCountValue) {
       this.botCountValue.textContent = String(curBots);
@@ -1305,17 +1308,17 @@ class FloatWarsApp {
       const nationCount = nationsDisabled ? 0 : lobby.settings.nationCount;
       if (this.disableNationsToggle) {
         this.disableNationsToggle.checked = nationsDisabled;
-        this.disableNationsToggle.disabled = isSaved || maxNations === 0;
+        this.disableNationsToggle.disabled = settingsLocked || maxNations === 0;
       }
       if (this.seasonsToggle) {
         this.seasonsToggle.checked = lobby.settings.seasonsEnabled !== false;
-        this.seasonsToggle.disabled = isSaved;
+        this.seasonsToggle.disabled = settingsLocked;
       }
       if (this.nationCountSlider) {
         this.nationCountSlider.min = '0';
         this.nationCountSlider.max = String(maxNations);
         this.nationCountSlider.value = String(nationCount);
-        this.nationCountSlider.disabled = isSaved || nationsDisabled || maxNations === 0;
+        this.nationCountSlider.disabled = settingsLocked || nationsDisabled || maxNations === 0;
       }
       if (this.nationCountValue) this.nationCountValue.textContent = String(nationCount);
       if (this.nationTickMid) this.nationTickMid.textContent = String(Math.round(maxNations * 0.5));
@@ -1328,7 +1331,7 @@ class FloatWarsApp {
       const difficulty = AI_DIFFICULTIES[lobby.settings.difficulty] ?? AI_DIFFICULTIES.balanced;
       for (const btn of this.difficultyButtons) {
         btn.setAttribute('aria-pressed', String(btn.getAttribute('data-diff') === difficulty.id));
-        /** @type {HTMLButtonElement} */ (btn).disabled = isSaved;
+        /** @type {HTMLButtonElement} */ (btn).disabled = settingsLocked;
       }
       if (this.difficultyDescription) {
         const description = `${difficulty.modifierLabel} — ${difficulty.description}`;
@@ -1341,6 +1344,7 @@ class FloatWarsApp {
     for (const btn of this.speedButtons) {
       const spdId = btn.getAttribute('data-speed') || 'normal';
       btn.setAttribute('aria-pressed', spdId === lobby.settings.gameSpeed ? 'true' : 'false');
+      btn.disabled = isCloudGuest;
     }
 
     if (this.saveModeVoteBtn && this.saveModeHostBtn) {
@@ -1390,8 +1394,9 @@ class FloatWarsApp {
       identity.append(name);
 
       const badge = document.createElement('span');
-      badge.className = player.isHost ? 'player-role-tag' : 'player-role-tag is-guest';
-      badge.textContent = player.isHost ? 'Host' : 'Gracz';
+      const ready = this.online?.code === lobby.code && this.online.lobbyReady?.has(player.id);
+      badge.className = player.isHost ? 'player-role-tag' : `player-role-tag is-guest${ready ? ' is-ready' : ''}`;
+      badge.textContent = player.isHost ? '👑 Host' : ready ? '✅ Gotowy' : '⏳ Nie gotowy';
 
       li.append(identity, badge);
       this.lobbyPlayersList.appendChild(li);
@@ -1555,6 +1560,17 @@ class FloatWarsApp {
   }
 
   enterRunningState(showStartBanner = true) {
+    try {
+      this.initializeLocalMatch(showStartBanner);
+    } catch (error) {
+      this.resetSimulationState();
+      this.setAppState('lobby');
+      this.renderLobbyState();
+      this.showOnlineProblem(error.message || 'Nie udało się rozpocząć meczu.');
+    }
+  }
+
+  initializeLocalMatch(showStartBanner) {
     this.countdownRemaining = 0;
     this.hideSpawnError();
     this.speedVoteCooldownUntil = 0;
@@ -1938,15 +1954,105 @@ class FloatWarsApp {
     this.executeAccountSave();
   }
 
+  lobbyOptions(lobby) {
+    const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
+    return { mapId: lobby.mapId, botCount, nationCount, difficulty, gameSpeed, seasonsEnabled, visibility: lobby.visibility };
+  }
+
+  lobbyOptionsKey(options) {
+    if (!options) return null;
+    const { mapId, botCount, nationCount, difficulty, gameSpeed, seasonsEnabled, visibility } = options;
+    return JSON.stringify([mapId, botCount, nationCount, difficulty, gameSpeed, seasonsEnabled, visibility]);
+  }
+
+  canStartCloudLobby(lobby, room = this.online) {
+    if (!room?.connected || room.code !== lobby.code || room.status !== 'waiting' || room.starting || !lobby.isHost ||
+        room.roster.length < 2) return false;
+    if (!lobby.cloudSavedLobby && (room.lobbyOptionsKey !== this.lobbyOptionsKey(this.lobbyOptions(lobby)) ||
+        room.maxPlayers !== lobby.settings.maxPlayers || room.saveMode !== lobby.settings.saveMode)) return false;
+    return room.roster.every(({ id }) => room.presence.has(id) && (id === room.hostId || room.lobbyReady?.has(id)));
+  }
+
+  renderLobbyReadiness(lobby) {
+    try {
+      const multiplayer = isCloudConfigured() && lobby.mode !== 'solo';
+      const room = this.online?.code === lobby.code ? this.online : null;
+      const isHost = lobby.isHost;
+      const ready = room?.lobbyReady?.has(room.player.id) ?? false;
+      const canStart = multiplayer && this.canStartCloudLobby(lobby, room);
+      if (this.lobbyStartBtn) {
+        this.lobbyStartBtn.hidden = multiplayer && !isHost;
+        this.lobbyStartBtn.disabled = multiplayer && !canStart;
+        this.lobbyStartBtn.textContent = multiplayer ? '🚀 Rozpocznij grę' : lobby.isSavedLobby ? 'Wznów mecz' : 'Rozpocznij mecz';
+      }
+      if (this.lobbyReadyBtn) {
+        this.lobbyReadyBtn.hidden = !multiplayer || isHost;
+        this.lobbyReadyBtn.disabled = !room?.connected || room.status !== 'waiting' || room.updatingLobbyReady ||
+          (!lobby.cloudSavedLobby && !room.lobbyOptionsKey);
+        this.lobbyReadyBtn.textContent = ready ? '⏳ Anuluj gotowość' : '✅ Zgłoś gotowość';
+        this.lobbyReadyBtn.setAttribute('aria-pressed', String(ready));
+      }
+      if (this.lobbyReadyCount) {
+        this.lobbyReadyCount.hidden = !multiplayer;
+        const roster = room?.roster ?? [];
+        const count = roster.filter(({ id }) => room.presence.has(id) && (id === room.hostId || room.lobbyReady?.has(id))).length;
+        this.lobbyReadyCount.textContent = `Gotowi: ${count}/${roster.length}`;
+      }
+      if (this.lobbyReadyHint) {
+        this.lobbyReadyHint.hidden = !multiplayer;
+        this.lobbyReadyHint.textContent = isHost
+          ? room?.status === 'running' ? 'Wczytywanie wspólnego meczu…'
+            : canStart ? 'Wszyscy gracze są gotowi.' : 'Poczekaj na połączenie i gotowość wszystkich gości.'
+          : 'Czekanie na rozpoczęcie przez Hosta';
+      }
+    } catch (error) {
+      console.warn('Nie udało się odświeżyć gotowości w Lobby.', error);
+    }
+  }
+
+  async toggleLobbyReady() {
+    const lobby = this.lobbyManager.getActiveLobby();
+    const room = this.online;
+    if (this.state !== 'lobby' || !lobby || lobby.isHost || !room?.connected || room.code !== lobby.code ||
+        room.status !== 'waiting' || room.updatingLobbyReady) return;
+    try {
+      room.updatingLobbyReady = true;
+      this.renderLobbyReadiness(lobby);
+      const result = await this.saveManager.cloudRequest('rpc/fw_set_lobby_ready', { body: {
+        p_code: room.code, p_ready: !room.lobbyReady.has(room.player.id), p_revision: room.lobbyRevision,
+      } });
+      if (this.online !== room) return;
+      if (result.ok) this.applyCloudLobbyStatus(lobby, result.data);
+      else {
+        this.showOnlineProblem(result.error);
+        this.pollCloudSaveLobby();
+      }
+    } catch (error) {
+      this.showOnlineProblem('Nie udało się zapisać gotowości.');
+    } finally {
+      room.updatingLobbyReady = false;
+      if (this.online === room && this.state === 'lobby') this.renderLobbyReadiness(lobby);
+    }
+  }
+
   async ensureCloudSaveLobby(lobby) {
     const { code, isHost, settings } = lobby;
     if (lobby.cloudSavedLobby || this.online?.manifest || lobby.expectedMatchId) return this.saveManager.getLobbyStatus(code);
     const { saveMode, maxPlayers } = settings;
     const key = `${code}:${saveMode}:${maxPlayers}`;
-    if (!isHost || lobby.cloudSettingsKey === key) return this.saveManager.getLobbyStatus(code);
-    const result = await this.saveManager.hostLobby(lobby);
-    if (result.ok && lobby.code === code && result.data?.save_mode === saveMode) lobby.cloudSettingsKey = key;
-    return result;
+    if (!isHost) return this.saveManager.getLobbyStatus(code);
+    let result;
+    if (lobby.cloudSettingsKey !== key) {
+      result = await this.saveManager.hostLobby(lobby);
+      if (!result.ok || lobby.code !== code) return result;
+      if (result.data?.save_mode === saveMode) lobby.cloudSettingsKey = key;
+    }
+    const options = this.lobbyOptions(lobby);
+    if (lobby.code === code && this.lobbyManager.getActiveLobby() === lobby && this.state === 'lobby' &&
+        this.online?.lobbyOptionsKey !== this.lobbyOptionsKey(options)) {
+      return this.saveManager.cloudRequest('rpc/fw_set_lobby_options', { body: { p_code: code, p_options: options } });
+    }
+    return result ?? this.saveManager.getLobbyStatus(code);
   }
 
   async pollCloudSaveLobby() {
@@ -2021,8 +2127,12 @@ class FloatWarsApp {
         onPresence: (presence) => {
           if (this.online !== room || this.lobbyManager.getActiveLobby() !== lobby) return;
           const changed = this.lobbyManager.applyOnlinePresence(room.roster, presence, localId, room.hostId);
-          if (changed && this.state === 'lobby') this.renderLobbyState();
+          if (this.state === 'lobby') {
+            if (changed) this.renderLobbyState();
+            else this.renderLobbyReadiness(lobby);
+          }
         },
+        onLobbyStatus: () => this.pollCloudSaveLobby(),
         onStart: (manifest, playerId) => this.loadOnlineMatch(room, lobby, manifest, playerId),
         onClock: () => this.stepOnlineRoom(room),
         onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
@@ -2054,6 +2164,12 @@ class FloatWarsApp {
     } else {
       this.online.roster = data.players;
     }
+    this.online.lobbyReady = new Set(data.settings?.fwReady ?? []);
+    this.online.lobbyRevision = data.settings?.fwRevision ?? 0;
+    this.online.lobbyOptionsKey = this.lobbyOptionsKey(data.settings?.fwOptions);
+    this.online.saveMode = data.save_mode;
+    this.online.maxPlayers = data.max_players;
+    this.online.status = data.status;
     this.syncRoomFlags(this.online);
     return this.online;
   }
@@ -2170,9 +2286,7 @@ class FloatWarsApp {
 
   showOnlineProblem(message) {
     try {
-      if (this.state === 'lobby') {
-        if (this.lobbySubtitle) this.lobbySubtitle.textContent = message;
-      } else if (this.state === 'menu') {
+      if (this.state === 'lobby' || this.state === 'menu') {
         document.getElementById('online-menu-toast')?.remove();
         const toast = document.createElement('div');
         toast.id = 'online-menu-toast';
@@ -2202,7 +2316,10 @@ class FloatWarsApp {
         this.pollCloudSaveLobby();
         return this.showOnlineProblem('Poczekaj na połączenie z pokojem Realtime.');
       }
+      if (!this.canStartCloudLobby(lobby, room)) return this.showOnlineProblem('Poczekaj na gotowość wszystkich graczy i zapis ustawień.');
       const resume = room.resume;
+      if (!resume && !this.isMapLoaded(lobby.mapId)) await this.loadMap(lobby.mapId, true);
+      if (this.online !== room || !this.canStartCloudLobby(lobby, room)) return;
       const roster = resume
         ? resume.playerIds.map((id) => room.roster.find((player) => player.id === id))
         : room.roster.filter((player) => room.presence.has(player.id))
@@ -2218,18 +2335,23 @@ class FloatWarsApp {
         return { id, nick, flag: visibleFlag?.image ? null : visibleFlag };
       });
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
-      await room.start({
+      const started = room.start({
         matchId: crypto.randomUUID(),
         mapId: resume?.mapId ?? lobby.mapId,
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
+        ...(!resume && { atlasSource: this.baseMapData.atlasSource }),
         settings: { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled },
         players,
         ...(profilePhotoSnapshot && { profilePhotoSnapshot }),
         ...(resume ? { saveId: resume.saveId, tick: resume.tick } : {}),
       });
+      this.renderLobbyReadiness(lobby);
+      await started;
     } catch (error) {
       console.warn('Nie udało się rozpocząć meczu online.', error);
-      this.showOnlineProblem('Nie udało się rozpocząć meczu online.');
+      this.showOnlineProblem(error.message || 'Nie udało się rozpocząć meczu online.');
+    } finally {
+      if (this.state === 'lobby') this.renderLobbyReadiness(lobby);
     }
   }
 
@@ -2253,8 +2375,9 @@ class FloatWarsApp {
     lobby.mapId = manifest.mapId;
     Object.assign(lobby.settings, manifest.settings);
     const savedMap = checkpoint?.data?.payload;
-    if (!this.isMapLoaded(manifest.mapId, savedMap)) await this.loadMap(manifest.mapId, true, savedMap);
-    if (this.online !== room || room.closed || this.baseMapData?.config?.id !== manifest.mapId) {
+    const atlasSource = savedMap?.atlasSource ?? manifest.atlasSource;
+    if (!this.isMapLoaded(manifest.mapId, savedMap, atlasSource)) await this.loadMap(manifest.mapId, true, savedMap, atlasSource);
+    if (this.online !== room || room.closed || !this.isMapLoaded(manifest.mapId, savedMap, atlasSource)) {
       throw new Error('Nie udało się wczytać mapy online.');
     }
     this.closeEscapeModal();
@@ -2279,17 +2402,18 @@ class FloatWarsApp {
         seed: manifest.seed,
       }, localId);
     }
-    this.onlineMatch = true;
-    this.rememberOnlineRoom(room);
     const player = this.simulation.getPlayerFaction();
     const at = this.simulation.getFactionLabelPosition(player);
     if (at) this.camera.centerOn(at.x, at.y, true);
-    this.setAppState('running');
-    this.hud.setMultiplayerSpeedVoting(false);
     this.renderer.syncTerritoryImageData(this.simulation);
+    const hash = this.simulation.getOnlineStateHash();
+    this.hud.setMultiplayerSpeedVoting(false);
     this.applyVisualProfileFlags(room, manifest);
     this.hud.sync(this.simulation, this.placementMode, true);
-    return this.simulation.getOnlineStateHash();
+    this.onlineMatch = true;
+    this.rememberOnlineRoom(room);
+    this.setAppState('running');
+    return hash;
   }
 
   runPlayerCommand(type, action, args, offline) {
@@ -2337,7 +2461,10 @@ class FloatWarsApp {
       if (this.lobbyManager.getActiveLobby() !== lobby || data?.code !== lobby.code) return;
       if (!['lobby', 'countdown', 'running'].includes(this.state)) return;
       const localId = this.accountManager.getSession()?.userId;
-      if (!localId || !data.players.some((player) => player.id === localId)) return;
+      if (!localId || !Array.isArray(data.players) || !data.players.some((player) => player.id === localId)) return;
+      const version = data.settings?.fwStateVersion ?? 0;
+      if (version < (lobby.cloudReadyVersion ?? 0)) return;
+      lobby.cloudReadyVersion = version;
       this.cloudSaveRoomCode = data.code;
       lobby.isHost = localId === data.host_id;
       if (data.status === 'running') {
@@ -2349,6 +2476,15 @@ class FloatWarsApp {
         lobby.isSavedLobby = true;
         lobby.cloudSavedLobby = true;
         lobby.savedElapsedSeconds = data.settings.resumeTick / 20;
+      }
+      const published = data.settings?.fwOptions;
+      if (!lobby.isHost && published && !saved) {
+        if (lobby.mapId !== published.mapId) this.lobbyManager.setMapId(published.mapId);
+        if (lobby.settings.maxPlayers !== data.max_players) this.lobbyManager.setMaxPlayers(data.max_players);
+        this.selectedMapId = published.mapId;
+        lobby.visibility = published.visibility;
+        const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = published;
+        Object.assign(lobby.settings, { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled, nationsDisabled: nationCount === 0 });
       }
       const online = lobby.isSavedLobby && !saved ? null : this.syncOnlineRoom(lobby, data, localId);
       if (online && saved) {
@@ -2369,7 +2505,12 @@ class FloatWarsApp {
       const oldMode = lobby.settings.saveMode;
       if (!lobby.isHost || data.status === 'running') lobby.settings.saveMode = data.save_mode;
       if (playersChanged && !online) lobby.players = roster;
-      if (this.state === 'lobby' && (playersChanged || oldMode !== lobby.settings.saveMode)) this.renderLobbyState();
+      if (this.state === 'lobby') {
+        if (playersChanged || oldMode !== lobby.settings.saveMode || lobby.lastRenderedReadyVersion !== version) {
+          this.renderLobbyState();
+          lobby.lastRenderedReadyVersion = version;
+        } else this.renderLobbyReadiness(lobby);
+      }
 
       const vote = data.vote;
       if (vote?.status === 'pending' && vote.eligible) {
@@ -2931,7 +3072,9 @@ class FloatWarsApp {
     this.hideSpawnError();
     this.resetSimulationState();
 
-    if (!this.isMapLoaded(targetMapId, payload)) await this.loadMap(targetMapId, true, payload);
+    if (!this.isMapLoaded(targetMapId, payload, payload.atlasSource)) {
+      await this.loadMap(targetMapId, true, payload, payload.atlasSource);
+    }
 
     const base = this.baseMapData || this.currentMapData;
     if (base && Array.isArray(payload.activeCapitals)) {
@@ -3391,13 +3534,13 @@ class FloatWarsApp {
     return config;
   }
 
-  isMapLoaded(mapId, snapshot) {
+  isMapLoaded(mapId, snapshot, atlasSource) {
     const config = this.getMapRenderConfig(mapId, snapshot);
     return this.baseMapData?.config.id === config.id && this.baseMapData.width === config.width &&
-      this.baseMapData.height === config.height;
+      this.baseMapData.height === config.height && (!atlasSource || this.baseMapData.atlasSource === atlasSource);
   }
 
-  async loadMap(mapId, immediateCamera = true, snapshot) {
+  async loadMap(mapId, immediateCamera = true, snapshot, atlasSource) {
     const config = this.getMapRenderConfig(mapId, snapshot);
     this.selectedMapId = config.id;
     document.body.dataset.map = config.id;
@@ -3407,7 +3550,7 @@ class FloatWarsApp {
     this.setLoading(true, `Ładowanie mapy: ${config.name}...`);
 
     try {
-      const built = await this.engine.buildMap(config);
+      const built = await this.engine.buildMap(config, atlasSource);
       if (seq !== this.loadSequence) return;
 
       this.baseMapData = built;
@@ -3720,6 +3863,7 @@ class FloatWarsApp {
       this.returnToMainMenu();
     });
 
+    this.lobbyReadyBtn?.addEventListener('click', () => this.toggleLobbyReady());
     this.lobbyStartBtn?.addEventListener('click', () => {
       const lobby = this.lobbyManager.getActiveLobby();
       if (lobby?.cloudSavedLobby) {

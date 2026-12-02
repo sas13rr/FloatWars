@@ -5165,3 +5165,13 @@ body.admin-page {
 #profile-auth-panel .auth-form { margin-top: 8px; }
 
 #profile-modal [hidden] { display: none !important; }
+
+.lobby-start-actions { display: grid; justify-items: end; gap: 6px; min-width: 0; max-width: 100%; }
+.lobby-start-actions [hidden], #lobby-ready-count[hidden] { display: none; }
+.lobby-start-actions p { margin: 0; text-align: end; overflow-wrap: anywhere; }
+.player-role-tag.is-ready { color: #b6f981; }
+@media (max-width: 480px) {
+  .lobby-footer { flex-wrap: wrap; }
+  .lobby-start-actions { justify-items: stretch; flex: 1 1 100%; }
+  .lobby-start-actions p { text-align: start; }
+}

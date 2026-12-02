@@ -2452,6 +2452,12 @@ test('Dominacja kończy mecz dokładnie na 85% lądu w Solo i Online', () => {
     assert.equal(sim.totalLandPixels, 10000);
     sim.claimPixel(0, player.id);
     assert.ok(sim.ownerGrid[0] <= 0, 'Woda nie może należeć do frakcji');
+    sim.startPositionsReady = false;
+    player.tileCount = 8500;
+    sim.checkMatchResult();
+    assert.equal(sim.matchResult, 'none', 'Dominacja czeka na zakończenie rozmieszczania graczy');
+    assert.equal(sim.onlineFinished, false);
+    sim.startPositionsReady = true;
     player.tileCount = 8499;
     sim.checkMatchResult();
     assert.equal(sim.onlineFinished, false);

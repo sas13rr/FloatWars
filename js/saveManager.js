@@ -304,6 +304,8 @@ export class SaveManager {
       const errors = {
         room_unavailable: 'Pokój nie istnieje lub nie masz do niego dostępu.',
         room_full: 'Pokój jest pełny.',
+        fw_lobby_settings_changed: 'Ustawienia zmieniły się. Zgłoś gotowość ponownie.',
+        fw_players_not_ready: 'Poczekaj, aż wszyscy goście zgłoszą gotowość.',
         room_running: 'Mecz w tym pokoju już trwa.',
         saved_lobby_host_only: 'Zapisany pokój online może otworzyć jego Host.',
         invalid_saved_lobby: 'Zapis nie zawiera prawidłowych danych meczu online.',

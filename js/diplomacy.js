@@ -34,7 +34,7 @@ const NEUTRAL_RELATION = Object.freeze({
 });
 
 export function isFactionTradeBlocked(sim, idA, idB) {
-  if (!(idA > 0) || !(idB > 0) || idA === idB) return false;
+  if (!sim || !(idA > 0) || !(idB > 0) || idA === idB) return false;
   if (sim.diplomacy?.isTradeBlocked?.(idA, idB)) return true;
   const opponents = (from, to) => (from === idA && to === idB) || (from === idB && to === idA);
   if (sim.attacks?.some((attack) => attack.troopsRemaining > 0 && opponents(attack.attackerId, attack.targetOwnerId))) {
