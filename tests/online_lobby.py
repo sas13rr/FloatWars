@@ -47,9 +47,9 @@ class LobbyBackend:
         body = route.request.post_data_json or {}
         result = {}
         if name == "signup":
-            assert user == HOST and body["email"].endswith("@guest.floatwars.example")
+            assert body["email"].endswith("@guest.floatwars.example")
             result = {
-                "user": {"id": HOST}, "access_token": "host-token",
+                "user": {"id": user}, "access_token": user,
                 "refresh_token": "fixture", "expires_in": 3600,
             }
         elif name == "fw_register_lobby_guest":
@@ -91,9 +91,11 @@ class LobbyBackend:
     def online_request(self, user, kind, body):
         if kind == "start":
             self.start_requests.append(user)
-            assert user == HOST and self.room["settings"]["fwReady"] == [GUEST]
+            assert user == HOST
+            roster = [player["id"] for player in self.room["players"]]
+            assert self.room["settings"]["fwReady"] == roster[1:]
             assert body["hostClientId"] == HOST
-            assert [(p["id"], p["clientId"]) for p in body["players"]] == [(HOST, HOST), (GUEST, GUEST)]
+            assert [(p["id"], p["clientId"]) for p in body["players"]] == [(p, p) for p in roster]
             self.room["status"] = "running"
             self.manifest = body
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -139,15 +141,9 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.7.1')")
-    if user == GUEST:
-        session = dict(login="Gracz", loginKey="gracz", userId=GUEST, accessToken="player-token", refreshToken="fixture")
-        context.add_init_script(
-            f"localStorage.setItem('floatwars.account.cloud-session.v1:{SUPABASE}',"
-            f"JSON.stringify({{...{json.dumps(session)},expiresAt:Date.now()+3600000}}))"
-        )
-    else:
-        context.add_init_script("localStorage.setItem('floatwars.player.nick','Gość482')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.7.2')")
+    nick = "Gość482" if user == HOST else "Gość483"
+    context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
     context.route(f"{SUPABASE}/**", lambda route: backend.rpc(route, user))
     context.route_web_socket("wss://test-profile.example/**", lambda socket: backend.websocket(socket, user))
@@ -160,6 +156,44 @@ def new_client(browser, backend, user, errors):
     return page
 
 
+def assert_copied_host_tab_stays_out_of_lobby(host):
+    snapshot = host.evaluate("""() => Object.fromEntries(
+      Object.keys(sessionStorage).filter(key => key.startsWith('floatwars.'))
+        .map(key => [key, sessionStorage.getItem(key)])
+    )""")
+    copied = host.context.new_page()
+    copied.add_init_script(
+        f"for (const [key, value] of Object.entries({json.dumps(snapshot)})) sessionStorage.setItem(key, value)"
+    )
+    copied.goto(ORIGIN, wait_until="domcontentloaded")
+    copied.wait_for_function(
+        "__floatWars?.baseMapData && sessionStorage.getItem('floatwars.online.room') === null"
+    )
+    assert copied.evaluate("__floatWars.state === 'menu' && !__floatWars.online")
+    assert host.evaluate("__floatWars.state === 'lobby' && __floatWars.online.isHost")
+    copied.close()
+
+
+def assert_initialization_once(pages):
+    for page in pages:
+        page.evaluate("""() => {
+          const app = __floatWars;
+          window.started = 0;
+          window.returned = false;
+          const start = app.simulation.startOnlineMatch.bind(app.simulation);
+          app.simulation.startOnlineMatch = (...args) => { window.started++; return start(...args); };
+          const menu = app.returnToMainMenu.bind(app);
+          app.returnToMainMenu = (...args) => { window.returned = true; return menu(...args); };
+        }""")
+
+
+def assert_match_runs(pages):
+    for page in pages:
+        page.wait_for_function("__floatWars.state === 'running' && __floatWars.online?.tick >= 20")
+        assert page.evaluate("window.started === 1 && !window.returned")
+        expect(page.locator("#skip-countdown-btn")).to_be_hidden()
+
+
 def test_online_lobby(browser):
     errors = []
     backend = LobbyBackend()
@@ -167,13 +201,15 @@ def test_online_lobby(browser):
     player = new_client(browser, backend, GUEST, errors)
     host.locator("#mode-create-btn").click()
     host.wait_for_function("__floatWars.online?.lobbyOptionsKey")
+    expect(host.locator("#btn-lobby-start")).to_be_enabled()
+    assert_copied_host_tab_stays_out_of_lobby(host)
     player.locator("#join-code-input").fill(backend.room["code"])
     player.locator("#join-code-btn").click()
-    ready = player.locator("#lobby-ready-btn")
-    start = host.locator("#lobby-start-btn")
+    ready = player.locator("#btn-lobby-ready")
+    start = host.locator("#btn-lobby-start")
     expect(ready).to_be_enabled()
-    expect(player.locator("#lobby-start-btn")).to_be_hidden()
-    expect(host.locator("#lobby-ready-btn")).to_be_hidden()
+    expect(player.locator("#btn-lobby-start")).to_be_hidden()
+    expect(host.locator("#btn-lobby-ready")).to_be_hidden()
     expect(start).to_be_disabled()
     expect(host.locator("#lobby-ready-hint")).to_have_text("Czekam na gotowość (0/1)")
     player.evaluate("__floatWars.startOnlineRoom(__floatWars.lobbyManager.getActiveLobby())")
@@ -184,26 +220,36 @@ def test_online_lobby(browser):
     expect(start).to_be_disabled()
     ready.click()
     expect(start).to_be_enabled()
-    for page in (host, player):
-        page.evaluate("""() => {
-          const app = __floatWars;
-          window.started = 0;
-          window.returned = false;
-          const start = app.simulation.startOnlineMatch.bind(app.simulation);
-          app.simulation.startOnlineMatch = (...args) => { window.started++; return start(...args); };
-          const menu = app.returnToMainMenu.bind(app);
-          app.returnToMainMenu = (...args) => { window.returned = true; return menu(...args); };
-        }""")
+    assert_initialization_once((host, player))
     start.click()
-    for page in (host, player):
-        page.wait_for_function("__floatWars.state === 'running' && __floatWars.online?.tick >= 20")
-        assert page.evaluate("window.started === 1 && !window.returned")
-        expect(page.locator("#skip-countdown-btn")).to_be_hidden()
+    assert_match_runs((host, player))
     assert backend.start_requests == [HOST]
     assert backend.hashes[HOST] == backend.hashes[GUEST]
     assert backend.track_received
     assert not errors, errors
-    print("PASS: Gość jako Host, gotowość Gracza bez Realtime, jeden start i min. 20 ticków obu klientów.")
+    host.context.close()
+    player.context.close()
+    print("PASS: skopiowana karta Hosta, role, gotowość bez Realtime i min. 20 ticków obu klientów.")
+
+
+def test_single_host(browser):
+    errors = []
+    backend = LobbyBackend()
+    host = new_client(browser, backend, HOST, errors)
+    host.locator("#mode-create-btn").click()
+    start = host.locator("#btn-lobby-start")
+    expect(host.locator("#lobby-ready-count")).to_have_text("Gotowi: 1/1")
+    expect(host.locator("#btn-lobby-ready")).to_be_hidden()
+    expect(start).to_be_enabled()
+    assert_initialization_once((host,))
+    start.click()
+    assert_match_runs((host,))
+    assert backend.start_requests == [HOST]
+    assert not errors, errors
+    host.context.close()
+    print("PASS: Host może rozpocząć mecz online przy 1/1 i wykonać min. 20 ticków.")
+
+
 
 
 if __name__ == "__main__":
@@ -211,5 +257,6 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(executable_path=os.getenv("FLOATWARS_CHROMIUM", "/usr/bin/chromium"))
         try:
             test_online_lobby(browser)
+            test_single_host(browser)
         finally:
             browser.close()

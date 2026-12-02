@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.7.1</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.7.2</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -491,8 +491,8 @@
             </button>
             <div class="lobby-start-actions">
               <p id="lobby-ready-hint" class="section-meta" aria-live="polite" hidden></p>
-              <button id="lobby-ready-btn" type="button" class="secondary-cta" hidden>✅ Zgłoś gotowość</button>
-              <button id="lobby-start-btn" type="button" class="primary-cta lobby-start-cta" data-start="true">
+              <button id="btn-lobby-ready" type="button" class="secondary-cta" hidden>✅ Zgłoś gotowość</button>
+              <button id="btn-lobby-start" type="button" class="primary-cta lobby-start-cta" data-start="true">
                 Rozpocznij mecz
               </button>
             </div>
@@ -1319,10 +1319,10 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.7.1</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.7.1</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.7.2</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.7.2</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Naprawiono role w Lobby, zgłaszanie gotowości oraz wspólny start Multiplayer.</p>
+        <p class="release-news-summary">Host i Gość mają osobne przyciski. Host może też rozpocząć mecz online samodzielnie.</p>
         <ul class="release-news-list">
           <li><span class="release-news-icon" aria-hidden="true">🚀</span><div><strong>Szybsze uruchamianie</strong><span>Menu startuje od razu, a konto synchronizuje się w tle.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🌍</span><div><strong>Płynniejszy „Świat (Wielki)”</strong><span>Gra rysuje widoczną część mapy i kopiuje tylko potrzebne fragmenty terytoriów.</span></div></li>
@@ -1347,6 +1347,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.7.2</dt><dd>Role w Lobby i start online również przy 1/1.</dd>
           <dt>Beta 1.7.1</dt><dd>Naprawione Lobby, gotowość Graczy i start meczu Multiplayer.</dd>
           <dt>Beta 1.7</dt><dd>Szybszy start, lżejszy HUD i płynniejsze renderowanie dużych map.</dd>
           <dt>Beta 1.6</dt><dd>Schowek dla zdjęć flag, dłuższe nicki, flagi narodowe i obecność gości na żywo.</dd>

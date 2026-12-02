@@ -480,14 +480,14 @@ export class OnlineClient {
       if (this.closed) return;
       if (error.retryable === false) {
         const message = 'Pokój nie jest już dostępny dla tego konta.';
-        if (this.loaded) return this.fail(message);
-        return this.showStartProblem(message);
+        if (this.ready) return this.fail(message);
+        return this.showStartProblem(message, error);
       }
       this.syncFailedAt ??= performance.now();
       if (performance.now() - this.syncFailedAt >= RECONNECT_TIMEOUT_MS) {
         const message = 'Nie udało się przywrócić synchronizacji z pokojem.';
-        if (this.loaded) return this.fail(message);
-        this.showStartProblem(`${message} Ponawiam próbę…`);
+        if (this.ready) return this.fail(message);
+        this.showStartProblem(`${message} Ponawiam próbę…`, error);
       }
     } finally {
       this.syncing = false;
@@ -511,7 +511,9 @@ export class OnlineClient {
       }
       this.tick = checkpointTick;
       this.manifest = manifest;
-      let matchOptions = manifest;
+      let matchOptions = { ...manifest, players: manifest.players.map((player) => ({
+        ...player, flag: normalizePlayerFlag(player.flag),
+      })) };
       if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
         const session = await this.accountManager.getLobbySession();
         if (session?.userId !== this.player.id) throw new Error('Sesja Lobby wygasła.');
@@ -527,7 +529,7 @@ export class OnlineClient {
           ...manifest,
           players: manifest.players.map((player) => ({
             ...player,
-            flag: normalizePlayerFlag(data[player.id]) ?? player.flag,
+            flag: normalizePlayerFlag(data[player.id]) ?? normalizePlayerFlag(player.flag),
           })),
         };
       }
@@ -539,14 +541,14 @@ export class OnlineClient {
       this.loaded = false;
       this.manifest = null;
       this.nextStartAttempt = performance.now() + 2500;
-      if (this.lastStartProblem !== error.message) console.error('Nie udało się wczytać meczu online.', error);
-      this.showStartProblem(error.message || 'Nie udało się wczytać meczu online.');
+      this.showStartProblem(error.message || 'Nie udało się wczytać meczu online.', error);
     }
   }
 
-  showStartProblem(message) {
+  showStartProblem(message, error) {
     if (this.lastStartProblem === message) return;
     this.lastStartProblem = message;
+    if (error) console.error('Nie udało się uruchomić meczu online.', error);
     this.onProblem(message);
   }
 
