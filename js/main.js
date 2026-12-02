@@ -62,7 +62,7 @@ const LONG_PRESS_MS = 450;
  * Główny koordynator aplikacji FloatWars (Cegła 3):
  * - Spina przepływ Menu Główne -> Lobby (do 200 Botów, do 44 Nacji, 4 poziomy trudności AI)
  *   -> Odliczanie (pulsujący radar spawnu) -> Aktywny Mecz (ekspansja, walka, budynki [1-4],
- *   Drzewko Badań [T], Dyplomacja pod PPM, cel 75% kontroli świata).
+ *   Drzewko Badań [T], Dyplomacja pod PPM, cel 85% lądu).
  */
 const SAVE_LOBBY_POLL_MS = 2500;
 
@@ -811,6 +811,10 @@ class FloatWarsApp {
     if (this.countdownBar) {
       this.countdownBar.hidden = nextState !== 'countdown';
     }
+    if (this.skipCountdownBtn) {
+      this.skipCountdownBtn.hidden = !this.canSkipCountdown();
+      this.skipCountdownBtn.disabled = this.skipCountdownBtn.hidden;
+    }
     if (this.minimapWrap) {
       const wasHidden = this.minimapWrap.hidden;
       this.minimapWrap.hidden = !isInGame;
@@ -1509,6 +1513,11 @@ class FloatWarsApp {
     }
     document.body.dataset.capitals = String(randomizedCapitals.length);
     return this.currentMapData;
+  }
+
+  canSkipCountdown() {
+    return this.state === 'countdown' && !this.onlineMatch &&
+      this.lobbyManager.getActiveLobby()?.mode === 'solo';
   }
 
   startCountdownPhase() {
@@ -3787,7 +3796,9 @@ class FloatWarsApp {
 
     this.skipCountdownBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.enterRunningState(true);
+      try {
+        if (this.canSkipCountdown()) this.enterRunningState(true);
+      } catch (error) { reportGameError(error); }
     });
 
     // Przyciski kamery (+ / - / Reset)

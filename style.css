@@ -1558,6 +1558,15 @@ body[data-state='lobby'] .hud-cluster {
   color: var(--text-primary);
 }
 
+.world-control-leader-group {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.world-control-leader-group strong { white-space: nowrap; flex-shrink: 0; }
+
 .world-control-leader {
   font-family: var(--font-display);
   font-size: 0.78rem;
@@ -1660,6 +1669,8 @@ body[data-state='lobby'] .hud-cluster {
   cursor: pointer;
   transition: background-color 140ms ease;
 }
+
+.countdown-skip-btn[hidden] { display: none; }
 
 .countdown-skip-btn:hover {
   background-color: var(--accent-gold-hover);
@@ -4963,9 +4974,10 @@ body .fw-tile-btn :is(.hud-action-title, .hud-action-meta) {
     font-size: 0.65rem;
   }
 
-  .world-control-header:has(.world-shield-badge:not([hidden])) .world-control-leader {
-    display: none;
-  }
+  .world-control-header { flex-wrap: wrap; }
+  .world-control-leader-group { order: 2; flex: 1 0 100%; }
+  .world-control-leader { font-size: 0.72rem; }
+  .world-control-leader-group strong { font-size: 0.72rem; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

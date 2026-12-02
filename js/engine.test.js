@@ -894,7 +894,7 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   assert.equal(alliedAtk.ok, false);
   assert.equal(alliedAtk.reason, 'allied');
 
-  // Warunki zwycięstwa (75% lądu) i porażki (0 pól)
+  // Warunki zwycięstwa (85% lądu) i porażki (0 pól)
   player.tileCount = Math.ceil((sim.totalLandPixels * VICTORY_LAND_PERCENT) / 100);
   sim.stepSimulation(0.05);
   assert.equal(sim.matchResult, 'victory');
@@ -2375,4 +2375,118 @@ test('Handel lotniczy przewozi ładunek nad wodą, wypłaca obu krajom i respekt
   blocked.sim.stepAirTrade(3);
   assert.equal(blocked.origin.gold, blockedGold);
   assert.equal(blocked.sim.airTradeFlights.length, 0);
+});
+
+test('Atak AI przerywa trzy rodzaje handlu, a kolej i statki wracają po walce', () => {
+  const sim = new GameSimulation();
+  const map = createSyntheticMap(220, 140, 2);
+  sim.startMatch(map, { seed: 782, nationCount: 2, botCount: 0 });
+  const [origin, partner] = [...sim.factions.values()].filter((faction) => faction.type === 'nation');
+  assert.ok(origin && partner);
+
+  const factory = { id: 901, x: 70, y: 65 };
+  const station = { key: 'city:100:65', type: 'city', x: 100, y: 65 };
+  origin.factories = [factory];
+  partner.cities = [{ id: 902, x: station.x, y: station.y }];
+  const a = { id: 903, x: 70, y: 4 };
+  const b = { id: 904, x: 100, y: 4 };
+  origin.ports = [a];
+  partner.ports = [b];
+  for (const [site, owner] of [[factory, origin], [station, partner], [a, origin], [b, partner], [{ x: 71, y: 65 }, partner]]) {
+    sim.claimPixel(site.y * sim.width + site.x, owner.id);
+  }
+  origin.soldiers = 2400;
+  const track = sim.railways.createTrackRecord(origin.id, factory.id, station, [factory, station], 0);
+  sim.railways.tracks.push(track);
+  sim.railways.trackKeys.add(`${factory.id}->${station.key}`);
+  sim.railways.spawnTrainOnTrack(track, 0);
+  sim.naval.onPortBuilt(sim, origin, a, partner.id);
+  sim.naval.processRouteQueue(sim);
+  assert.equal(sim.naval.tradeShips.length, 1, 'Wyjściowa trasa i statek morski');
+  const routeId = sim.naval.tradeRoutes[0].id;
+
+  const flight = {
+    ownerId: origin.id, partnerId: partner.id, airbaseId: 905, x: 70, y: 65,
+    targetX: 100, targetY: 65, angle: 0, gold: 990,
+  };
+  sim.airTradeFlights.push(flight);
+  const goldBefore = partner.gold;
+  const result = sim.launchAttackForFaction(origin.id, 71, 65, 0.5);
+  assert.ok(result.ok && result.attack, result.message);
+  assert.notEqual(sim.diplomacy.getRelation(origin.id, partner.id).status, 'war', 'Sam aktywny front blokuje handel');
+  assert.equal(sim.railways.tracks.length, 0);
+  assert.equal(sim.railways.trains.length, 0);
+  assert.equal(sim.naval.tradeRoutes.length, 0);
+  assert.equal(sim.naval.tradeShips.length, 0);
+  assert.equal(sim.airTradeFlights.length, 0);
+  assert.equal(partner.gold, goldBefore);
+  assert.ok(sim.railways.pathQueue.some((job) => job.factoryId === factory.id));
+  assert.ok(sim.naval.routeQueue.some((job) => job.portAId === a.id));
+  sim.railways.processPathQueue(sim);
+  sim.naval.processRouteQueue(sim);
+  assert.equal(sim.railways.tracks.length, 0);
+  assert.equal(sim.naval.tradeRoutes.length, 0);
+  sim.cancelAttack(result.attack.id, { noPenalty: true });
+  sim.railways.processPathQueue(sim);
+  sim.naval.processRouteQueue(sim);
+  assert.equal(sim.railways.trains.length, 1);
+  assert.equal(sim.naval.tradeShips.length, 1);
+  assert.notEqual(sim.naval.tradeRoutes[0].id, routeId);
+
+  sim.airTradeFlights.push(flight);
+  sim.diplomacy.markWar(origin.id, partner.id, sim.elapsedSeconds);
+  assert.equal(sim.railways.trains.length + sim.naval.tradeShips.length + sim.airTradeFlights.length, 0);
+  assert.equal(partner.gold, goldBefore);
+});
+
+test('Dominacja kończy mecz dokładnie na 85% lądu w Solo i Online', () => {
+  for (const online of [false, true]) {
+    const sim = new GameSimulation();
+    const map = createSyntheticMap(108, 108, 0);
+    map.capitals = [];
+    const options = { seed: 52, botCount: 0, nationCount: 0, playerNick: 'Test' };
+    if (online) {
+      sim.startOnlineMatch(map, { ...options, onlinePlayers: [{ nick: 'Test' }, { nick: 'Rywal' }] }, 1);
+    } else sim.startMatch(map, options);
+    const player = sim.getPlayerFaction();
+    assert.equal(sim.totalLandPixels, 10000);
+    sim.claimPixel(0, player.id);
+    assert.ok(sim.ownerGrid[0] <= 0, 'Woda nie może należeć do frakcji');
+    player.tileCount = 8499;
+    sim.checkMatchResult();
+    assert.equal(sim.onlineFinished, false);
+    assert.equal(sim.matchResult, 'none');
+    player.tileCount += 1;
+    assert.equal(sim.getFactionControlPercent(player), 85);
+    if (online) {
+      sim.stepOnline([]);
+      assert.equal(sim.onlineFinished, true);
+      assert.equal(sim.onlineWinner, player.id);
+    } else sim.stepSimulation(0.05);
+    assert.equal(sim.matchResult, 'victory');
+  }
+});
+
+test('Bonus regeneracji 11% dotyczy żołnierzy wszystkich frakcji graczy', () => {
+  const sim = new GameSimulation();
+  const map = createSyntheticMap(180, 160, 0);
+  sim.startOnlineMatch(map, {
+    onlinePlayers: [{ nick: 'Pierwszy' }, { nick: 'Drugi' }],
+    seed: 582, nationCount: 0, botCount: 1, seasonsEnabled: false,
+  }, 1);
+  const humans = [...sim.factions.values()].filter(({ type }) => type === 'player');
+  assert.equal(humans.length, 2);
+  for (const faction of humans) {
+    sim.recomputeFactionStats(faction);
+    const baseline = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, false, 0.82);
+    assert.ok(Math.abs(faction.soldierGrowthPerSec / baseline - 1.11) < 1e-10);
+    const baselineWorkers = computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, false, 0.82);
+    assert.ok(Math.abs(faction.growthPerSec - faction.soldierGrowthPerSec - baselineWorkers) < 1e-10);
+  }
+  const bot = [...sim.factions.values()].find(({ type }) => type === 'bot');
+  assert.ok(bot);
+  sim.recomputeFactionStats(bot);
+  const botGrowth = computeTroopGrowthPerSec(bot.soldiers, bot.maxSoldiers, false,
+    0.82 * BOT_FACTION_CONFIG.growthMultiplier * sim.difficultyConfig.statMultiplier);
+  assert.equal(bot.soldierGrowthPerSec, botGrowth);
 });

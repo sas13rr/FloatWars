@@ -1,3 +1,4 @@
+import { isFactionTradeBlocked } from './diplomacy.js';
 import { TERRAIN } from './mapsConfig.js';
 
 // Stała kolejność działań zachowuje remisy przy wyborze trasy na różnych silnikach JS.
@@ -978,13 +979,14 @@ export class NavalManager {
     return true;
   }
 
-  returnMutualTransports(sim, idA, idB) {
+  returnMutualTransports(sim, idA, idB, truce = false) {
     for (const transport of this.transports) {
       const allyId = transport.ownerId === idA ? idB : transport.ownerId === idB ? idA : null;
       if (allyId !== null && !isTransportRetreating(transport) && (
         transport.targetOwnerId === allyId || this.getTransportLandingOwner(sim, transport) === allyId
       )) {
-        this.returnTransportIfAllied(sim, transport);
+        if (truce) this.cancelTransport(sim, transport.id, { fullRefund: true });
+        else this.returnTransportIfAllied(sim, transport);
       }
     }
   }
@@ -1065,11 +1067,6 @@ export class NavalManager {
       const distSq = dx * dx + dy * dy;
       if (distSq < minDistSq || distSq > maxRangeSq) continue;
 
-      // Omijaj wrogów w stanie wojny lub objętych embargiem
-      if (other.ownerId !== ownerFaction.id) {
-        if (sim.diplomacy?.isTradeBlocked?.(ownerFaction.id, other.ownerId)) continue;
-      }
-
       const pairKey = this.makePortPairKey(port.id, other.port.id);
       if (this.routeKeys.has(pairKey) || this.queuedRouteKeys.has(pairKey)) continue;
 
@@ -1077,8 +1074,9 @@ export class NavalManager {
         other.ownerId !== ownerFaction.id &&
         sim.diplomacy.isAllied(ownerFaction.id, other.ownerId, sim.elapsedSeconds);
       const isInternational = other.ownerId !== ownerFaction.id;
-      const priority =
-        Math.sqrt(distSq) * (isAllied ? 0.72 : isInternational ? 0.88 : 1.0);
+      const blocked = isFactionTradeBlocked(sim, ownerFaction.id, other.ownerId);
+      const priority = Math.sqrt(distSq) * (isAllied ? 0.72 : isInternational ? 0.88 : 1.0) +
+        (blocked ? maxRange : 0);
       candidates.push({ other, pairKey, priority });
     }
 
@@ -1117,7 +1115,16 @@ export class NavalManager {
   stopBlockedTradeRoutes(sim) {
     for (let i = this.tradeRoutes.length - 1; i >= 0; i -= 1) {
       const route = this.tradeRoutes[i];
-      if (sim.diplomacy?.isTradeBlocked?.(route.ownerAId, route.ownerBId)) this.removeTradeRouteAt(i);
+      if (isFactionTradeBlocked(sim, route.ownerAId, route.ownerBId)) this.suspendTradeRouteAt(i);
+    }
+  }
+
+  suspendTradeRouteAt(index) {
+    const { pairKey, portAId, ownerAId, ax, ay, portBId, ownerBId, bx, by } = this.tradeRoutes[index];
+    this.removeTradeRouteAt(index);
+    if (!this.queuedRouteKeys.has(pairKey)) {
+      this.queuedRouteKeys.add(pairKey);
+      this.routeQueue.push({ pairKey, portAId, ownerAId, ax, ay, portBId, ownerBId, bx, by });
     }
   }
 
@@ -1187,7 +1194,8 @@ export class NavalManager {
     let processed = 0;
     let created = 0;
 
-    while (this.routeQueue.length > 0 && processed < maxJobs) {
+    let remaining = this.routeQueue.length;
+    while (remaining-- > 0 && processed < maxJobs) {
       const job = this.routeQueue.shift();
       if (!job) break;
       this.queuedRouteKeys.delete(job.pairKey);
@@ -1206,8 +1214,10 @@ export class NavalManager {
       if (!facA.ports?.some((p) => p.id === job.portAId)) continue;
       if (!facB.ports?.some((p) => p.id === job.portBId)) continue;
 
-      if (facA.id !== facB.id) {
-        if (sim.diplomacy?.isTradeBlocked?.(facA.id, facB.id)) continue;
+      if (isFactionTradeBlocked(sim, facA.id, facB.id)) {
+        this.routeQueue.push(job);
+        this.queuedRouteKeys.add(job.pairKey);
+        continue;
       }
 
       processed += 1;
@@ -1541,8 +1551,12 @@ export class NavalManager {
         facA.ports?.some((p) => p.id === route.portAId) &&
         facB.ports?.some((p) => p.id === route.portBId);
 
-      if (!validPorts || sim.diplomacy?.isTradeBlocked?.(route.ownerAId, route.ownerBId)) {
+      if (!validPorts) {
         this.removeTradeRouteAt(i);
+        continue;
+      }
+      if (isFactionTradeBlocked(sim, route.ownerAId, route.ownerBId)) {
+        this.suspendTradeRouteAt(i);
         continue;
       }
 
@@ -1592,7 +1606,7 @@ export class NavalManager {
     if (!sender || sender.tileCount <= 0) return;
 
     const isInternational = receiverId !== senderId;
-    if (isInternational && sim.diplomacy?.isTradeBlocked?.(senderId, receiverId)) return;
+    if (isInternational && isFactionTradeBlocked(sim, senderId, receiverId)) return;
     const isAllied =
       isInternational && sim.diplomacy.isAllied(senderId, receiverId, sim.elapsedSeconds);
     const mods = getTechModifiers(sender.techs);
@@ -1674,6 +1688,7 @@ export class NavalManager {
         nextDispatchAt: r.nextDispatchAt,
       })),
       tradeShips: this.tradeShips.map((s) => ({ ...s })),
+      routeQueue: this.routeQueue.map((job) => ({ ...job })),
       defenseShips: this.defenseShips.map(({ cumLens, totalLen, ...ship }) => ({
         ...ship, points: ship.points.map((point) => ({ ...point })),
       })),
@@ -1715,6 +1730,16 @@ export class NavalManager {
     if (Array.isArray(data.tradeShips)) {
       for (let i = 0; i < data.tradeShips.length; i += 1) {
         this.tradeShips.push({ ...data.tradeShips[i] });
+      }
+    }
+
+    if (Array.isArray(data.routeQueue)) {
+      for (const job of data.routeQueue) {
+        if (!job || ![job.portAId, job.portBId, job.ownerAId, job.ownerBId, job.ax, job.ay, job.bx, job.by].every(Number.isFinite)) continue;
+        const pairKey = this.makePortPairKey(job.portAId, job.portBId);
+        if (this.routeKeys.has(pairKey) || this.queuedRouteKeys.has(pairKey)) continue;
+        this.queuedRouteKeys.add(pairKey);
+        this.routeQueue.push({ ...job, pairKey });
       }
     }
   }

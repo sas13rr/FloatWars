@@ -28,7 +28,7 @@ const TOAST_TTL_MS = 3500;
 
 /**
  * Kontroler HUD-u rozgrywki FloatWars (Cegła 3.5):
- * - Pasek Celu 75% (Kontrola świata + Lider + 30s Ochrony Startowej).
+ * - Pasek dominacji 85% (Kontrola świata + Lider + 30s Ochrony Startowej).
  * - Zwijana Tabela Liderów (Top 5 + wiersz Gracza) pod Menu / Lobby.
  * - Dolny dock: Złoto, 4 kafelki budynków [1–4] (Miasto, Fort, Fabryka, Stolica),
  *   przycisk [T] Badania z kropką dostępności, czerwony pasek Populacji (Żołnierze + Pracownicy)
@@ -84,11 +84,13 @@ export class GameHud {
     this.lastSeasonId = null;
     this.isMultiplayerSpeedVotingAllowed = false;
 
-    // Górny pasek Celu 75% + Lider + Ochrona startowa
+    // Górny pasek dominacji 85% + Lider + Ochrona startowa
     this.worldControlBar = document.getElementById('hud-world-control');
     this.playerPctEl = document.getElementById('hud-player-pct');
     this.worldFillEl = document.getElementById('hud-world-fill');
     this.leaderTextEl = document.getElementById('hud-leader-text');
+    this.leaderPctEl = document.getElementById('hud-leader-pct');
+    this.worldTrackEl = document.getElementById('hud-world-track');
     this.shieldBadgeEl = document.getElementById('hud-shield-badge');
 
     // Dolny HUD Warfront / FrontWars
@@ -1635,7 +1637,9 @@ export class GameHud {
     }
     if (this.endgameSubtitleEl) {
       this.endgameSubtitleEl.textContent = isVictory
-        ? `Opanowałeś cel ${VICTORY_LAND_PERCENT}% terytorium mapy ${sim.mapData?.config?.name || ''}.`
+        ? sim.getFactionControlPercent(sim.getPlayerFaction()) >= VICTORY_LAND_PERCENT
+          ? `Opanowałeś co najmniej ${VICTORY_LAND_PERCENT}% lądu na mapie ${sim.mapData?.config?.name || ''}.`
+          : 'Twoja frakcja przetrwała jako ostatnia.'
         : 'Twoje ostatnie terytorium zostało podbite przez przeciwników.';
     }
 
@@ -1755,20 +1759,31 @@ export class GameHud {
       this.pauseBtn.textContent = sim.paused ? '▶ Wznów' : '❚❚ Pauza';
     }
 
-    // 2. Pasek Celu 75% (Kontrola świata + Lider + 30s Ochrony Startowej)
-    const fmtPct = (v) => (v > 0 && v < 0.1 ? v.toFixed(2) : v.toFixed(1));
-    const playerPct = sim.getFactionControlPercent(player);
-    if (this.playerPctEl) {
-      this.playerPctEl.textContent = `${fmtPct(playerPct)}% / ${VICTORY_LAND_PERCENT}%`;
-    }
-    if (this.worldFillEl) {
-      const ratio = Math.max(0, Math.min(1, playerPct / VICTORY_LAND_PERCENT));
-      this.worldFillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
-    }
-    const leader = sim.getLeaderFaction();
-    if (this.leaderTextEl && leader) {
-      const leaderPct = fmtPct(sim.getFactionControlPercent(leader));
-      this.leaderTextEl.textContent = `♛ ${leader.name} (${leaderPct}%)`;
+    try {
+      const fmtPct = (value) => {
+        if (value > 0 && value < 0.1) return value.toFixed(2);
+        if (value < VICTORY_LAND_PERCENT && Number(value.toFixed(1)) >= VICTORY_LAND_PERCENT) {
+          return (VICTORY_LAND_PERCENT - 0.1).toFixed(1);
+        }
+        return value.toFixed(1);
+      };
+      const leader = sim.getLeaderFaction();
+      const playerPct = sim.getFactionControlPercent(player);
+      const leaderPct = sim.getFactionControlPercent(leader);
+      if (this.playerPctEl) this.playerPctEl.textContent = `${fmtPct(playerPct)}%`;
+      if (this.leaderTextEl) {
+        const name = this.playerNameOverrides?.get(leader?.id) ?? leader?.name;
+        this.leaderTextEl.textContent = name ? `♛ ${name}` : '♛ Lider';
+        this.leaderTextEl.title = name ?? '';
+      }
+      if (this.leaderPctEl) this.leaderPctEl.textContent = `${fmtPct(leaderPct)}% / ${VICTORY_LAND_PERCENT}%`;
+      if (this.worldFillEl) {
+        this.worldFillEl.style.transform = `scaleX(${Math.min(1, leaderPct / VICTORY_LAND_PERCENT)})`;
+        this.worldFillEl.style.background = leader?.colorHex ?? '';
+      }
+      this.worldTrackEl?.setAttribute('aria-valuenow', String(Math.min(leaderPct, VICTORY_LAND_PERCENT)));
+    } catch (error) {
+      console.warn('Nie udało się odświeżyć paska dominacji.', error);
     }
     if (this.shieldBadgeEl) {
       if (sim.spawnShieldRemaining > 0) {

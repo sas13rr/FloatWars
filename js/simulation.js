@@ -29,7 +29,7 @@ import {
   validateSpawnPoint,
 } from './lobbyManager.js';
 import { canUnlockTech, getTechModifiers } from './techTree.js';
-import { DiplomacyManager, TRAITOR_DURATION_SEC } from './diplomacy.js';
+import { DiplomacyManager, isFactionTradeBlocked, TRAITOR_DURATION_SEC } from './diplomacy.js';
 import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
 import { NavalManager, gridDistance, isCoastalLandCell, snapNavalLandingTarget } from './naval.js';
@@ -170,7 +170,8 @@ const DEFAULT_MATCH_SEED = 2026;
 export const GAME_ERROR_MESSAGE = 'Błąd – gra działa dalej';
 export const GAME_ERROR_TOAST_MS = 3500;
 
-export const VICTORY_LAND_PERCENT = 75;
+export const VICTORY_LAND_PERCENT = 85;
+const HUMAN_SOLDIER_GROWTH_MULT = 1.11;
 export const SPAWN_SHIELD_SECONDS = 30;
 
 export const BUILDING_COST_SCALING = 2;
@@ -654,11 +655,7 @@ export class GameSimulation {
       }
     }, (idA, idB, blocked) => {
       if (blocked) {
-        try {
-          this.railways.stopBlockedTrains(this);
-        } finally {
-          this.naval.stopBlockedTradeRoutes(this);
-        }
+        this.stopHostileTrade();
       } else {
         this.naval.reconnectTradeBetween(this, idA, idB);
       }
@@ -794,7 +791,7 @@ export class GameSimulation {
     this.ownerGrid = new Int16Array(this.width * this.height);
     this.frontGrid = new Uint8Array(this.width * this.height);
 
-    // Policz całkowitą liczbę pikseli lądu na mapie (do paska 75% kontroli i wymagań Stolicy)
+    // Policz całkowitą liczbę pikseli lądu na mapie (do paska dominacji i wymagań Stolicy)
     let landCount = 0;
     const grid = this.mapData.grid;
     for (let i = 0; i < grid.length; i += 1) {
@@ -1650,6 +1647,7 @@ export class GameSimulation {
    */
   claimPixel(idx, newOwnerId, trackDirty = true) {
     const prevOwnerId = this.ownerGrid[idx];
+    if (newOwnerId > 0 && this.mapData.grid[idx] === TERRAIN.WATER) return prevOwnerId;
     if (prevOwnerId === newOwnerId) return prevOwnerId;
     if (this.mines.size > 0) this.mines.delete(idx);
 
@@ -2587,7 +2585,8 @@ export class GameSimulation {
       }
       const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
         (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + farmBonus);
-      faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, growthMult);
+      const soldierGrowthMult = growthMult * (faction.type === 'player' ? HUMAN_SOLDIER_GROWTH_MULT : 1);
+      faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, soldierGrowthMult);
       faction.growthPerSec = faction.soldierGrowthPerSec +
         computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult);
     }
@@ -2874,8 +2873,9 @@ export class GameSimulation {
           const wasBlocked = this.diplomacy.isTradeBlocked(PLAYER_ID, targetId);
           rel.status = 'neutral';
           rel.attitude = Math.max(-5, rel.attitude + 24);
-          this.diplomacy.setMutualEmbargo(PLAYER_ID, targetId, false, wasBlocked);
           this.cancelMutualAttacks(PLAYER_ID, targetId);
+          this.naval.returnMutualTransports(this, PLAYER_ID, targetId, true);
+          this.diplomacy.setMutualEmbargo(PLAYER_ID, targetId, false, wasBlocked);
           return reply(true, 'Zgadzamy się na rozejm. Wstrzymujemy walkę!');
         }
         return reply(false, 'Odrzucamy rozejm. Walka trwa!');
@@ -3140,6 +3140,8 @@ export class GameSimulation {
           this.diplomacy.markWar(attackerId, targetOwnerId, this.elapsedSeconds);
         }
 
+        if (targetFaction) this.stopHostileTrade();
+
         if (attackerId === PLAYER_ID) {
           this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
           const portNote = navalRes.transport.fromPort ? ' (+35% prędkości z Portu)' : '';
@@ -3255,6 +3257,7 @@ export class GameSimulation {
     }
 
     this.attacks.push(attack);
+    if (targetFaction) this.stopHostileTrade();
     return { ok: true, clashed, incomingWiped, reinforced: false, attack };
   }
 
@@ -3953,6 +3956,15 @@ export class GameSimulation {
     }
   }
 
+  stopHostileTrade() {
+    this.runTickSubsystem('Blokada kolei', () => this.railways.stopBlockedTrains(this));
+    this.runTickSubsystem('Blokada handlu morskiego', () => this.naval.stopBlockedTradeRoutes(this));
+    this.runTickSubsystem('Blokada handlu lotniczego', () => {
+      this.airTradeFlights = this.airTradeFlights.filter((flight) =>
+        !isFactionTradeBlocked(this, flight.ownerId, flight.partnerId));
+    });
+  }
+
   airTradeSites(faction) {
     return [...faction.airbases, faction.capital, ...faction.cities.filter((city) => city.isGrandCity)]
       .filter((site) => site && this.getFactionAt(site.x, site.y)?.id === faction.id);
@@ -3969,7 +3981,7 @@ export class GameSimulation {
       const base = origin?.airbases.find((site) => site.id === flight.airbaseId);
       if (!base || !partner || this.getFactionAt(base.x, base.y)?.id !== origin.id ||
           this.getFactionAt(flight.targetX, flight.targetY)?.id !== partner.id ||
-          this.diplomacy.isTradeBlocked(origin.id, partner.id)) {
+          isFactionTradeBlocked(this, origin.id, partner.id)) {
         this.airTradeFlights.splice(i, 1);
         continue;
       }
@@ -3999,7 +4011,7 @@ export class GameSimulation {
         if (activeBases.has(base.id) || this.getFactionAt(base.x, base.y)?.id !== origin.id) continue;
         const partners = [];
         for (const { id, sites } of destinations) {
-          if (id === origin.id || this.diplomacy.isTradeBlocked(origin.id, id)) continue;
+          if (id === origin.id || isFactionTradeBlocked(this, origin.id, id)) continue;
           const site = sites.find((item) => gridDistance(item.x - base.x, item.y - base.y) >= AIR_TRADE_MIN_DISTANCE);
           if (site) partners.push({ id, site });
         }
@@ -5137,7 +5149,11 @@ export class GameSimulation {
       }
     });
 
+    this.checkMatchResult();
+    if (this.onlineFinished || this.matchResult !== 'none') return;
     this.runTickSubsystem('Walka', () => this.stepAttacks(tickDt));
+    this.checkMatchResult();
+    if (this.onlineFinished || this.matchResult !== 'none') return;
     if (this.missiles.length || this.missileFlashes.length) this.runTickSubsystem('Rakiety', () => this.stepMissiles());
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
     this.runTickSubsystem('Handel lotniczy', () => this.stepAirTrade(tickDt));
@@ -5161,30 +5177,38 @@ export class GameSimulation {
     this.runTickSubsystem('Marynarka', () => {
       this.naval.step(this, tickDt, PLAYER_ID, (name, step) => this.runTickSubsystem(name, step));
     });
+    this.checkMatchResult();
+    if (this.onlineFinished || this.matchResult !== 'none') return;
     this.runTickSubsystem('AI', () => this.aiController.step(this));
+  }
 
+  checkMatchResult() {
     this.runTickSubsystem('Wynik meczu', () => {
+      const leader = this.getLeaderFaction();
+      const dominant = leader && leader.tileCount * 100 >= this.totalLandPixels * VICTORY_LAND_PERCENT;
       if (this.onlinePlayerCount) {
-        const players = [...this.factions.values()].filter((faction) => faction.type === 'player' && faction.tileCount > 0);
-        const dominant = players.find((faction) => this.getFactionControlPercent(faction) >= VICTORY_LAND_PERCENT);
-        if (dominant || players.length === 0 || (this.onlinePlayerCount > 1 && players.length === 1)) {
+        if (dominant) {
           this.onlineFinished = true;
-          this.onlineWinner = dominant?.id ?? players[0]?.id ?? 0;
+          this.onlineWinner = leader.id;
+          return;
+        }
+        const players = [...this.factions.values()].filter((faction) => faction.type === 'player' && faction.tileCount > 0);
+        if (players.length === 0 || (this.onlinePlayerCount > 1 && players.length === 1)) {
+          this.onlineFinished = true;
+          this.onlineWinner = players[0]?.id ?? 0;
         }
         return;
       }
       const player = this.getPlayerFaction();
       if (!player) return;
-      const pct = this.getFactionControlPercent(player);
-      if (pct > this.stats.peakControlPct) {
-        this.stats.peakControlPct = pct;
-      }
-      if (player.tileCount > (this.stats.peakTiles || 0)) {
-        this.stats.peakTiles = player.tileCount;
-      }
-      if (pct >= VICTORY_LAND_PERCENT) {
+      this.stats.peakControlPct = Math.max(this.stats.peakControlPct, this.getFactionControlPercent(player));
+      this.stats.peakTiles = Math.max(this.stats.peakTiles || 0, player.tileCount);
+      if (dominant && leader.id === player.id) {
         this.matchResult = 'victory';
-        this.pushEvent('ZWYCIĘSTWO! Opanowałeś ponad 75% lądu na mapie!', 'capital');
+        this.pushEvent(`ZWYCIĘSTWO! Opanowałeś co najmniej ${VICTORY_LAND_PERCENT}% lądu na mapie!`, 'capital');
+      } else if (dominant) {
+        this.matchResult = 'defeat';
+        this.pushEvent(`PORAŻKA — ${leader.name} osiąga próg ${VICTORY_LAND_PERCENT}% lądu.`, 'warning');
       } else if (player.tileCount <= 0) {
         this.matchResult = 'defeat';
         this.pushEvent('PORAŻKA — Twoje terytorium zostało całkowicie podbite.', 'warning');
@@ -6037,7 +6061,7 @@ export class GameSimulation {
         const ownerId = restoredOwnerGrid[idx];
         if (ownerId <= 0) continue;
         const fac = this.factions.get(ownerId);
-        if (!fac) {
+        if (!fac || grid[idx] === TERRAIN.WATER) {
           restoredOwnerGrid[idx] = 0;
           continue;
         }
@@ -6102,8 +6126,6 @@ export class GameSimulation {
       this.factions.has(flight.ownerId) && this.factions.has(flight.partnerId) && flight.ownerId !== flight.partnerId
     ).map((flight) => ({ ...flight })) : [];
     this.importMissileState(payload);
-    this.railways.stopBlockedTrains(this);
-    this.naval.stopBlockedTradeRoutes(this);
     for (const transport of this.naval.transports) this.naval.returnTransportIfAllied(this, transport);
 
     // 4. Odbuduj aktywne fale ataków na bazie bieżącej granicy
@@ -6148,6 +6170,7 @@ export class GameSimulation {
       }
     }
 
+    this.stopHostileTrade();
     this.aiController.reset(this.factions);
     this.dirtyPixels = [];
     this.fullOverlayDirty = true;
