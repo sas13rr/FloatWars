@@ -2238,7 +2238,7 @@ class FloatWarsApp {
             flag: this.lobbyManager.profile.flag,
             status: this.state === 'running' ? 'match' : this.state === 'lobby' ? 'lobby'
               : this.state === 'countdown' ? 'match' : 'menu',
-            roomCode: this.online?.code ?? (lobby?.mode !== 'solo' ? lobby?.code ?? null : null),
+            roomCode: lobby?.visibility === 'public' ? (this.online?.code ?? lobby.code ?? null) : null,
           };
         },
         onGuestEdit: () => { void this.refreshGuestProfileEdit(); },
