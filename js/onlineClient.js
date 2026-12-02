@@ -241,7 +241,8 @@ export class OnlineClient {
   constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onStart, onClock, onProblem, onExit, onControl }) {
     Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onStart, onClock, onProblem, onExit, onControl });
     this.topic = `realtime:room:${code}`;
-    this.isHost = player.id === hostId;
+    this.hostClientId = hostId;
+    this.isHost = player.id === this.hostClientId;
     this.presence = new Map();
     this.hashes = new Map();
     this.frames = new Map();
@@ -259,7 +260,7 @@ export class OnlineClient {
     this.connectTimer = attempt;
     try {
       if (!ROOM_CODE.test(this.code)) return this.fail('Nieprawidłowy kod pokoju.');
-      const session = await this.accountManager.getCloudSession();
+      const session = await this.accountManager.getLobbySession();
       if (this.closed || this.connectTimer !== attempt) return;
       if (session?.userId !== this.player.id) return this.fail('Zaloguj się ponownie, aby dołączyć online.');
       this.accessToken = session.accessToken;
@@ -272,7 +273,7 @@ export class OnlineClient {
             config: {
               private: true,
               presence: { key: this.player.id, enabled: true },
-              broadcast: { self: false, replication_ready: true },
+              broadcast: { self: false },
             },
             access_token: this.accessToken,
           }, this.topic, '1');
@@ -294,18 +295,17 @@ export class OnlineClient {
   disconnect(socket) {
     if (this.closed || this.finished || this.socket !== socket) return;
     this.socket = null;
-    this.connected = this.joined = this.replicationReady = this.awaitingHeartbeat = false;
+    this.connected = this.joined = this.awaitingHeartbeat = false;
     clearTimeout(this.connectTimer);
     this.connectTimer = null;
     clearInterval(this.pingTimer);
     socket?.close();
     if (!this.reconnectDeadline) {
       this.reconnectDeadline = performance.now() + RECONNECT_TIMEOUT_MS;
-      this.onProblem('Utracono połączenie. Łączenie z pokojem…');
+      this.onProblem('Powiadomienia na żywo niedostępne. Odświeżam stan pokoju…');
     }
-    if (performance.now() >= this.reconnectDeadline) return this.fail('Nie udało się ponownie połączyć z pokojem.');
     clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = setTimeout(() => this.connect(), 600);
+    this.reconnectTimer = setTimeout(() => this.connect(), 2500);
   }
 
   send(event, payload, topic = this.topic, ref = String(++this.ref)) {
@@ -317,7 +317,7 @@ export class OnlineClient {
     try {
       if (!socket || this.closed) return;
       if (this.awaitingHeartbeat) return this.disconnect(socket);
-      const session = await this.accountManager.getCloudSession();
+      const session = await this.accountManager.getLobbySession();
       if (this.socket !== socket) return;
       if (session?.userId !== this.player.id) return this.fail('Sesja online wygasła.');
       if (this.accessToken !== session.accessToken) {
@@ -342,10 +342,6 @@ export class OnlineClient {
         this.trackPresence();
       } else if (event === 'system' && payload?.extension === 'system') {
         if (payload.status === 'error') return this.disconnect(this.socket);
-        if (payload.status === 'ok' && payload.message === 'Replication connection established') {
-          this.replicationReady = true;
-          this.trackPresence();
-        }
       } else if (event === 'phx_close' || event === 'phx_error') {
         this.disconnect(this.socket);
       } else if (event === 'presence_state' || event === 'presence_diff') {
@@ -359,7 +355,7 @@ export class OnlineClient {
   }
 
   trackPresence() {
-    if (!this.joined || !this.replicationReady || this.connected) return;
+    if (!this.joined || this.connected) return;
     clearTimeout(this.connectTimer);
     this.connectTimer = null;
     this.connected = true;
@@ -395,7 +391,7 @@ export class OnlineClient {
   }
 
   async request(kind, body = {}, rpc = 'fw_online_session') {
-    const session = await this.accountManager.getCloudSession();
+    const session = await this.accountManager.getLobbySession();
     if (session?.userId !== this.player.id) throw new Error('Sesja online wygasła.');
     const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${rpc}`, {
       method: 'POST',
@@ -418,17 +414,18 @@ export class OnlineClient {
   }
 
   async start(manifest) {
-    if (!this.isHost || !this.connected || this.closed || this.starting || this.manifest) return false;
+    if (!this.isHost || this.closed || this.starting || this.manifest) return false;
     this.starting = manifest;
     try {
       const result = await this.request('start', manifest);
-      if (result?.status !== 'running') throw new Error('Pokój jest już zamknięty lub wygasł.');
+      if (result?.status !== 'running' && result?.status !== 'playing') throw new Error('Pokój jest już zamknięty lub wygasł.');
       await this.sync();
       return true;
     } catch (error) {
       // Odpowiedź mogła zaginąć po zatwierdzeniu startu. Odczyt stanu rozstrzyga wynik.
       await this.sync();
       if (this.manifest) return true;
+      console.error('Nie udało się potwierdzić startu online.', error);
       this.onProblem(error.message || 'Nie udało się potwierdzić startu. Spróbuj ponownie.');
       this.onLobbyStatus?.();
       return false;
@@ -438,7 +435,7 @@ export class OnlineClient {
   }
 
   async sync() {
-    if (this.closed || this.finished || this.syncing || (this.isHost && !this.connected)) return;
+    if (this.closed || this.finished || this.syncing) return;
     this.syncing = true;
     try {
       const expected = this.manifest?.matchId ?? this.expectedMatchId;
@@ -455,7 +452,7 @@ export class OnlineClient {
         return this.fail(messages[data.reason] ?? 'Pokój online został zamknięty.');
       }
       if (!data.manifest) {
-        if (expected || data.status === 'running') {
+        if (expected || data.status === 'running' || data.status === 'playing') {
           const message = 'Nie udało się odczytać danych startowych meczu. Ponawiam próbę…';
           if (this.loaded) return this.fail('Nie można wznowić tego meczu online.');
           this.showStartProblem(message);
@@ -500,7 +497,8 @@ export class OnlineClient {
   async loadMatch(manifest) {
     try {
       if (!manifest?.matchId || !Number.isInteger(manifest.seed) ||
-          !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostId) {
+          (manifest.hostClientId ?? this.hostClientId) !== this.hostClientId ||
+          !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostClientId) {
         throw new Error('Nieprawidłowe dane meczu.');
       }
       const checkpointTick = manifest.tick ?? 0;
@@ -515,10 +513,12 @@ export class OnlineClient {
       this.manifest = manifest;
       let matchOptions = manifest;
       if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
-        const { ok, data } = await this.accountManager.profileRpc('fw_match_photo_flags', {
+        const session = await this.accountManager.getLobbySession();
+        if (session?.userId !== this.player.id) throw new Error('Sesja Lobby wygasła.');
+        const { ok, data } = await this.accountManager.authRequest('/rest/v1/rpc/fw_match_photo_flags', {
           p_code: this.code,
           p_match_id: manifest.matchId,
-        }, this.player.id);
+        }, session.accessToken);
         if (!ok || !data || typeof data !== 'object' || Array.isArray(data)) {
           throw new Error('Nie udało się pobrać flag startowych.');
         }
@@ -539,8 +539,8 @@ export class OnlineClient {
       this.loaded = false;
       this.manifest = null;
       this.nextStartAttempt = performance.now() + 2500;
+      if (this.lastStartProblem !== error.message) console.error('Nie udało się wczytać meczu online.', error);
       this.showStartProblem(error.message || 'Nie udało się wczytać meczu online.');
-
     }
   }
 
@@ -558,7 +558,7 @@ export class OnlineClient {
       return;
     }
     const fromHost = senderId === this.hostId;
-    if (fromHost && kind === 'start') {
+    if (fromHost && (kind === 'start' || kind === 'match_start')) {
       this.sync();
       return;
     }
@@ -581,7 +581,7 @@ export class OnlineClient {
   }
 
   async setControl(change) {
-    if (!this.isHost || !this.ready || this.closed || this.finished || !this.connected || this.controlling) return false;
+    if (!this.isHost || !this.ready || this.closed || this.finished || this.controlling) return false;
     this.controlling = true;
     try {
       const data = await this.request('control', { ...change, matchId: this.manifest.matchId });
@@ -599,7 +599,7 @@ export class OnlineClient {
 
   queue(type, payload) {
     try {
-      if (!this.ready || !this.connected || this.closed || this.finished || this.control?.paused ||
+      if (!this.ready || this.closed || this.finished || this.control?.paused ||
           this.pendingCommands.length >= MAX_INPUTS_PER_PLAYER || !validInput(type, payload)) return false;
       this.pendingCommands.push({ id: crypto.randomUUID(), matchId: this.manifest.matchId, type, payload });
       this.flushCommands();
@@ -611,10 +611,10 @@ export class OnlineClient {
   }
 
   async flushCommands() {
-    if (!this.connected || this.sendingCommands || this.closed || this.finished) return;
+    if (this.sendingCommands || this.closed || this.finished) return;
     this.sendingCommands = true;
     try {
-      while (this.connected && !this.closed && this.pendingCommands.length) {
+      while (!this.closed && this.pendingCommands.length) {
         const command = this.pendingCommands[0];
         try {
           const result = await this.request('command', command);
@@ -686,7 +686,7 @@ export class OnlineClient {
         clearInterval(this.syncTimer);
         clearInterval(this.clockTimer);
         if (this.isHost) this.ending = this.end('finished');
-      } else if (this.isHost && this.connected && !this.control?.paused && !this.controlling && this.tick === this.liveTick) {
+      } else if (this.isHost && !this.control?.paused && !this.controlling && this.tick === this.liveTick) {
         this.releaseFrame(sim.speedMultiplier);
       }
       if (!this.finished && this.tick < this.liveTick && !this.frames.has(this.tick) &&

@@ -226,6 +226,58 @@ export class AccountManager {
     }
   }
 
+  getLobbyGuestSession() {
+    try {
+      return JSON.parse(sessionStorage.getItem(`floatwars.lobby.guest:${this.supabaseUrl}`) ?? 'null');
+    } catch { return null; }
+  }
+
+  getLobbyClientId() {
+    return this.session?.userId ?? this.getLobbyGuestSession()?.userId ?? null;
+  }
+
+  storeLobbyGuestSession(session) {
+    sessionStorage.setItem(`floatwars.lobby.guest:${this.supabaseUrl}`, JSON.stringify(session));
+  }
+
+  async getLobbySession() {
+    if (this.session?.userId) return this.getCloudSession();
+    const guest = this.getLobbyGuestSession();
+    if (!guest?.accessToken) return null;
+    if (guest.expiresAt > Date.now() + 30_000) return guest;
+    this.refreshingLobbyGuest ??= this.authRequest('/auth/v1/token?grant_type=refresh_token', {
+      refresh_token: guest.refreshToken,
+    }).then(({ ok, data }) => {
+      const session = ok ? this.toCloudSession(data, guest.login) : null;
+      if (session?.userId !== guest.userId) return null;
+      this.storeLobbyGuestSession(session);
+      return session;
+    }).catch(() => null).finally(() => { this.refreshingLobbyGuest = null; });
+    return this.refreshingLobbyGuest;
+  }
+
+  async ensureLobbySession(nickname, flag) {
+    if (this.session?.userId) return Boolean(await this.getCloudSession());
+    this.registeringLobbyGuest ??= (async () => {
+      let session = await this.getLobbySession();
+      if (!session) {
+        const login = crypto.randomUUID();
+        const { ok, data } = await this.authRequest('/auth/v1/signup', {
+          email: `${login}@guest.floatwars.example`,
+          password: crypto.randomUUID(),
+        });
+        session = ok ? this.toCloudSession(data, login) : null;
+        if (!session) return false;
+        this.storeLobbyGuestSession(session);
+      }
+      const result = await this.authRequest('/rest/v1/rpc/fw_register_lobby_guest', {
+        p_nick: nickname, p_flag: normalizePlayerFlag(flag),
+      }, session.accessToken);
+      return result.ok && result.data === true;
+    })().catch(() => false).finally(() => { this.registeringLobbyGuest = null; });
+    return this.registeringLobbyGuest;
+  }
+
   async getCloudSession() {
     const current = this.session;
     if (!this.isCloudMode() || !current?.accessToken) return null;

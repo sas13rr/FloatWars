@@ -1997,18 +1997,18 @@ class FloatWarsApp {
   }
 
   canStartCloudLobby(lobby, room = this.online) {
-    if (!room?.connected || room.code !== lobby.code || room.status !== 'waiting' || room.starting || !lobby.isHost ||
+    if (!room || room.code !== lobby.code || room.status !== 'waiting' || room.starting || !lobby.isHost ||
         room.roster.length < 2) return false;
     if (!lobby.cloudSavedLobby && (room.lobbyOptionsKey !== this.lobbyOptionsKey(this.lobbyOptions(lobby)) ||
         room.maxPlayers !== lobby.settings.maxPlayers || room.saveMode !== lobby.settings.saveMode)) return false;
-    return room.roster.every(({ id }) => room.presence.has(id) && (id === room.hostId || room.lobbyReady?.has(id)));
+    return room.roster.every(({ id }) => id === room.hostClientId || room.lobbyReady?.has(id));
   }
 
   renderLobbyReadiness(lobby) {
     try {
       const multiplayer = isCloudConfigured() && lobby.mode !== 'solo';
       const room = this.online?.code === lobby.code ? this.online : null;
-      const isHost = lobby.isHost;
+      const isHost = room?.isHost ?? lobby.isHost;
       const ready = room?.lobbyReady?.has(room.player.id) ?? false;
       const canStart = multiplayer && this.canStartCloudLobby(lobby, room);
       if (this.lobbyStartBtn) {
@@ -2018,22 +2018,24 @@ class FloatWarsApp {
       }
       if (this.lobbyReadyBtn) {
         this.lobbyReadyBtn.hidden = !multiplayer || isHost;
-        this.lobbyReadyBtn.disabled = !room?.connected || room.status !== 'waiting' || room.updatingLobbyReady ||
+        this.lobbyReadyBtn.disabled = !room || room.status !== 'waiting' || room.updatingLobbyReady ||
           (!lobby.cloudSavedLobby && !room.lobbyOptionsKey);
         this.lobbyReadyBtn.textContent = ready ? '⏳ Anuluj gotowość' : '✅ Zgłoś gotowość';
         this.lobbyReadyBtn.setAttribute('aria-pressed', String(ready));
       }
+      const roster = room?.roster ?? [];
+      const guests = roster.filter(({ id }) => id !== room?.hostClientId);
+      const readyGuests = guests.filter(({ id }) => room.lobbyReady?.has(id)).length;
       if (this.lobbyReadyCount) {
         this.lobbyReadyCount.hidden = !multiplayer;
-        const roster = room?.roster ?? [];
-        const count = roster.filter(({ id }) => room.presence.has(id) && (id === room.hostId || room.lobbyReady?.has(id))).length;
+        const count = readyGuests + Number(roster.length > guests.length);
         this.lobbyReadyCount.textContent = `Gotowi: ${count}/${roster.length}`;
       }
       if (this.lobbyReadyHint) {
         this.lobbyReadyHint.hidden = !multiplayer;
         this.lobbyReadyHint.textContent = isHost
           ? room?.status === 'running' ? 'Wczytywanie wspólnego meczu…'
-            : canStart ? 'Wszyscy gracze są gotowi.' : 'Poczekaj na połączenie i gotowość wszystkich gości.'
+            : canStart ? 'Wszyscy gracze są gotowi.' : guests.length ? `Czekam na gotowość (${readyGuests}/${guests.length})` : 'Czekam na dołączenie Gracza.'
           : 'Czekanie na rozpoczęcie przez Hosta';
       }
     } catch (error) {
@@ -2044,12 +2046,12 @@ class FloatWarsApp {
   async toggleLobbyReady() {
     const lobby = this.lobbyManager.getActiveLobby();
     const room = this.online;
-    if (this.state !== 'lobby' || !lobby || lobby.isHost || !room?.connected || room.code !== lobby.code ||
+    if (this.state !== 'lobby' || !lobby || !room || room.isHost || room.code !== lobby.code ||
         room.status !== 'waiting' || room.updatingLobbyReady) return;
     try {
       room.updatingLobbyReady = true;
       this.renderLobbyReadiness(lobby);
-      const result = await this.saveManager.cloudRequest('rpc/fw_set_lobby_ready', { body: {
+      const result = await this.saveManager.cloudRequest('rpc/fw_set_lobby_ready', { lobby: true, body: {
         p_code: room.code, p_ready: !room.lobbyReady.has(room.player.id), p_revision: room.lobbyRevision,
       } });
       if (this.online !== room) return;
@@ -2074,6 +2076,10 @@ class FloatWarsApp {
     if (!isHost) return this.saveManager.getLobbyStatus(code);
     let result;
     if (lobby.cloudSettingsKey !== key) {
+      if (!(await this.accountManager.ensureLobbySession(this.lobbyManager.profile.nick, this.lobbyManager.profile.flag))) {
+        return { ok: false, error: 'Nie udało się potwierdzić sesji Lobby.' };
+      }
+      if (this.lobbyManager.getActiveLobby() !== lobby || lobby.code !== code) return { ok: false };
       result = await this.saveManager.hostLobby(lobby);
       if (!result.ok || lobby.code !== code) return result;
       if (result.data?.save_mode === saveMode) lobby.cloudSettingsKey = key;
@@ -2081,14 +2087,14 @@ class FloatWarsApp {
     const options = this.lobbyOptions(lobby);
     if (lobby.code === code && this.lobbyManager.getActiveLobby() === lobby && this.state === 'lobby' &&
         this.online?.lobbyOptionsKey !== this.lobbyOptionsKey(options)) {
-      return this.saveManager.cloudRequest('rpc/fw_set_lobby_options', { body: { p_code: code, p_options: options } });
+      return this.saveManager.cloudRequest('rpc/fw_set_lobby_options', { lobby: true, body: { p_code: code, p_options: options } });
     }
     return result ?? this.saveManager.getLobbyStatus(code);
   }
 
   async pollCloudSaveLobby() {
     if (this.cloudLobbyBusy || this.cloudLobbyPolling || !this.saveManager.isCloudMode()) return;
-    if (!['lobby', 'countdown', 'running'].includes(this.state) || !this.accountManager.isLoggedIn()) return;
+    if (!['lobby', 'countdown', 'running'].includes(this.state)) return;
     const lobby = this.lobbyManager.getActiveLobby();
     if (!lobby || lobby.mode === 'solo') return;
 
@@ -2098,6 +2104,9 @@ class FloatWarsApp {
       const result = await this.ensureCloudSaveLobby(lobby);
       if (result.ok && !this.cloudLobbyBusy && lobby.code === code) {
         this.applyCloudLobbyStatus(lobby, result.data);
+      } else if (!result.ok && result.error && !this.online && this.state === 'lobby' && lobby.lastConnectionError !== result.error) {
+        lobby.lastConnectionError = result.error;
+        this.showOnlineProblem(result.error);
       }
     } catch (error) {
       console.warn('Nie udało się odświeżyć Lobby.', error);
@@ -2110,7 +2119,7 @@ class FloatWarsApp {
     if (!this.saveManager.isCloudMode()) return;
     try {
       const room = JSON.parse(sessionStorage.getItem(ONLINE_ROOM_SESSION_KEY) ?? 'null');
-      if (!room || room.userId !== this.accountManager.getSession()?.userId) return;
+      if (!room || room.userId !== this.accountManager.getLobbyClientId()) return;
       const deadline = performance.now() + RECONNECT_TIMEOUT_MS;
       do {
         const result = await this.saveManager.joinLobby(room.code, AbortSignal.timeout(4000));
@@ -2152,7 +2161,7 @@ class FloatWarsApp {
       const { nick, flag } = this.lobbyManager.profile;
       const room = new OnlineClient({
         code: data.code,
-        hostId: data.host_id,
+        hostId: data.hostClientId ?? data.host_id,
         player: { id: localId, nick, flag: flag?.image ? null : flag },
         accountManager: this.accountManager,
         onPresence: (presence) => {
@@ -2195,7 +2204,7 @@ class FloatWarsApp {
     } else {
       this.online.roster = data.players;
     }
-    this.online.lobbyReady = new Set(data.settings?.fwReady ?? []);
+    this.online.lobbyReady = new Set(data.settings?.fwReady ?? data.players.filter((player) => player.ready).map(({ id }) => id));
     this.online.lobbyRevision = data.settings?.fwRevision ?? 0;
     this.online.lobbyOptionsKey = this.lobbyOptionsKey(data.settings?.fwOptions);
     this.online.saveMode = data.save_mode;
@@ -2214,7 +2223,7 @@ class FloatWarsApp {
     try {
       room.loadingProfileFlags = true;
       const { ok, data } = versions.some(([, version]) => version)
-        ? await this.accountManager.profileRpc('fw_lobby_flags', { p_code: room.code })
+        ? await this.saveManager.cloudRequest('rpc/fw_lobby_flags', { lobby: true, body: { p_code: room.code } })
         : { ok: true, data: [] };
       if (!ok || this.online !== room || !Array.isArray(data) || revision !== room.profileFlagsRevision) return;
       room.profileFlags = new Map(data.map(({ id, flag }) => [id, normalizePlayerFlag(flag)]));
@@ -2404,12 +2413,11 @@ class FloatWarsApp {
 
   async startOnlineRoom(lobby) {
     try {
-      if (!this.accountManager.isLoggedIn()) return this.showOnlineProblem('Zaloguj się, aby rozpocząć mecz online.');
       if (!lobby.isHost) return;
       const room = this.online;
-      if (!room?.connected || room.code !== lobby.code || !room.presence.has(room.hostId)) {
+      if (!room?.isHost || room.code !== lobby.code) {
         this.pollCloudSaveLobby();
-        return this.showOnlineProblem('Poczekaj na połączenie z pokojem Realtime.');
+        return this.showOnlineProblem('Poczekaj na potwierdzenie pokoju przez serwer.');
       }
       if (!this.canStartCloudLobby(lobby, room)) return this.showOnlineProblem('Poczekaj na gotowość wszystkich graczy i zapis ustawień.');
       const resume = room.resume;
@@ -2417,21 +2425,20 @@ class FloatWarsApp {
       if (this.online !== room || !this.canStartCloudLobby(lobby, room)) return;
       const roster = resume
         ? resume.playerIds.map((id) => room.roster.find((player) => player.id === id))
-        : room.roster.filter((player) => room.presence.has(player.id))
-          .sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId));
-      if (resume && roster.some((player) => !player || !room.presence.has(player.id))) {
+        : [...room.roster].sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId));
+      if (resume && roster.some((player) => !player)) {
         return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
       }
       if (roster.length < 2) return this.showOnlineProblem('Poczekaj, aż drugi gracz dołączy do pokoju.');
-      const profilePhotoSnapshot = !resume && roster.every(({ id }) =>
-        [...room.presence.get(id).values()].every(({ profilePhotoSnapshot }) => profilePhotoSnapshot === true));
+      const profilePhotoSnapshot = !resume;
       const players = roster.map(({ id, nick }) => {
-        const visibleFlag = normalizePlayerFlag(room.presence.get(id).values().next().value?.flag);
-        return { id, nick, flag: visibleFlag?.image ? null : visibleFlag };
+        const visibleFlag = normalizePlayerFlag(room.profileFlags?.get(id) ?? room.presence.get(id)?.values().next().value?.flag);
+        return { id, clientId: id, nick, flag: visibleFlag?.image ? null : visibleFlag };
       });
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
       const started = room.start({
         matchId: crypto.randomUUID(),
+        hostClientId: room.hostClientId,
         mapId: resume?.mapId ?? lobby.mapId,
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
         ...(!resume && { atlasSource: this.baseMapData.atlasSource }),
@@ -2443,7 +2450,7 @@ class FloatWarsApp {
       this.renderLobbyReadiness(lobby);
       await started;
     } catch (error) {
-      console.warn('Nie udało się rozpocząć meczu online.', error);
+      console.error('Nie udało się rozpocząć meczu online.', error);
       this.showOnlineProblem(error.message || 'Nie udało się rozpocząć meczu online.');
     } finally {
       if (this.state === 'lobby') this.renderLobbyReadiness(lobby);
@@ -2555,13 +2562,14 @@ class FloatWarsApp {
     try {
       if (this.lobbyManager.getActiveLobby() !== lobby || data?.code !== lobby.code) return;
       if (!['lobby', 'countdown', 'running'].includes(this.state)) return;
-      const localId = this.accountManager.getSession()?.userId;
+      const localId = this.accountManager.getLobbyClientId();
       if (!localId || !Array.isArray(data.players) || !data.players.some((player) => player.id === localId)) return;
       const version = data.settings?.fwStateVersion ?? 0;
       if (version < (lobby.cloudReadyVersion ?? 0)) return;
       lobby.cloudReadyVersion = version;
       this.cloudSaveRoomCode = data.code;
-      lobby.isHost = localId === data.host_id;
+      lobby.hostClientId = data.hostClientId ?? data.host_id;
+      lobby.isHost = localId === lobby.hostClientId;
       if (data.status === 'running') {
         lobby.cloudSettingsKey = `${data.code}:${data.save_mode}:${data.max_players}`;
       }
@@ -3845,6 +3853,9 @@ class FloatWarsApp {
       const submit = this.joinCodeForm.querySelector('button[type="submit"]');
       try {
         if (submit) submit.disabled = true;
+        if (!(await this.accountManager.ensureLobbySession(this.lobbyManager.profile.nick, this.lobbyManager.profile.flag))) {
+          throw new Error('Nie udało się potwierdzić sesji Lobby.');
+        }
         const result = await this.saveManager.joinLobby(code);
         if (!result.ok) {
           if (this.joinCodeError) {
@@ -3857,9 +3868,9 @@ class FloatWarsApp {
           mode: 'join', code, visibility: 'private', cloudStatus: result.data,
           mapId: result.data.settings?.mapId,
         });
-      } catch {
+      } catch (error) {
         if (this.joinCodeError) {
-          this.joinCodeError.textContent = 'Nie udało się dołączyć do pokoju.';
+          this.joinCodeError.textContent = error.message || 'Nie udało się dołączyć do pokoju.';
           this.joinCodeError.hidden = false;
         }
       } finally {

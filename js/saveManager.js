@@ -286,9 +286,9 @@ export class SaveManager {
     return clean || '__guest__';
   }
 
-  async cloudRequest(path, { method = 'POST', body, prefer, ownerKey, signal } = {}) {
+  async cloudRequest(path, { method = 'POST', body, prefer, ownerKey, signal, lobby = false } = {}) {
     try {
-      const session = await this.accountManager?.getCloudSession();
+      const session = await (lobby ? this.accountManager?.getLobbySession() : this.accountManager?.getCloudSession());
       if (!session || (ownerKey && session.loginKey !== ownerKey)) {
         return { ok: false, error: 'Zaloguj się na konto w chmurze.' };
       }
@@ -324,6 +324,7 @@ export class SaveManager {
 
   hostLobby(lobby) {
     return this.cloudRequest('rpc/fw_host_lobby', {
+      lobby: true,
       body: {
         p_code: lobby.code,
         p_save_mode: lobby.settings.saveMode === 'host' ? 'host' : 'vote',
@@ -333,7 +334,7 @@ export class SaveManager {
   }
 
   joinLobby(code, signal) {
-    return this.cloudRequest('rpc/fw_join_lobby', { body: { p_code: code }, signal });
+    return this.cloudRequest('rpc/fw_join_lobby', { lobby: true, body: { p_code: code }, signal });
   }
 
   openSavedLobby(saveId) {
@@ -341,15 +342,15 @@ export class SaveManager {
   }
 
   getSavedLobbyCheckpoint(code, signal) {
-    return this.cloudRequest('rpc/fw_saved_lobby_checkpoint', { body: { p_code: code }, signal });
+    return this.cloudRequest('rpc/fw_saved_lobby_checkpoint', { lobby: true, body: { p_code: code }, signal });
   }
 
   leaveLobby(code) {
-    return this.cloudRequest('rpc/fw_leave_lobby', { body: { p_code: code } });
+    return this.cloudRequest('rpc/fw_leave_lobby', { lobby: true, body: { p_code: code } });
   }
 
   getLobbyStatus(code) {
-    return this.cloudRequest('rpc/fw_lobby_status', { body: { p_code: code } });
+    return this.cloudRequest('rpc/fw_lobby_status', { lobby: true, body: { p_code: code } });
   }
 
   toCloudSave(record) {
@@ -375,7 +376,7 @@ export class SaveManager {
   }
 
   castLobbySaveVote(code, voteId, approve) {
-    return this.cloudRequest('rpc/fw_cast_save_vote', {
+    return this.cloudRequest('rpc/fw_cast_save_vote', { lobby: true,
       body: { p_code: code, p_vote_id: voteId, p_approve: approve },
     });
   }
