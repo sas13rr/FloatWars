@@ -5243,3 +5243,69 @@ body.admin-page {
   .fw-army-percent, .fw-ratio-label { min-width: 0; }
   .fw-army-preview { min-width: 0; padding: 1px 3px; font-size: .62rem; }
 }
+
+.online-vote-dialog {
+  box-sizing: border-box;
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  overflow: auto;
+}
+
+.online-vote-dialog::backdrop {
+  background: rgb(5 10 23 / 72%);
+}
+
+.online-vote-clock,
+.online-vote-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.online-vote-clock {
+  margin-block: 14px;
+}
+
+.online-vote-clock progress {
+  flex: 1;
+  min-width: 0;
+  accent-color: #51ddfd;
+}
+
+.online-vote-actions {
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.online-vote-actions button {
+  flex: 1 1 105px;
+  min-height: 36px;
+}
+
+.online-control-cooldowns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.online-control-cooldowns span:not([hidden]) {
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: #ffe4a8;
+  background: #182038;
+}
+
+.online-control-cooldowns span:first-child:not([hidden])::before {
+  content: "Pauza ";
+}
+
+.online-control-cooldowns span:last-child:not([hidden])::before {
+  content: "Tempo ";
+}
+
+.online-vote-dialog:not([open]) {
+  display: none;
+}

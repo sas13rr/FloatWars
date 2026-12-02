@@ -991,6 +991,32 @@ export class NavalManager {
     }
   }
 
+  rerouteTransportReturn(sim, transport, owner) {
+    const { grid } = sim.mapData;
+    const home = transport.points[0];
+    const { width, height } = sim;
+    if (LANDING_NEIGHBORS.some(([dx, dy]) => {
+      const x = home.x + dx;
+      const y = home.y + dy;
+      return x >= 0 && x < width && y >= 0 && y < height && sim.ownerGrid[y * width + x] === owner.id;
+    })) return true;
+
+    const water = findNearestWaterCell(grid, width, height, transport.x, transport.y, 2);
+    if (!water) return false;
+    const waterMap = getLandingWaterMap(grid, width, height);
+    const { departures, accessibleBasins } = collectLandingDepartures(sim, owner, waterMap);
+    const target = water.y * width + water.x;
+    if (!accessibleBasins.has(waterMap.basins[target])) return false;
+    const route = findLandingWaterPath(waterMap, departures, { ...water, waters: [target] });
+    if (!route) return false;
+    transport.points = route.points;
+    const { cumLens, totalLen } = buildPolylineMetrics(route.points);
+    transport.cumLens = cumLens;
+    transport.totalLen = totalLen;
+    transport.distance = totalLen;
+    return true;
+  }
+
   completeTransportReturn(sim, tr) {
     const owner = sim.factions.get(tr.ownerId);
     const ratio = Number.isFinite(tr.refundRatio) ? tr.refundRatio : NAVAL_CANCEL_REFUND_RATIO;
@@ -1306,6 +1332,15 @@ export class NavalManager {
       if (this.returnTransportIfAllied(sim, tr)) continue;
 
       if (isTransportRetreating(tr)) {
+        try {
+          if (!this.rerouteTransportReturn(sim, tr, owner)) {
+            this.transports.splice(i, 1);
+            this.completeTransportReturn(sim, tr);
+            continue;
+          }
+        } catch (error) {
+          console.error('Nie udało się przeliczyć trasy powrotnej desantu.', error);
+        }
         tr.distance -= tr.speed * movementDt;
         if (tr.distance <= 0) {
           this.transports.splice(i, 1);

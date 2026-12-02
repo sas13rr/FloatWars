@@ -1,3 +1,4 @@
+import { resolveOnlineLandings } from './onlineLanding.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import {
   RES_INCOME,
@@ -160,6 +161,7 @@ const TERRAIN_COMBAT = Object.freeze({
 const MAX_FRONT_MOMENTUM = 3.8;
 const MAX_FRONT_VISITS_PER_TICK = 96;
 const MAX_FRONT_CAPTURES_PER_TICK = 64;
+const MAX_DEFERRED_FRONT_CELLS = 8;
 
 function getFrontMomentum(troops, attackPower, defender, defensePower) {
   const defense = defender ? Math.max(40, defender.soldiers * defensePower) : 150;
@@ -578,13 +580,17 @@ class FrontierMinHeap {
     return this.items.length;
   }
 
+  static precedes(a, b) {
+    return a.score < b.score || (a.score === b.score && a.idx < b.idx);
+  }
+
   push(node) {
     const arr = this.items;
     arr.push(node);
     let i = arr.length - 1;
     while (i > 0) {
       const parent = (i - 1) >> 1;
-      if (arr[parent].score <= arr[i].score) break;
+      if (!FrontierMinHeap.precedes(arr[i], arr[parent])) break;
       const tmp = arr[parent];
       arr[parent] = arr[i];
       arr[i] = tmp;
@@ -605,8 +611,8 @@ class FrontierMinHeap {
         const l = i * 2 + 1;
         const r = l + 1;
         let smallest = i;
-        if (l < len && arr[l].score < arr[smallest].score) smallest = l;
-        if (r < len && arr[r].score < arr[smallest].score) smallest = r;
+        if (l < len && FrontierMinHeap.precedes(arr[l], arr[smallest])) smallest = l;
+        if (r < len && FrontierMinHeap.precedes(arr[r], arr[smallest])) smallest = r;
         if (smallest === i) break;
         const tmp = arr[i];
         arr[i] = arr[smallest];
@@ -763,6 +769,7 @@ export class GameSimulation {
       seed = DEFAULT_MATCH_SEED,
       randomizeGarrisons = false,
       onlinePlayers = [],
+      landingPicks = null,
     } = options;
 
     this.active = false;
@@ -899,7 +906,7 @@ export class GameSimulation {
       const gColor = GARRISON_FACTION_CONFIG.color;
       const homeRadius = Math.max(
         13,
-        Math.min(17, Math.round(cap.spawnBlockedRadius || this.mapData.config?.spawnBlockedRadius || 14))
+        Math.min(22, Math.round(cap.spawnBlockedRadius || this.mapData.config?.spawnBlockedRadius || 14))
       );
       const gx = Math.round(cap.x);
       const gy = Math.round(cap.y);
@@ -954,7 +961,10 @@ export class GameSimulation {
     this.activeNationCapitalIds = new Set();
 
     // 3. Punkt startowy gracza (pełny, zwarty okrąg na zwykłym wolnym lądzie)
-    let resolvedSpawn = spawnPoint;
+    const landingSpawns = landingPicks && onlinePlayers.length
+      ? resolveOnlineLandings(this.mapData, onlinePlayers, landingPicks, this.rng)
+      : null;
+    let resolvedSpawn = landingSpawns?.[0] ?? spawnPoint;
     if (
       !resolvedSpawn ||
       !validateSpawnPoint(resolvedSpawn.x, resolvedSpawn.y, this.mapData).valid ||
@@ -985,7 +995,7 @@ export class GameSimulation {
       const { nick, flag } = onlinePlayers[i];
       const id = i + 1;
       const color = pickAutoPlayerColor(nick);
-      const spawn = this.findSafeRandomSpawn();
+      const spawn = landingSpawns?.[i] ?? this.findSafeRandomSpawn();
       if (!spawn) throw new Error('Nie znaleziono miejsca startowego dla wszystkich graczy.');
       const faction = this.createFactionRecord({
         id, type: 'player', name: nick, colorHex: color.hex,
@@ -2110,7 +2120,7 @@ export class GameSimulation {
         if (owner[startIdx] !== victimId || visited.has(startIdx)) continue;
 
         const queue = [startIdx];
-        visited.add(startIdx);
+        const discovered = new Set(queue);
         let head = 0;
         let tooLarge = false;
         let validSurround = true;
@@ -2125,13 +2135,22 @@ export class GameSimulation {
           for (let d = 0; d < 4; d += 1) {
             const nx = cx + CARDINAL_DX[d];
             const ny = cy + CARDINAL_DY[d];
-            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
+              validSurround = false;
+              continue;
+            }
             const nIdx = ny * w + nx;
-            if (grid[nIdx] === TERRAIN.WATER) continue;
+            if (grid[nIdx] === TERRAIN.WATER) {
+              validSurround = false;
+              continue;
+            }
             const nOwner = owner[nIdx];
             if (nOwner === victimId) {
-              if (!visited.has(nIdx)) {
-                visited.add(nIdx);
+              if (discovered.has(nIdx)) continue;
+              if (visited.has(nIdx)) {
+                tooLarge = true;
+              } else {
+                discovered.add(nIdx);
                 queue.push(nIdx);
                 if (queue.length >= MAX_ENCLAVE_SIZE) {
                   tooLarge = true;
@@ -2149,12 +2168,13 @@ export class GameSimulation {
           if (tooLarge || popBudget <= 0) break;
         }
 
-        if (!tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length < MAX_ENCLAVE_SIZE) {
+        for (const idx of discovered) visited.add(idx);
+        if (head === queue.length && !tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length < MAX_ENCLAVE_SIZE) {
           if (this.diplomacy.isAllied(surrounderId, victimId, this.elapsedSeconds)) continue;
           const conqueror = this.factions.get(surrounderId);
           if (!conqueror || conqueror.tileCount <= 0 || conqueror.type === 'resource_guard') continue;
           const compSet = new Set(queue);
-          if (this.factionHasBuildingInPixels(victim, compSet) || queue.some((idx) => this.mines.has(idx))) continue;
+          if (this.factionHasBuildingInPixels(victim, compSet) || queue.some((idx) => this.mines.has(idx) || TERRAIN_COMBAT[grid[idx]])) continue;
 
           let lastX = 0;
           let lastY = 0;
@@ -3469,10 +3489,8 @@ export class GameSimulation {
     if (attacker) {
       attacker.activeAttackCount = Math.max(0, attacker.activeAttackCount - 1);
       if (refunded > 0) {
-        attacker.soldiers = Math.min(
-          Math.max(attacker.maxSoldiers, attacker.soldiers + refunded),
-          attacker.soldiers + refunded
-        );
+        attacker.soldiers += refunded;
+        attacker.troops = attacker.soldiers;
       }
       if (attacker.id === PLAYER_ID && lost >= 10) {
         this.pushFloatingText(frontCenter.x, frontCenter.y, `-${formatTroops(lost)} odwrót`, '#fca5a5');
@@ -5396,6 +5414,7 @@ export class GameSimulation {
 
       let safety = 0;
       let captured = 0;
+      let deferred;
       while (budget >= 1 && attack.frontier.length > 0 && attack.troopsRemaining >= 3 &&
              safety < MAX_FRONT_VISITS_PER_TICK && captured < captureLimit) {
         safety += 1;
@@ -5428,12 +5447,13 @@ export class GameSimulation {
         let speedCost = 1 / (terrainCombat?.speed ?? 1);
         if (fortInfo?.source) speedCost *= fortInfo.mult > 1 ? fortInfo.slowMult : 1.16;
 
-        // Natarcie musi uzbierać pełny koszt wejścia na trudny teren.
+        // Front może ruszyć po tańszym odcinku, a trudny teren zachowuje swoją kolejność.
         if (budget < speedCost) {
-          attack.frontier.push(node);
+          (deferred ??= []).push(node);
           attack.inFrontier.add(idx);
           this.addFrontPixel(attack, idx);
-          break;
+          if (deferred.length >= MAX_DEFERRED_FRONT_CELLS) break;
+          continue;
         }
 
         if (this.detonateMineAt(idx, attack.attackerId)) {
@@ -5524,6 +5544,7 @@ export class GameSimulation {
         // Automatyczne domykanie 1-pikselowych dziur otoczonych z 3–4 stron atakującym
         this.closeEnclosedHolesAround(x, y, attack, attacker, troopCost);
       }
+      if (deferred) for (const node of deferred) attack.frontier.push(node);
       attack.stepCarry = Math.min(MAX_FRONT_CAPTURES_PER_TICK, budget);
 
       // Podbój mógł w międzyczasie usunąć z listy ataki pokonanej frakcji.

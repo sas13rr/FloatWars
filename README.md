@@ -1,6 +1,6 @@
-# FloatWars · Beta 1.7.3
+# FloatWars · Beta 1.8
 
-![Wersja Beta 1.7.3](https://img.shields.io/badge/wersja-Beta%201.7.3-e8aa3b)
+![Wersja Beta 1.8](https://img.shields.io/badge/wersja-Beta%201.8-e8aa3b)
 ![Sterowanie na komputerze i telefonie](https://img.shields.io/badge/sterowanie-komputer%20%2F%20telefon-3178c6)
 [![Wdrożenie GitHub Pages](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml/badge.svg)](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml)
 
@@ -16,11 +16,11 @@ Beta 1.1.1 losuje zestaw garnizonów z rzeczywistych punktów na mapie. Każde z
 
 Beta 1.3 dodaje profil gracza ze zmianą nicku, flagi ze zdjęć i aktualizację flag na żywo w Lobby, HUD i na mapie.
 
-Beta 1.4 dodaje nicki GośćXXX, wspólny modal profilu i konta, handel lotniczy oraz większy Świat (Wielki) z 54–96 stolicami na mecz.
+Beta 1.4 dodaje nicki GośćXXX, wspólny modal profilu i konta, handel lotniczy oraz większy Świat (Wielki).
 
 Beta 1.5 wstrzymuje handel między walczącymi krajami, ustawia dominację na 85% lądu, zachowuje pełne odliczanie w Multiplayerze i daje graczom 11% premii do regeneracji żołnierzy.
 
-Beta 1.7.3 odsłania więcej mapy na telefonach. Kopalnie i ropa mają własną obronę i kartę ataku, a złoża oraz zdobyte stolice uruchamiają premie po integracji.
+Beta 1.8 dodaje wspólne lądowanie oraz głosowania nad pauzą i prędkością w Multiplayer. Mapy są większe, stolice losowane z katalogów geograficznych, a front domyka małe otoczone enklawy.
 
 **[▶️ Zagraj teraz](https://sas13rr.github.io/FloatWars/)**
 

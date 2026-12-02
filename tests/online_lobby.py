@@ -2,6 +2,7 @@
 VITE_SUPABASE_ANON_KEY=sb_publishable_test, then run with Python Playwright."""
 import json
 import os
+import time
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -27,6 +28,8 @@ class LobbyBackend:
         self.nicks = {HOST: "Gość482", GUEST: "Gracz"}
         self.host_socket = None
         self.track_received = False
+        self.landing = None
+        self.control = dict(speed="normal", paused=False, revision=0, cooldowns={}, vote=None)
 
     def lobby_changed(self, reset=False):
         settings = self.room["settings"]
@@ -38,6 +41,13 @@ class LobbyBackend:
             self.send(*self.host_socket, "broadcast", {
                 "event": "fw_online_v1",
                 "payload": {"kind": "lobby_status", "body": {"code": self.room["code"]}},
+            })
+
+    def match_changed(self):
+        if self.host_socket:
+            self.send(*self.host_socket, "broadcast", {
+                "event": "fw_online_v1",
+                "payload": {"kind": "state_changed", "body": {"matchId": self.manifest["matchId"]}},
             })
 
     def rpc(self, route, user):
@@ -89,6 +99,9 @@ class LobbyBackend:
         route.fulfill(status=200, json=result, headers=CORS)
 
     def online_request(self, user, kind, body):
+        now = int(time.time() * 1000)
+        if self.landing and self.landing["endsAt"] and now >= self.landing["endsAt"]:
+            self.landing["closed"] = True
         if kind == "start":
             self.start_requests.append(user)
             assert user == HOST
@@ -98,19 +111,61 @@ class LobbyBackend:
             assert [(p["id"], p["clientId"]) for p in body["players"]] == [(p, p) for p in roster]
             self.room["status"] = "running"
             self.manifest = body
+            assert body["landing"] is True and body["rulesVersion"] == 18
+            self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
             return {"status": "running"}
         if kind == "sync":
             return dict(
                 status=self.room["status"], manifest=self.manifest,
                 tick=self.frames[-1]["tick"] if self.frames else 0,
-                ready=self.hashes, control=dict(speed="normal", paused=False, revision=0),
+                ready=self.hashes, landing=self.landing, serverNow=now,
+                control={**self.control, "paused": self.control["paused"] or bool(self.control["vote"])},
                 frames=[frame for frame in self.frames if frame["from"] >= body["tick"]],
             )
+        if kind == "landing_loaded":
+            self.landing["loaded"][user] = True
+            if len(self.landing["loaded"]) == len(self.manifest["players"]) and not self.landing["endsAt"]:
+                self.landing["endsAt"] = now + 18000
+                self.match_changed()
+            return dict(landing=self.landing, serverNow=now)
+        if kind == "landing_pick":
+            assert not self.landing["closed"] and self.landing["endsAt"]
+            self.landing["picks"][user] = {"x": body["x"], "y": body["y"]}
+            self.match_changed()
+            return dict(landing=self.landing, serverNow=now)
+        if kind == "vote_start":
+            kind = body["type"]
+            assert not self.control["vote"] and self.control["cooldowns"].get(kind, 0) <= now
+            self.control["revision"] += 1
+            self.control["cooldowns"][kind] = now + 120000
+            self.control["vote"] = dict(id=self.control["revision"], type=kind, ballots={},
+                target=body.get("target") if kind == "speed" else not self.control["paused"],
+                endsAt=now + 15000, total=len(self.hashes))
+            self.match_changed()
+            return {}
+        if kind == "vote_cast":
+            vote = self.control["vote"]
+            assert vote and vote["id"] == body["voteId"]
+            vote["ballots"][user] = body["yes"]
+            majority = vote["total"] // 2 + 1
+            yes = sum(vote["ballots"].values())
+            rejected = len(vote["ballots"]) - yes > vote["total"] - majority
+            if yes >= majority or rejected:
+                self.control["vote"] = None
+                self.control["voteResult"] = dict(id=vote["id"], passed=not rejected)
+                if not rejected:
+                    self.control["speed" if vote["type"] == "speed" else "paused"] = vote["target"]
+            self.control["revision"] += 1
+            self.match_changed()
+            return {}
         if kind == "ready":
+            assert self.landing["closed"]
             self.hashes[user] = body["hash"]
         if kind == "frame":
             assert user == HOST
+            if self.control["paused"] or self.control["vote"] or not self.landing["closed"]:
+                return None
             frame = dict(body, commands=[])
             self.frames.append(frame)
             return frame
@@ -141,7 +196,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.7.2')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.8')")
     nick = "Gość482" if user == HOST else "Gość483"
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -194,6 +249,69 @@ def assert_match_runs(pages):
         expect(page.locator("#skip-countdown-btn")).to_be_hidden()
 
 
+def assert_landing(pages, backend):
+    for page in pages:
+        page.wait_for_function("__floatWars.state === 'countdown' && __floatWars.online.landing.endsAt")
+        expect(page.locator("#countdown-prompt")).to_have_text("Wybierz lądowanie • Start za")
+        expect(page.locator("#skip-countdown-btn")).to_be_hidden()
+        assert page.evaluate("window.started === 0 && __floatWars.online.tick === 0")
+    assert 0 < backend.landing["endsAt"] - int(time.time() * 1000) <= 18000
+
+
+def pick_on_map(page, previous=None):
+    point = page.evaluate("""async previous => {
+      const { validateOnlineLanding } = await import('/js/onlineLanding.js');
+      const app = __floatWars;
+      for (let sy = 110; sy < 790; sy += 8) for (let sx = 14; sx < 344; sx += 8) {
+        if (document.elementFromPoint(sx, sy) !== app.canvas) continue;
+        const local = app.getCanvasLocalCoords(sx, sy);
+        const world = app.camera.screenToWorld(local.x, local.y);
+        const point = { x: Math.floor(world.x), y: Math.floor(world.y) };
+        if (previous && Math.hypot(previous.x - point.x, previous.y - point.y) < 23) continue;
+        if (!validateOnlineLanding(app.currentMapData, point)) return { ...point, sx, sy };
+      }
+      throw new Error('Nie znaleziono widocznego miejsca lądowania.');
+    }""", previous)
+    page.mouse.click(point["sx"], point["sy"])
+    page.wait_for_function("""point => {
+      const room = __floatWars.online;
+      const seen = room.landing.picks[room.player.id];
+      return seen?.x === point.x && seen.y === point.y;
+    }""", arg=point)
+    return point
+
+
+def assert_votes(host, player, backend):
+    player.locator("#hud-speed-inc").click()
+    for page in (host, player):
+        expect(page.locator("#online-vote-dialog")).to_be_visible()
+        expect(page.locator("#online-vote-title")).to_contain_text("2×")
+        bounds = page.locator("#online-vote-dialog").bounding_box()
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 360
+    frame_count = len(backend.frames)
+    player.locator("#online-vote-yes").click()
+    expect(host.locator("#online-vote-count")).to_contain_text("Tak 1")
+    assert len(backend.frames) == frame_count
+    host.locator("#online-vote-yes").click()
+    for page in (host, player):
+        expect(page.locator("#online-vote-dialog")).to_be_hidden()
+        expect(page.locator("#hud-speed-badge")).to_have_text("2×")
+        expect(page.locator("#online-speed-cooldown")).to_contain_text("⏳")
+    player.locator("#hud-pause-btn").click()
+    for page in (host, player):
+        expect(page.locator("#online-vote-title")).to_have_text("Wstrzymać grę?")
+    host.locator("#online-vote-yes").click()
+    player.locator("#online-vote-yes").click()
+    for page in (host, player):
+        expect(page.locator("#online-vote-dialog")).to_be_hidden()
+        expect(page.locator("#hud-pause-btn")).to_contain_text("Wznów")
+        expect(page.locator("#online-pause-cooldown")).to_contain_text("⏳")
+    host.locator("#hud-pause-btn").click()
+    expect(host.locator("#online-vote-dialog")).to_be_hidden()
+    assert backend.control["paused"]
+    print("PASS: głosowania zainicjowane przez gracza, jednomyślność, zamrożenie ticków i osobne cooldowny.")
+
+
 def test_online_lobby(browser):
     errors = []
     backend = LobbyBackend()
@@ -222,7 +340,15 @@ def test_online_lobby(browser):
     expect(start).to_be_enabled()
     assert_initialization_once((host, player))
     start.click()
+    assert_landing((host, player), backend)
+    first = pick_on_map(host)
+    picked = pick_on_map(host, first)
+    player.wait_for_function("point => __floatWars.onlineSpawnMarkers?.some(m => m.x === point.x && m.y === point.y)", arg=picked)
+    assert backend.landing["picks"] == {HOST: {"x": picked["x"], "y": picked["y"]}}
+    backend.landing["endsAt"] = int(time.time() * 1000) - 1
     assert_match_runs((host, player))
+    assert host.evaluate("point => __floatWars.simulation.ownerGrid[point.y * __floatWars.simulation.width + point.x] === 1", picked)
+    assert_votes(host, player, backend)
     assert backend.start_requests == [HOST]
     assert backend.hashes[HOST] == backend.hashes[GUEST]
     assert backend.track_received
@@ -243,6 +369,8 @@ def test_single_host(browser):
     expect(start).to_be_enabled()
     assert_initialization_once((host,))
     start.click()
+    assert_landing((host,), backend)
+    backend.landing["endsAt"] = int(time.time() * 1000) - 1
     assert_match_runs((host,))
     assert backend.start_requests == [HOST]
     assert not errors, errors

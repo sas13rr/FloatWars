@@ -1,15 +1,17 @@
+import { ONLINE_LANDING_SECONDS, validateOnlineLanding } from './onlineLanding.js';
+import { pickAutoPlayerColor } from './aiConfig.js';
 import { subscribeToOnlinePresence } from './onlinePresence.js';
 import {
   COUNTDOWN_SECONDS,
   DEFAULT_MAP_ID,
   MAPS_CONFIG,
-  WORLD_CAPITALS,
   generateRandomGarrisonCapitals,
+  getCapitalRange,
   getMapConfigById,
   LEGACY_LARGE_WORLD_SIZE,
   TERRAIN,
 } from './mapsConfig.js';
-import { formatCapitalsCountPl, getCapitalsInMap } from './geoMath.js';
+import { formatCapitalsCountPl } from './geoMath.js';
 import { MapEngine } from './mapEngine.js';
 import { Camera } from './camera.js';
 import { MapRenderer } from './renderer.js';
@@ -44,7 +46,7 @@ import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCount
 import { canBuildPort } from './techTree.js';
 import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
-import { OnlineClient, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles } from './onlineClient.js';
+import { OnlineClient, ONLINE_RULES_VERSION, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles } from './onlineClient.js';
 
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
@@ -175,6 +177,16 @@ class FloatWarsApp {
     this.hudMapName = document.getElementById('hud-map-name');
     this.hudMapMeta = document.getElementById('hud-map-meta');
     this.countdownBar = document.getElementById('countdown-bar');
+    this.countdownPrompt = document.getElementById('countdown-prompt');
+    this.onlineVoteDialog = document.getElementById('online-vote-dialog');
+    this.onlineVoteTitle = document.getElementById('online-vote-title');
+    this.onlineVoteTimer = document.getElementById('online-vote-timer');
+    this.onlineVoteTimerText = document.getElementById('online-vote-seconds');
+    this.onlineVoteCount = document.getElementById('online-vote-count');
+    this.onlineVoteYes = document.getElementById('online-vote-yes');
+    this.onlineVoteNo = document.getElementById('online-vote-no');
+    this.onlinePauseCooldown = document.getElementById('online-pause-cooldown');
+    this.onlineSpeedCooldown = document.getElementById('online-speed-cooldown');
     this.countdownSecondsEl = document.getElementById('countdown-seconds');
     this.countdownProgressEl = document.getElementById('countdown-progress');
     this.skipCountdownBtn = document.getElementById('skip-countdown-btn');
@@ -1035,8 +1047,7 @@ class FloatWarsApp {
     if (this.state !== 'running' || !this.simulation.active) return;
     if (this.activeSpeedVote) return;
     if (this.onlineMatch) {
-      if (!this.online?.isHost) return this.showOnlineProblem('Tylko Host może wstrzymać lub wznowić mecz.');
-      return this.online.setControl({ paused: !this.simulation.paused });
+      return this.proposeOnlineVote('pause');
     }
     this.simulation.togglePause();
     this.hud.sync(this.simulation, this.placementMode, true);
@@ -1081,7 +1092,6 @@ class FloatWarsApp {
     this.lobbyMapGrid.innerHTML = '';
 
     for (const mapCfg of MAPS_CONFIG) {
-      const capCount = getCapitalsInMap(WORLD_CAPITALS, mapCfg).length;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'map-card-btn';
@@ -1095,7 +1105,7 @@ class FloatWarsApp {
 
       const metaEl = document.createElement('span');
       metaEl.className = 'map-card-meta';
-      metaEl.textContent = `${mapCfg.width}×${mapCfg.height} · ${formatCapitalsCountPl(capCount)}`;
+      metaEl.textContent = `${mapCfg.width}×${mapCfg.height} · ${getCapitalRange(mapCfg, this.engine.atlasSource).join('–')} stolic`;
 
       btn.append(nameEl, metaEl);
       btn.addEventListener('click', () => {
@@ -1117,9 +1127,8 @@ class FloatWarsApp {
     });
 
     const cfg = getMapConfigById(this.selectedMapId);
-    const capCount = getCapitalsInMap(WORLD_CAPITALS, cfg).length;
     if (this.lobbyMapSummary) {
-      this.lobbyMapSummary.textContent = `${cfg.width} × ${cfg.height} · ${formatCapitalsCountPl(capCount)}`;
+      this.lobbyMapSummary.textContent = `${cfg.width} × ${cfg.height} · ${getCapitalRange(cfg, this.engine.atlasSource).join('–')} stolic`;
     }
   }
 
@@ -1166,7 +1175,7 @@ class FloatWarsApp {
     this.cancelSpeedVote();
     this.resetSimulationState();
     if (this.baseMapData) {
-      this.currentMapData = this.baseMapData;
+      this.currentMapData = this.previewMapData ?? this.baseMapData;
     }
     const lobby = this.lobbyManager.openLobby({
       ...options,
@@ -1546,11 +1555,12 @@ class FloatWarsApp {
   }
 
   canSkipCountdown() {
-    return this.state === 'countdown' && !this.onlineMatch &&
+    return this.state === 'countdown' && !this.onlineMatch && !this.onlineLanding &&
       this.lobbyManager.getActiveLobby()?.mode === 'solo';
   }
 
   startCountdownPhase() {
+    if (this.countdownPrompt) this.countdownPrompt.textContent = 'Wybierz punkt startowy na mapie • Start za';
     if (!this.isMapLoaded(this.selectedMapId)) {
       const mapId = this.selectedMapId;
       if (this.pendingCountdownMap === mapId) return;
@@ -1701,14 +1711,14 @@ class FloatWarsApp {
         if (this.escSpeedVoteHint) {
           this.escSpeedVoteHint.hidden = !isLobby;
           this.escSpeedVoteHint.textContent = this.onlineMatch
-            ? 'Prędkość i pauzę meczu online ustala Host.'
+            ? 'Każdy gracz może rozpocząć głosowanie. O wyniku decyduje większość.'
             : 'Zmiana prędkości w Lobby wymaga większości głosów (>50%, automatyczna pauza 15s, cooldown 120s).';
         }
         for (const btn of this.escSpeedButtons) {
           const sid = btn.getAttribute('data-speed') || 'normal';
           const isCurrent = sid === activeSpeedCfg.id;
           btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-          /** @type {HTMLButtonElement} */ (btn).disabled = isCurrent || guestOnline;
+          /** @type {HTMLButtonElement} */ (btn).disabled = isCurrent;
         }
         if (this.escSpeedFeedback) {
           const cdLeft = Math.ceil(this.speedVoteCooldownUntil - this.animTimeSec);
@@ -1773,7 +1783,7 @@ class FloatWarsApp {
     this.cancelSpeedVote();
     this.resetSimulationState();
     if (this.baseMapData) {
-      this.currentMapData = this.baseMapData;
+      this.currentMapData = this.previewMapData ?? this.baseMapData;
     }
     this.playerSpawn = null;
     if (!this.lobbyManager.getActiveLobby()) {
@@ -1793,7 +1803,7 @@ class FloatWarsApp {
     this.closeEscapeModal();
     this.resetSimulationState();
     if (this.baseMapData) {
-      this.currentMapData = this.baseMapData;
+      this.currentMapData = this.previewMapData ?? this.baseMapData;
     }
     this.playerSpawn = null;
     this.renderAccountState();
@@ -2202,6 +2212,7 @@ class FloatWarsApp {
           }
         },
         onLobbyStatus: () => this.pollCloudSaveLobby(),
+        onLanding: (manifest) => this.prepareOnlineLanding(room, lobby, manifest),
         onStart: (manifest, playerId) => this.loadOnlineMatch(room, lobby, manifest, playerId),
         onClock: () => this.stepOnlineRoom(room),
         onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
@@ -2218,9 +2229,10 @@ class FloatWarsApp {
           for (const button of this.escSpeedButtons) {
             const selected = button.dataset.speed === config.id;
             button.setAttribute('aria-pressed', String(selected));
-            button.disabled = !room.isHost || selected;
+            button.disabled = selected;
           }
           this.hud.sync(this.simulation, this.placementMode, true);
+          this.updateOnlineVoteUI(room);
           this.updateReadoutPrompt();
           this.needsRender = true;
         },
@@ -2467,9 +2479,10 @@ class FloatWarsApp {
       const started = room.start({
         matchId: crypto.randomUUID(),
         hostClientId: room.hostClientId,
+        rulesVersion: ONLINE_RULES_VERSION,
         mapId: resume?.mapId ?? lobby.mapId,
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
-        ...(!resume && { atlasSource: this.baseMapData.atlasSource }),
+        ...(!resume && { atlasSource: this.baseMapData.atlasSource, landing: true }),
         settings: { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled },
         players,
         ...(profilePhotoSnapshot && { profilePhotoSnapshot }),
@@ -2485,8 +2498,118 @@ class FloatWarsApp {
     }
   }
 
+  async prepareOnlineLanding(room, lobby, manifest) {
+    if (this.online !== room || !['lobby', 'countdown'].includes(this.state) ||
+        this.lobbyManager.getActiveLobby() !== lobby) throw new Error('Zamknięto lobby przed lądowaniem.');
+    lobby.mapId = manifest.mapId;
+    Object.assign(lobby.settings, manifest.settings);
+    if (!this.isMapLoaded(manifest.mapId, null, manifest.atlasSource)) {
+      await this.loadMap(manifest.mapId, true, null, manifest.atlasSource);
+    }
+    if (this.online !== room || room.closed || !this.isMapLoaded(manifest.mapId, null, manifest.atlasSource)) {
+      throw new Error('Nie udało się wczytać mapy lądowania.');
+    }
+    this.prepareRandomizedMatchMap(manifest.seed, manifest.players.length);
+    this.closeEscapeModal();
+    this.onlineLanding = true;
+    this.playerSpawn = null;
+    this.onlineLandingPicks = null;
+    if (this.countdownPrompt) this.countdownPrompt.textContent = 'Wybierz lądowanie • Start za';
+    this.rememberOnlineRoom(room);
+    this.setAppState('countdown');
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    window.scrollTo(0, 0);
+    if (this.canvas.parentElement) this.canvas.parentElement.scrollTop = 0;
+    this.hasUserMovedCamera = false;
+    this.camera.clearKeys();
+    this.camera.fitToViewport(true);
+    this.updateOnlineLanding(room);
+  }
+
+  updateOnlineLanding(room) {
+    const { landing, manifest } = room;
+    if (!landing?.endsAt) {
+      if (this.countdownSecondsEl) this.countdownSecondsEl.textContent = 'Ładowanie map…';
+      if (this.countdownProgressEl) this.countdownProgressEl.style.transform = 'scaleX(1)';
+      this.lastDisplayedCountdownSec = null;
+      return;
+    }
+    this.countdownRemaining = (landing.endsAt - room.serverTime()) / 1000;
+    this.updateCountdownUI();
+    if (landing.picks === this.onlineLandingPicks) return;
+    this.onlineLandingPicks = landing.picks;
+    this.onlineSpawnMarkers = manifest.players.flatMap(({ id, nick }) => {
+      const point = landing.picks[id];
+      if (!point || validateOnlineLanding(this.currentMapData, point)) return [];
+      return [{ ...point, nick, radius: 8, color: pickAutoPlayerColor(nick).hex }];
+    });
+    this.playerSpawn = landing.picks[room.player.id] ?? null;
+    this.updateReadoutPrompt();
+    this.needsRender = true;
+  }
+
+  proposeOnlineVote(type, target) {
+    const room = this.online;
+    if (!room?.ready || room.control?.vote) return;
+    const cooldown = room.voteCooldown(type);
+    if (cooldown > 0) return this.showOnlineProblem(`Następne głosowanie za ${cooldown}s.`);
+    return room.voteAction('vote_start', { type, target });
+  }
+
+  castOnlineVote(yes) {
+    const room = this.online;
+    const vote = room?.control?.vote;
+    if (vote) return room.voteAction('vote_cast', { voteId: vote.id, yes });
+  }
+
+  updateOnlineVoteUI(room) {
+    try {
+      const vote = room?.control?.vote;
+      const dialog = this.onlineVoteDialog;
+      if (!dialog) return;
+      const write = (node, value) => {
+        if (node && node.textContent !== value) node.textContent = value;
+      };
+      for (const [type, node] of [['pause', this.onlinePauseCooldown], ['speed', this.onlineSpeedCooldown]]) {
+        const sec = room?.voteCooldown(type) ?? 0;
+        if (node) node.hidden = sec === 0;
+        if (sec) write(node, `⏳ ${sec}s`);
+      }
+      if (!vote) {
+        if (dialog.open) dialog.close();
+        const result = room?.control?.voteResult;
+        if (result && room.lastDisplayedVote && result.id === room.lastDisplayedVote) {
+          room.lastDisplayedVote = null;
+          this.showOnlineProblem(result.passed ? 'Głosowanie przyjęte.' :
+            result.timeout ? 'Czas głosowania minął.' : 'Głosowanie odrzucone.');
+        }
+        return;
+      }
+      if (!dialog.open) {
+        this.closeEscapeModal();
+        dialog.showModal();
+      }
+      room.lastDisplayedVote = vote.id;
+      const remaining = Math.max(0, (vote.endsAt - room.serverTime()) / 1000);
+      const ballots = Object.values(vote.ballots);
+      const yes = ballots.filter(Boolean).length;
+      write(this.onlineVoteTitle, vote.type === 'speed'
+        ? `Zmienić prędkość na ${getGameSpeedConfig(vote.target).label}?`
+        : vote.target ? 'Wstrzymać grę?' : 'Wznowić grę?');
+      write(this.onlineVoteTimerText, `${Math.ceil(remaining)}s`);
+      write(this.onlineVoteCount, `Tak ${yes} · Nie ${ballots.length - yes} · Gracze ${vote.total}`);
+      if (this.onlineVoteTimer) this.onlineVoteTimer.value = remaining;
+      const disabled = remaining === 0 || Object.hasOwn(vote.ballots, room.player.id);
+      if (this.onlineVoteYes) this.onlineVoteYes.disabled = disabled;
+      if (this.onlineVoteNo) this.onlineVoteNo.disabled = disabled;
+    } catch (error) {
+      console.error('Nie udało się odświeżyć głosowania online.', error);
+    }
+  }
+
   async loadOnlineMatch(room, lobby, manifest, localId) {
-    if (this.state !== 'lobby' || this.lobbyManager.getActiveLobby() !== lobby) {
+    if (!(this.state === 'lobby' || (this.onlineLanding && this.state === 'countdown')) ||
+        this.lobbyManager.getActiveLobby() !== lobby) {
       throw new Error('Zamknięto lobby przed wczytaniem meczu online.');
     }
     let checkpoint = null;
@@ -2530,6 +2653,7 @@ class FloatWarsApp {
         playerCount: manifest.players.length,
         ...manifest.settings,
         seed: manifest.seed,
+        landingPicks: manifest.landingPicks,
       }, localId);
     }
     const hash = this.simulation.getOnlineStateHash();
@@ -2546,6 +2670,8 @@ class FloatWarsApp {
       this.showOnlineProblem(error.message || 'Nie udało się odświeżyć widoku meczu online.');
     }
     this.onlineMatch = true;
+    this.onlineLanding = false;
+    this.onlineSpawnMarkers = null;
     this.rememberOnlineRoom(room);
     this.setAppState('running');
     return hash;
@@ -2563,6 +2689,11 @@ class FloatWarsApp {
 
   stepOnlineRoom(room) {
     if (this.online !== room) return;
+    if (this.onlineLanding && this.state === 'countdown') {
+      this.updateOnlineLanding(room);
+      return;
+    }
+    if (this.onlineMatch) this.updateOnlineVoteUI(room);
     const advanced = room.advance(this.simulation, (command, result) => {
       if (result?.ok === false && result.message) this.showOnlineProblem(result.message);
       if (result?.ok && command.type === 'build' && ['place', 'ship'].includes(command.payload.action)) {
@@ -2578,6 +2709,9 @@ class FloatWarsApp {
     if (room) this.rememberOnlineRoom(null);
     this.online = null;
     this.onlineMatch = false;
+    this.onlineLanding = false;
+    this.onlineSpawnMarkers = null;
+    this.updateOnlineVoteUI(null);
     this.onlineTicked = false;
     setLocalPlayerId();
     this.applyVisualProfileFlags();
@@ -2801,7 +2935,7 @@ class FloatWarsApp {
 
   stepSoloSpeed(delta, wrap = false) {
     if (this.state !== 'running' || !this.simulation.active) return null;
-    if (this.isLobbyMatch() && !this.online?.isHost) return null;
+    if (this.isLobbyMatch() && !this.onlineMatch) return null;
     const curIdx = Math.max(
       0,
       GAME_SPEED_LIST.findIndex((s) => s.id === this.simulation.gameSpeed)
@@ -2814,13 +2948,12 @@ class FloatWarsApp {
     }
     if (nextIdx === curIdx) return null;
     const speed = GAME_SPEED_LIST[nextIdx].id;
-    return this.onlineMatch ? this.online?.setControl({ speed }) : this.setSoloSpeed(speed);
+    return this.onlineMatch ? this.proposeOnlineVote('speed', speed) : this.setSoloSpeed(speed);
   }
 
   proposeSpeedVote(targetSpeedId) {
     if (this.onlineMatch) {
-      if (!this.online?.isHost) return this.showOnlineProblem('Tylko Host może zmienić prędkość meczu.');
-      return this.online.setControl({ speed: getGameSpeedConfig(targetSpeedId).id });
+      return this.proposeOnlineVote('speed', getGameSpeedConfig(targetSpeedId).id);
     }
     if (this.state !== 'running' || !this.simulation.active) return;
     if (!this.isLobbyMatch()) {
@@ -3267,13 +3400,14 @@ class FloatWarsApp {
   }
 
   updateCountdownUI() {
+    const duration = this.onlineLanding ? ONLINE_LANDING_SECONDS : COUNTDOWN_SECONDS;
     const secs = Math.max(0, Math.ceil(this.countdownRemaining));
     if (this.countdownSecondsEl && secs !== this.lastDisplayedCountdownSec) {
       this.lastDisplayedCountdownSec = secs;
       this.countdownSecondsEl.textContent = `${secs}s`;
     }
     if (this.countdownProgressEl) {
-      const ratio = Math.max(0, Math.min(1, this.countdownRemaining / COUNTDOWN_SECONDS));
+      const ratio = Math.max(0, Math.min(1, this.countdownRemaining / duration));
       this.countdownProgressEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
     }
   }
@@ -3345,6 +3479,15 @@ class FloatWarsApp {
     if (this.state !== 'countdown' || !this.currentMapData) return;
 
     const worldPos = this.camera.screenToWorld(screenX, screenY);
+    if (this.onlineLanding) {
+      const point = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
+      const picks = this.online?.landing?.picks ?? {};
+      const others = Object.entries(picks).flatMap(([id, pick]) => id === this.online.player.id ? [] : [pick]);
+      const message = validateOnlineLanding(this.currentMapData, point, others);
+      if (message) this.showSpawnError(message, screenX, screenY);
+      else this.online?.pickLanding(point);
+      return;
+    }
     const result = validateSpawnPoint(worldPos.x, worldPos.y, this.currentMapData);
 
     if (!result.valid) {
@@ -3710,7 +3853,10 @@ class FloatWarsApp {
     const config = getMapConfigById(mapId);
     if (config.id === 'world-large' && snapshot?.width === LEGACY_LARGE_WORLD_SIZE.width &&
         snapshot.height === LEGACY_LARGE_WORLD_SIZE.height) {
-      return { ...config, ...LEGACY_LARGE_WORLD_SIZE, maxCapitalTier: 2 };
+      return { ...config, ...LEGACY_LARGE_WORLD_SIZE, maxCapitalTier: 2, mapScale: 1 };
+    }
+    if (snapshot?.width === config.legacySize?.width && snapshot?.height === config.legacySize?.height) {
+      return { ...config, ...config.legacySize, mapScale: 1, maxCapitalTier: config.id === 'world-small' ? 1 : config.maxCapitalTier };
     }
     return config;
   }
@@ -3735,7 +3881,14 @@ class FloatWarsApp {
       if (seq !== this.loadSequence) return;
 
       this.baseMapData = built;
-      this.currentMapData = built;
+      const previewCapitals = generateRandomGarrisonCapitals(built, {}, createMulberry32(config.noiseSeed));
+      this.previewMapData = { ...built, capitals: previewCapitals };
+      this.currentMapData = this.previewMapData;
+      if (built.atlasSource === 'offline' && !this.offlineMapCards) {
+        this.offlineMapCards = true;
+        this.buildLobbyMapGrid();
+        this.updateLobbyMapSelection();
+      }
       this.hoveredCapital = null;
       this.playerSpawn = null;
       this.hasUserMovedCamera = false;
@@ -3747,9 +3900,9 @@ class FloatWarsApp {
         this.hudMapName.textContent = config.name;
       }
       if (this.hudMapMeta) {
-        this.hudMapMeta.textContent = `${built.width} × ${built.height} · ${formatCapitalsCountPl(built.capitals.length)}`;
+        this.hudMapMeta.textContent = `${built.width} × ${built.height} · ${getCapitalRange(config, built.atlasSource).join('–')} stolic`;
       }
-      document.body.dataset.capitals = String(built.capitals.length);
+      document.body.dataset.capitals = String(previewCapitals.length);
       document.body.dataset.atlas = built.atlasSource;
       document.body.dataset.spawnPlaced = 'false';
       this.updateReadoutPrompt();
@@ -4139,6 +4292,10 @@ class FloatWarsApp {
       }
     });
 
+    this.onlineVoteDialog?.addEventListener('cancel', (event) => event.preventDefault());
+    this.onlineVoteYes?.addEventListener('click', () => this.castOnlineVote(true));
+    this.onlineVoteNo?.addEventListener('click', () => this.castOnlineVote(false));
+
     this.skipCountdownBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       try {
@@ -4516,6 +4673,7 @@ class FloatWarsApp {
 
     // Klawiatura: ESC, 1–5 (budynki), T (Badania), P (pauza), WASD/Strzałki, R (reset), +/- (zoom)
     window.addEventListener('keydown', (e) => {
+      if (this.onlineVoteDialog?.open) return;
       if (this.changelogDialog?.open || this.newsDialog?.open || this.profileDialog?.open) return;
       if (e.code === 'Escape') {
         if (this.isLoadModalOpen) {
@@ -4702,7 +4860,7 @@ class FloatWarsApp {
       this.applyAmbientCameraPose(false);
     }
 
-    if (this.state === 'countdown' && !this.isEscapeModalOpen) {
+    if (this.state === 'countdown' && !this.onlineLanding && !this.isEscapeModalOpen) {
       this.countdownRemaining -= dt;
       if (this.countdownRemaining <= 0) {
         this.enterRunningState(true);
@@ -4758,7 +4916,8 @@ class FloatWarsApp {
     if (this.needsRender || cameraChanged || simTicked || wantsMicroAnim) {
       this.renderer.render(this.currentMapData, this.camera, this.hoveredCapital, {
         showAllBotZones: this.state === 'countdown',
-        playerSpawn: this.state === 'countdown' ? this.playerSpawn : null,
+        playerSpawn: this.state === 'countdown' && !this.onlineLanding ? this.playerSpawn : null,
+        playerSpawns: this.onlineLanding && this.state === 'countdown' ? this.onlineSpawnMarkers : null,
         flashedCapitalId: this.flashedCapitalId,
         simulation: this.state === 'running' ? this.simulation : null,
         animTimeSec: this.animTimeSec,

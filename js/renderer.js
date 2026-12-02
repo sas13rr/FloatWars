@@ -470,6 +470,7 @@ export class MapRenderer {
    * @param {object | null} hoveredCapital
    * @param {{
    *   showAllBotZones?: boolean,
+   *   playerSpawns?: Array<{ x: number, y: number, color: string, nick: string }> | null,
    *   playerSpawn?: { x: number, y: number, color: string, nick: string } | null,
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
@@ -600,6 +601,9 @@ export class MapRenderer {
     }
 
     // 8. Pulsujący radar punktu startowego (faza COUNTDOWN)
+    for (const spawn of options.playerSpawns ?? []) {
+      this.drawPulsingSpawnRadar(ctx, camera, spawn, animTimeSec);
+    }
     if (options.playerSpawn && (!simulation || !simulation.active)) {
       this.drawPulsingSpawnRadar(ctx, camera, options.playerSpawn, animTimeSec);
     }

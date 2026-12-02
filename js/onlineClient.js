@@ -2,6 +2,7 @@ import { realtimeEndpoint } from './onlinePresence.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 
+export const ONLINE_RULES_VERSION = 18;
 export const INPUT_DELAY_TICKS = 3;
 export const HASH_CHECK_INTERVAL = 100;
 const FRAME_DURATION_MS = INPUT_DELAY_TICKS * 50;
@@ -238,8 +239,8 @@ function validInput(type, payload) {
 }
 
 export class OnlineClient {
-  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onStart, onClock, onProblem, onExit, onControl }) {
-    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onStart, onClock, onProblem, onExit, onControl });
+  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl }) {
+    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl });
     this.topic = `realtime:room:${code}`;
     this.hostClientId = hostId;
     this.isHost = player.id === this.hostClientId;
@@ -435,7 +436,11 @@ export class OnlineClient {
   }
 
   async sync() {
-    if (this.closed || this.finished || this.syncing) return;
+    if (this.closed || this.finished) return;
+    if (this.syncing) {
+      this.syncAgain = true;
+      return;
+    }
     this.syncing = true;
     try {
       const expected = this.manifest?.matchId ?? this.expectedMatchId;
@@ -459,8 +464,18 @@ export class OnlineClient {
         }
         return;
       }
-      if (!this.manifest && performance.now() >= (this.nextStartAttempt ?? 0)) await this.loadMatch(data.manifest);
-      if (this.closed || !this.loaded) return;
+      this.applyLanding(data);
+      if ((!this.manifest || (this.preparedMatch && this.landing?.closed)) &&
+          performance.now() >= (this.nextStartAttempt ?? 0)) await this.loadMatch(data.manifest);
+      if (this.closed) return;
+      if (this.preparedMatch && !this.loaded && !this.landing?.closed) {
+        if (!this.landing?.loaded?.[this.player.id]) {
+          const state = await this.request('landing_loaded', { matchId: this.manifest.matchId });
+          this.applyLanding(state);
+        }
+        return;
+      }
+      if (!this.loaded) return;
       this.liveTick = Math.max(this.liveTick, data.tick);
       this.applyControl(data.control);
       const hashes = this.manifest.players.map(({ id }) => data.ready[id]);
@@ -491,6 +506,10 @@ export class OnlineClient {
       }
     } finally {
       this.syncing = false;
+      if (this.syncAgain) {
+        this.syncAgain = false;
+        this.sync();
+      }
     }
   }
 
@@ -500,6 +519,9 @@ export class OnlineClient {
           (manifest.hostClientId ?? this.hostClientId) !== this.hostClientId ||
           !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostClientId) {
         throw new Error('Nieprawidłowe dane meczu.');
+      }
+      if (manifest.rulesVersion !== ONLINE_RULES_VERSION) {
+        throw new Error('Ten mecz rozpoczęto w innej wersji gry. Utwórz nowy pokój lub wczytaj zapis.');
       }
       const checkpointTick = manifest.tick ?? 0;
       if (!Number.isSafeInteger(checkpointTick) || checkpointTick < 0 ||
@@ -511,35 +533,49 @@ export class OnlineClient {
       }
       this.tick = checkpointTick;
       this.manifest = manifest;
-      let matchOptions = { ...manifest, players: manifest.players.map((player) => ({
-        ...player, flag: normalizePlayerFlag(player.flag),
-      })) };
-      if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
-        const session = await this.accountManager.getLobbySession();
-        if (session?.userId !== this.player.id) throw new Error('Sesja Lobby wygasła.');
-        const { ok, data } = await this.accountManager.authRequest('/rest/v1/rpc/fw_match_photo_flags', {
-          p_code: this.code,
-          p_match_id: manifest.matchId,
-        }, session.accessToken);
-        if (!ok || !data || typeof data !== 'object' || Array.isArray(data)) {
-          throw new Error('Nie udało się pobrać flag startowych.');
+      if (!this.preparedMatch) {
+        let matchOptions = { ...manifest, players: manifest.players.map((player) => ({
+          ...player, flag: normalizePlayerFlag(player.flag),
+        })) };
+        if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
+          const session = await this.accountManager.getLobbySession();
+          if (session?.userId !== this.player.id) throw new Error('Sesja Lobby wygasła.');
+          const { ok, data } = await this.accountManager.authRequest('/rest/v1/rpc/fw_match_photo_flags', {
+            p_code: this.code,
+            p_match_id: manifest.matchId,
+          }, session.accessToken);
+          if (!ok || !data || typeof data !== 'object' || Array.isArray(data)) {
+            throw new Error('Nie udało się pobrać flag startowych.');
+          }
+          if (this.closed) return;
+          matchOptions = {
+            ...manifest,
+            players: manifest.players.map((player) => ({
+              ...player,
+              flag: normalizePlayerFlag(data[player.id]) ?? normalizePlayerFlag(player.flag),
+            })),
+          };
         }
-        if (this.closed) return;
-        matchOptions = {
-          ...manifest,
-          players: manifest.players.map((player) => ({
-            ...player,
-            flag: normalizePlayerFlag(data[player.id]) ?? normalizePlayerFlag(player.flag),
-          })),
-        };
+        if (manifest.landing && !this.landing?.closed) {
+          if (!this.landing) throw new Error('Serwer nie udostępnił fazy lądowania.');
+          await this.onLanding(matchOptions);
+          if (this.closed) return;
+        }
+        this.preparedMatch = matchOptions;
       }
-      this.initialHash = await this.onStart(matchOptions, this.localPlayerId);
+      if (manifest.landing && !this.landing?.closed) return;
+      this.initialHash = await this.onStart({
+        ...this.preparedMatch,
+        ...(manifest.landing && { landingPicks: this.landing.picks }),
+      }, this.localPlayerId);
+      this.preparedMatch = null;
       this.loaded = true;
       this.lastStartProblem = null;
     } catch (error) {
       if (this.closed) return;
       this.loaded = false;
       this.manifest = null;
+      this.preparedMatch = null;
       this.nextStartAttempt = performance.now() + 2500;
       this.showStartProblem(error.message || 'Nie udało się wczytać meczu online.', error);
     }
@@ -564,6 +600,10 @@ export class OnlineClient {
       this.sync();
       return;
     }
+    if (kind === 'state_changed' && (!this.manifest || body.matchId === this.manifest.matchId)) {
+      this.sync();
+      return;
+    }
     if (!this.manifest || body.matchId !== this.manifest.matchId) return;
     if (fromHost && kind === 'frame') this.receiveFrame(body);
     if (fromHost && kind === 'control') this.applyControl(body);
@@ -575,28 +615,61 @@ export class OnlineClient {
     if (kind === 'hash' && playerId) this.compareHash(playerId, body.tick, body.hash);
   }
 
+  applyLanding(data) {
+    if (!Number.isFinite(data?.serverNow) || data.serverNow < (this.serverSample?.at ?? 0)) return;
+    this.serverSample = { at: data.serverNow, sampledAt: performance.now() };
+    if (data.landing) this.landing = data.landing;
+  }
+
+  serverTime() {
+    return this.serverSample
+      ? this.serverSample.at + performance.now() - this.serverSample.sampledAt
+      : Date.now();
+  }
+
+  voteCooldown(type) {
+    return Math.max(0, Math.ceil(((this.control?.cooldowns?.[type] ?? 0) - this.serverTime()) / 1000));
+  }
+
+  async pickLanding(point) {
+    if (!this.manifest || this.landingBusy || this.landing?.closed || !this.landing?.endsAt) return;
+    this.landingBusy = true;
+    try {
+      const result = await this.request('landing_pick', { matchId: this.manifest.matchId, ...point });
+      if (result?.error) this.onProblem(result.error);
+      else this.applyLanding(result);
+      this.sync();
+    } catch (error) {
+      this.onProblem(error.message || 'Nie udało się potwierdzić miejsca lądowania.');
+    } finally {
+      this.landingBusy = false;
+    }
+  }
+
+  async voteAction(kind, body) {
+    if (!this.ready || this.closed || this.finished || this.controlling) return false;
+    this.controlling = true;
+    try {
+      const result = await this.request(kind, { matchId: this.manifest.matchId, ...body });
+      if (result?.error) {
+        this.onProblem(result.error);
+        return false;
+      }
+      return result?.status !== 'closed';
+    } catch (error) {
+      this.onProblem(error.message || 'Nie udało się zaktualizować głosowania.');
+      return false;
+    } finally {
+      this.controlling = false;
+      this.sync();
+    }
+  }
+
   applyControl(control) {
     if (!this.loaded || !control || control.revision <= (this.control?.revision ?? -1)) return;
     this.control = control;
     this.nextRelease = performance.now();
     this.onControl(control);
-  }
-
-  async setControl(change) {
-    if (!this.isHost || !this.ready || this.closed || this.finished || this.controlling) return false;
-    this.controlling = true;
-    try {
-      const data = await this.request('control', { ...change, matchId: this.manifest.matchId });
-      if (this.closed || data.status === 'closed') return false;
-      this.applyControl(data);
-      return true;
-    } catch {
-      this.sync();
-      this.onProblem('Nie udało się potwierdzić zmiany ustawień meczu.');
-      return false;
-    } finally {
-      this.controlling = false;
-    }
   }
 
   queue(type, payload) {

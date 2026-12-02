@@ -78,24 +78,21 @@ export const MOUNTAIN_RANGES = [
   ] },
 ];
 
-/**
- * 8 map stref świata w wysokich rozdzielczościach.
- * maxCapitalTier kontroluje gęstość stolic:
- *   1 = Świat (Mała) -> ok. 15 najbardziej ikonicznych stolic
- *   Świat (Wielki) korzysta z pełnego katalogu (Tier 1–3).
- *   3 = Mapy regionalne -> wszystkie pasujące stolice (Tier 1 + 2 + 3)
- */
+// Wymiary w pikselach i zakres losowanych neutralnych stolic.
 export const MAPS_CONFIG = [
   {
     id: 'world-small',
-    name: 'Świat (Mała)',
-    width: 720,
-    height: 370,
+    name: 'Świat (Mały)',
+    width: 914,
+    height: 470,
+    legacySize: { width: 720, height: 370 },
+    capitalRange: [17, 22],
+    mapScale: 1.27,
     landRatio: 0.32,
     minBots: 15,
     botCap: 160,
     nationCap: 32,
-    maxCapitalTier: 1,
+    maxCapitalTier: 3,
     spawnBlockedRadius: 13,
     bounds: { minLon: -175, maxLon: 180, minLat: -58, maxLat: 78 },
     noiseSeed: 101,
@@ -105,8 +102,11 @@ export const MAPS_CONFIG = [
   {
     id: 'world-large',
     name: 'Świat (Wielki)',
-    width: 1590,
-    height: 800,
+    width: 1860,
+    height: 936,
+    legacySize: { width: 1590, height: 800 },
+    capitalRange: [22, 34],
+    mapScale: 1.17,
     landRatio: 0.32,
     minBots: 60,
     botCap: 400,
@@ -121,8 +121,11 @@ export const MAPS_CONFIG = [
   {
     id: 'europe-large',
     name: 'Europa (Cała — Wielka)',
-    width: 1180,
-    height: 840,
+    width: 1381,
+    height: 983,
+    legacySize: { width: 1180, height: 840 },
+    capitalRange: [10, 16],
+    mapScale: 1.17,
     landRatio: 0.44,
     minBots: 60,
     botCap: 400,
@@ -137,8 +140,11 @@ export const MAPS_CONFIG = [
   {
     id: 'europe-west',
     name: 'Europa Zachodnia',
-    width: 840,
-    height: 680,
+    width: 983,
+    height: 796,
+    legacySize: { width: 840, height: 680 },
+    capitalRange: [6, 10],
+    mapScale: 1.17,
     landRatio: 0.4,
     minBots: 30,
     botCap: 260,
@@ -153,8 +159,11 @@ export const MAPS_CONFIG = [
   {
     id: 'europe-east',
     name: 'Europa Wschodnia',
-    width: 840,
-    height: 680,
+    width: 983,
+    height: 796,
+    legacySize: { width: 840, height: 680 },
+    capitalRange: [6, 10],
+    mapScale: 1.17,
     landRatio: 0.54,
     minBots: 35,
     botCap: 300,
@@ -169,8 +178,11 @@ export const MAPS_CONFIG = [
   {
     id: 'asia',
     name: 'Azja',
-    width: 960,
-    height: 680,
+    width: 1123,
+    height: 796,
+    legacySize: { width: 960, height: 680 },
+    capitalRange: [10, 16],
+    mapScale: 1.17,
     landRatio: 0.48,
     minBots: 40,
     botCap: 320,
@@ -185,8 +197,12 @@ export const MAPS_CONFIG = [
   {
     id: 'north-america',
     name: 'Ameryka Północna',
-    width: 840,
-    height: 670,
+    width: 983,
+    height: 784,
+    legacySize: { width: 840, height: 670 },
+    capitalRange: [10, 16],
+    offlineCapitalRange: [10, 13],
+    mapScale: 1.17,
     landRatio: 0.42,
     minBots: 30,
     botCap: 240,
@@ -201,8 +217,12 @@ export const MAPS_CONFIG = [
   {
     id: 'south-america',
     name: 'Ameryka Południowa',
-    width: 680,
-    height: 840,
+    width: 796,
+    height: 983,
+    legacySize: { width: 680, height: 840 },
+    capitalRange: [10, 16],
+    offlineCapitalRange: [10, 14],
+    mapScale: 1.17,
     landRatio: 0.38,
     minBots: 25,
     botCap: 220,
@@ -217,8 +237,11 @@ export const MAPS_CONFIG = [
   {
     id: 'africa',
     name: 'Afryka',
-    width: 790,
-    height: 810,
+    width: 924,
+    height: 948,
+    legacySize: { width: 790, height: 810 },
+    capitalRange: [10, 16],
+    mapScale: 1.17,
     landRatio: 0.46,
     minBots: 35,
     botCap: 290,
@@ -233,8 +256,11 @@ export const MAPS_CONFIG = [
   {
     id: 'middle-east',
     name: 'Bliski Wschód',
-    width: 840,
-    height: 600,
+    width: 983,
+    height: 702,
+    legacySize: { width: 840, height: 600 },
+    capitalRange: [6, 10],
+    mapScale: 1.17,
     landRatio: 0.58,
     minBots: 30,
     botCap: 240,
@@ -249,8 +275,12 @@ export const MAPS_CONFIG = [
   {
     id: 'oceania',
     name: 'Oceania',
-    width: 920,
-    height: 660,
+    width: 1076,
+    height: 772,
+    legacySize: { width: 920, height: 660 },
+    capitalRange: [6, 10],
+    offlineCapitalRange: [6, 8],
+    mapScale: 1.17,
     landRatio: 0.21,
     minBots: 20,
     botCap: 165,
@@ -663,7 +693,8 @@ export function generateResourceDeposits(mapData, matchConfig, rng, garrisonZone
   }
 
   const deposits = [];
-  const minDistSq = RES_MIN_DIST * RES_MIN_DIST;
+  const scale = mapData.config?.mapScale ?? 1;
+  const minDistSq = (RES_MIN_DIST * scale) ** 2;
   const takePoint = (pool) => {
     while (pool.length > 0) {
       const pos = Math.floor(rng() * pool.length);
@@ -681,9 +712,10 @@ export function generateResourceDeposits(mapData, matchConfig, rng, garrisonZone
 
   let coalCount = 0;
   for (const [type, factor] of Object.entries(RES_FACTORS)) {
-    const [minCount, limit] = RES_LIMITS[type];
+    const [minCount, baseLimit] = RES_LIMITS[type];
+    const limit = Math.round(baseLimit * scale);
     const maxCount = type === 'coal' ? limit : Math.min(limit, Math.max(minCount, Math.ceil(coalCount / 2)));
-    const count = computeDynamicPointCount(matchConfig, grid, factor, rng, { minCount, maxCount });
+    const count = computeDynamicPointCount(matchConfig, grid, factor * scale, rng, { minCount, maxCount });
     const [preferred, fallback] = type === 'oil' ? [plains, highGround] : [highGround, plains];
     for (let i = 0; i < count; i += 1) {
       const point = takePoint(preferred) ?? takePoint(fallback) ?? takePoint(coast);
@@ -709,8 +741,6 @@ function shuffleWithRng(arr, rng) {
 const CAPITAL_SNAP_RADIUS = 2;
 const GARRISON_GAP = 2;
 export const LEGACY_LARGE_WORLD_SIZE = Object.freeze({ width: 1320, height: 670 });
-const WORLD_GARRISON_MIN = 54;
-const WORLD_GARRISON_MAX = 96;
 
 function worldCapitalRegion(city) {
   if (city.lon < -32) return city.lat < 13 ? 'south-america' : 'north-america';
@@ -755,36 +785,37 @@ export function locateMapCapitals({ config, grid, width, height }, maxTier = Inf
   });
 }
 
+export function getCapitalRange(config, atlasSource) {
+  return (atlasSource === 'offline' && config?.offlineCapitalRange) || config?.capitalRange || [6, 10];
+}
+
 export function generateRandomGarrisonCapitals(mapData, matchConfig = {}, rng) {
   try {
     if (!mapData?.grid || !mapData.width || !mapData.height || typeof rng !== 'function') return [];
-    const { grid, config } = mapData;
-    const baseRadius = Math.max(13, Math.min(17, Math.round(config?.spawnBlockedRadius || 14)));
-    const isLargeWorld = config?.id === 'world-large';
-    const targetCount = computeDynamicPointCount(matchConfig, grid, isLargeWorld ? 0.6 : 0.32, rng, {
-      minCount: isLargeWorld ? WORLD_GARRISON_MIN : 3,
-      maxCount: isLargeWorld ? WORLD_GARRISON_MAX : 42,
-      minLandPerPoint: Math.max(2400, Math.round(Math.PI * (baseRadius * 1.9) ** 2)),
-    });
+    const { config } = mapData;
+    const baseRadius = Math.round((config?.spawnBlockedRadius || 14) * (config?.mapScale ?? 1));
+    const [minCount, maxCount] = getCapitalRange(config, mapData.atlasSource);
+    const participants = (matchConfig.playerCount ?? 1) + (matchConfig.nationCount ?? 0)
+      + (matchConfig.botCount ?? 0) * 0.1;
+    const targetCount = Math.min(maxCount, minCount + Math.floor(participants / 6) + Math.floor(rng() * 3));
     const candidates = shuffleWithRng(locateMapCapitals(mapData), rng);
     const chosen = [];
     const selected = new Set();
     const add = (city) => {
       if (selected.has(city.id)) return false;
-      const radius = Math.max(13, Math.min(17, Math.round(baseRadius * (city.spawnBlockedRadius || 1))));
+      const radius = Math.max(13, Math.min(22, Math.round(baseRadius * (city.spawnBlockedRadius || 1))));
       if (chosen.some((other) =>
         (city.x - other.x) ** 2 + (city.y - other.y) ** 2 < (radius + other.spawnBlockedRadius + GARRISON_GAP) ** 2)) return false;
-      chosen.push({ ...city, spawnBlockedRadius: radius });
+      chosen.push({ ...city, isBotCapital: true, spawnBlockedRadius: radius });
       selected.add(city.id);
       return true;
     };
-    if (isLargeWorld) {
+    if (config?.id === 'world-large' || config?.id === 'world-small') {
       const australian = candidates.find(({ country }) => country === 'Australia');
       if (australian) add(australian);
       for (const region of ['north-america', 'south-america', 'europe', 'africa', 'asia', 'oceania']) {
-        let placed = 0;
         for (const city of candidates) {
-          if (worldCapitalRegion(city) === region && add(city) && ++placed === 4) break;
+          if (worldCapitalRegion(city) === region && add(city)) break;
         }
       }
     }

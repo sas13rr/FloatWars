@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.7.3</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.8</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -721,6 +721,10 @@
               <span id="hud-match-timer" aria-label="Czas meczu">0s</span>
             </span>
           </div>
+          <div class="online-control-cooldowns">
+            <span id="online-pause-cooldown" aria-label="Przerwa przed głosowaniem o pauzę" hidden></span>
+            <span id="online-speed-cooldown" aria-label="Przerwa przed głosowaniem o prędkość" hidden></span>
+          </div>
         </div>
 
         <!-- Top-Center Pre-Start Countdown Bar -->
@@ -733,7 +737,7 @@
         >
           <div class="countdown-main">
             <span class="countdown-copy">
-              Wybierz punkt startowy na mapie • Start za
+              <span id="countdown-prompt">Wybierz punkt startowy na mapie • Start za</span>
               <strong id="countdown-seconds" class="countdown-seconds">10s</strong>
             </span>
             <button
@@ -1331,14 +1335,15 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.7.3</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.7.3</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.8</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.8</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Więcej mapy na telefonie i nowy sposób przejmowania złóż.</p>
+        <p class="release-news-summary">Wybierz miejsce lądowania i zdecyduj z pozostałymi graczami o tempie meczu.</p>
         <ul class="release-news-list">
-          <li><span class="release-news-icon" aria-hidden="true">📱</span><div><strong>Lżejsze Menu i HUD</strong><span>Przez kartę Menu widać mapę, a dok zajmuje mniej miejsca.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">⛏</span><div><strong>Kopalnie i Ropa</strong><span>Podpis pokazuje obronę, a klik lub dotknięcie otwiera kartę ataku.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">⏳</span><div><strong>Integracja zdobyczy</strong><span>Kopalnie aktywują premię po 15 s, ropa po 30 s, a stolice po 10 s.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">📍</span><div><strong>Lądowanie w Multiplayer</strong><span>Gracze widzą swoje znaczniki i mają 18 s na wybór miejsca.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🗳</span><div><strong>Głosowania w Multiplayer</strong><span>Każdy gracz może zaproponować pauzę, wznowienie lub zmianę prędkości.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🗺</span><div><strong>Większe mapy</strong><span>Więcej miejsca na ekspansję, zwłaszcza na Świecie (Małym), i losowany zestaw stolic.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">⚔</span><div><strong>Domykanie frontu</strong><span>Atak uwzględnia teren także przy przejmowaniu małych, okrążonych enklaw.</span></div></li>
         </ul>
         <p class="release-news-summary"><strong>W poprzednich wersjach</strong><br>
           Stałe położenie stolic i 205 zabytków 2.5D, dynamiczny podbój, góry oraz Multiplayer Online.
@@ -1346,6 +1351,19 @@
         <form method="dialog" class="release-news-actions">
           <button type="submit" class="primary-cta" autofocus>Zaczynamy!</button>
         </form>
+      </dialog>
+
+      <dialog id="online-vote-dialog" class="escape-modal-panel online-vote-dialog" aria-labelledby="online-vote-title">
+        <h2 id="online-vote-title" class="escape-modal-title">Głosowanie</h2>
+        <div class="online-vote-clock">
+          <progress id="online-vote-timer" max="15" value="15" aria-label="Pozostały czas głosowania"></progress>
+          <strong id="online-vote-seconds">15s</strong>
+        </div>
+        <p id="online-vote-count" class="escape-modal-meta"></p>
+        <div class="online-vote-actions">
+          <button id="online-vote-yes" type="button" class="offer-accept-btn" autofocus>✅ Za</button>
+          <button id="online-vote-no" type="button" class="offer-reject-btn">❌ Przeciw</button>
+        </div>
       </dialog>
 
       <dialog id="changelog-modal" class="escape-modal-panel changelog-modal" aria-labelledby="changelog-title">
@@ -1359,6 +1377,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.8</dt><dd>Lądowanie i głosowania w Multiplayer, większe mapy, losowane stolice i domykanie enklaw.</dd>
           <dt>Beta 1.7.3</dt><dd>Lżejszy widok mobilny, klikalne złoża i integracja zdobyczy.</dd>
           <dt>Beta 1.7.2</dt><dd>Role w Lobby i start online również przy 1/1.</dd>
           <dt>Beta 1.7.1</dt><dd>Naprawione Lobby, gotowość Graczy i start meczu Multiplayer.</dd>
