@@ -23,6 +23,12 @@ import {
 import { DEFENSE_SHIP_COST, DEFENSE_SHIP_UPKEEP, MAX_SHIPS_PER_PORT } from './naval.js';
 import { formatAllianceTimer } from './diplomacy.js';
 
+const HUD_SYNC_INTERVAL_MS = 200;
+
+function setHudText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
 const DOCK_WATCHDOG_MS = 1000;
 export const MOBILE_BP = 768;
 const TOAST_TTL_MS = 3500;
@@ -160,7 +166,7 @@ export class GameHud {
     this.cityBonusesTextEl = document.getElementById('hud-city-bonuses-text');
     this.leaderboardCollapsed = false;
     this.mobileViewport = window.matchMedia(`(max-width: ${MOBILE_BP}px)`);
-    this.lastLeaderboardSyncSec = -1;
+    this.lastLeaderboardSyncMs = -Infinity;
 
     this.techBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('hud-tech-btn'));
     this.techMetaEl = document.getElementById('hud-tech-meta');
@@ -851,7 +857,7 @@ export class GameHud {
         this.closeCityUpgradePopover();
         this.hideTooltip();
         this.hideEndgameModal();
-        this.lastLeaderboardSyncSec = -1;
+        this.lastLeaderboardSyncMs = -Infinity;
         this.lastPlacementMode = null;
       }
     } catch (error) {
@@ -910,81 +916,64 @@ export class GameHud {
 
   syncLeaderboard(sim, force = false) {
     if (!this.leaderboardBodyEl || this.leaderboardCollapsed) return;
-    if (!force && this.lastLeaderboardSyncSec >= 0 && Math.abs(sim.elapsedSeconds - this.lastLeaderboardSyncSec) < 0.4) {
-      return;
-    }
-    this.lastLeaderboardSyncSec = sim.elapsedSeconds;
+    const now = performance.now();
+    if (!force && now - this.lastLeaderboardSyncMs < HUD_SYNC_INTERVAL_MS) return;
+    this.lastLeaderboardSyncMs = now;
 
-    const lb = sim.getLeaderboard(5);
-    const fmtPct = (v) => (v > 0 && v < 0.1 ? v.toFixed(2) : v.toFixed(1));
-    const frag = document.createDocumentFragment();
+    const { top, playerRow, playerRank } = sim.getLeaderboard(5);
+    const rows = this.leaderboardRows ??= [];
+    const size = top.length + Number(Boolean(playerRow && playerRank > 5));
+    for (let i = 0; i < size; i += 1) {
+      let entry = rows[i];
+      if (!entry) {
+        const tr = document.createElement('tr');
+        const cells = Array.from({ length: 5 }, () => document.createElement('td'));
+        cells[1].className = 'lb-name-cell';
+        for (let col = 2; col < cells.length; col += 1) cells[col].className = 'lb-num';
+        const wrap = document.createElement('span');
+        wrap.className = 'lb-name-wrap';
+        const dot = document.createElement('span');
+        dot.className = 'lb-color-dot';
+        const flag = document.createElement('img');
+        flag.className = 'lb-player-flag';
+        flag.alt = '';
+        flag.width = 18;
+        flag.height = 12;
+        flag.decoding = 'async';
+        const label = document.createElement('span');
+        label.className = 'lb-name-text';
+        wrap.append(dot, flag, label);
+        cells[1].append(wrap);
+        tr.append(...cells);
+        this.leaderboardBodyEl.append(tr);
+        entry = rows[i] = { tr, cells, dot, flag, label };
+      }
 
-    const appendRow = (row, isExtraPlayer = false) => {
-      const tr = document.createElement('tr');
-      tr.className = 'lb-row';
-      if (row.isPlayer) tr.classList.add('is-player');
-      if (row.isAllied) tr.classList.add('is-ally');
-      if (row.isTraitor) tr.classList.add('is-traitor');
-      if (isExtraPlayer) tr.classList.add('is-player-extra');
-
-      const tdRank = document.createElement('td');
-      tdRank.textContent = String(row.rank);
-
-      const tdName = document.createElement('td');
-      tdName.className = 'lb-name-cell';
-      const wrap = document.createElement('span');
-      wrap.className = 'lb-name-wrap';
-      const dot = document.createElement('span');
-      dot.className = 'lb-color-dot';
-      dot.style.backgroundColor = row.colorHex;
-      const label = document.createElement('span');
-      label.className = 'lb-name-text';
+      const row = i < top.length ? top[i] : playerRow;
+      const { tr, cells, dot, flag, label } = entry;
+      tr.hidden = false;
+      const style = `lb-row${row.isPlayer ? ' is-player' : ''}${row.isAllied ? ' is-ally' : ''}${row.isTraitor ? ' is-traitor' : ''}${i >= top.length ? ' is-player-extra' : ''}`;
+      if (tr.className !== style) tr.className = style;
       const prefix = row.isAllied ? '★ ' : '';
       const suffix = row.isTraitor ? ' ☠' : '';
-      label.title = label.textContent = `${prefix}${this.playerNameOverrides?.get(row.id) ?? row.name}${suffix}`;
-      let marker = dot;
+      const name = `${prefix}${this.playerNameOverrides?.get(row.id) ?? row.name}${suffix}`;
+      if (label.textContent !== name) label.title = label.textContent = name;
       const countryFlag = row.type === 'nation' && nationalFlagSource(row.name);
-      if (row.type === 'player' || countryFlag) {
-        try {
-          const flag = document.createElement('img');
-          flag.className = 'lb-player-flag';
-          flag.alt = '';
-          flag.width = 18;
-          flag.height = 12;
-          flag.src = countryFlag || playerFlagImageSource(this.playerFlagOverrides?.get(row.id) ?? row.flag);
-          marker = flag;
-        } catch {
-          // Zachowaj znacznik koloru, jeśli nie można wyświetlić flagi.
-        }
+      const source = countryFlag || (row.type === 'player'
+        ? playerFlagImageSource(this.playerFlagOverrides?.get(row.id) ?? row.flag) : '');
+      flag.hidden = !source;
+      dot.hidden = Boolean(source);
+      if (source && flag.getAttribute('src') !== source) flag.src = source;
+      if (entry.color !== row.colorHex) {
+        entry.color = row.colorHex;
+        dot.style.backgroundColor = row.colorHex;
       }
-      wrap.append(marker, label);
-      tdName.appendChild(wrap);
-
-      const tdPct = document.createElement('td');
-      tdPct.className = 'lb-num';
-      tdPct.textContent = `${fmtPct(row.controlPct)}%`;
-
-      const tdGold = document.createElement('td');
-      tdGold.className = 'lb-num';
-      tdGold.textContent = formatGold(row.gold);
-
-      const tdArmy = document.createElement('td');
-      tdArmy.className = 'lb-num';
-      tdArmy.textContent = formatTroops(row.soldiers);
-
-      tr.append(tdRank, tdName, tdPct, tdGold, tdArmy);
-      frag.appendChild(tr);
-    };
-
-    for (let i = 0; i < lb.top.length; i += 1) {
-      appendRow(lb.top[i], false);
+      setHudText(cells[0], String(row.rank));
+      setHudText(cells[2], `${row.controlPct.toFixed(row.controlPct > 0 && row.controlPct < 0.1 ? 2 : 1)}%`);
+      setHudText(cells[3], formatGold(row.gold));
+      setHudText(cells[4], formatTroops(row.soldiers));
     }
-    if (lb.playerRow && lb.playerRank > 5) {
-      appendRow(lb.playerRow, true);
-    }
-
-    this.leaderboardBodyEl.innerHTML = '';
-    this.leaderboardBodyEl.appendChild(frag);
+    for (let i = size; i < rows.length; i += 1) rows[i].tr.hidden = true;
   }
 
   // --- Drzewko Badań ---
@@ -1720,7 +1709,7 @@ export class GameHud {
       placementMode === this.lastPlacementMode &&
       sim.paused === this.lastPaused &&
       sim.matchResult === 'none' &&
-      nowMs - this.lastDomSyncMs < 200
+      nowMs - this.lastDomSyncMs < HUD_SYNC_INTERVAL_MS
     ) {
       return;
     }
@@ -1777,18 +1766,26 @@ export class GameHud {
       const leader = sim.getLeaderFaction();
       const playerPct = sim.getFactionControlPercent(player);
       const leaderPct = sim.getFactionControlPercent(leader);
-      if (this.playerPctEl) this.playerPctEl.textContent = `${fmtPct(playerPct)}%`;
+      if (this.playerPctEl) setHudText(this.playerPctEl, `${fmtPct(playerPct)}%`);
       if (this.leaderTextEl) {
         const name = this.playerNameOverrides?.get(leader?.id) ?? leader?.name;
-        this.leaderTextEl.textContent = name ? `♛ ${name}` : '♛ Lider';
-        this.leaderTextEl.title = name ?? '';
+        setHudText(this.leaderTextEl, name ? `♛ ${name}` : '♛ Lider');
+        if (this.leaderTextEl.title !== (name ?? '')) this.leaderTextEl.title = name ?? '';
       }
-      if (this.leaderPctEl) this.leaderPctEl.textContent = `${fmtPct(leaderPct)}% / ${VICTORY_LAND_PERCENT}%`;
+      if (this.leaderPctEl) setHudText(this.leaderPctEl, `${fmtPct(leaderPct)}% / ${VICTORY_LAND_PERCENT}%`);
       if (this.worldFillEl) {
-        this.worldFillEl.style.transform = `scaleX(${Math.min(1, leaderPct / VICTORY_LAND_PERCENT)})`;
-        this.worldFillEl.style.background = leader?.colorHex ?? '';
+        const transform = `scaleX(${Math.min(1, leaderPct / VICTORY_LAND_PERCENT)})`;
+        if (this.worldFillEl.style.transform !== transform) this.worldFillEl.style.transform = transform;
+        const color = leader?.colorHex ?? '';
+        if (this.lastLeaderColor !== color) {
+          this.lastLeaderColor = color;
+          this.worldFillEl.style.background = color;
+        }
       }
-      this.worldTrackEl?.setAttribute('aria-valuenow', String(Math.min(leaderPct, VICTORY_LAND_PERCENT)));
+      const progress = String(Math.min(leaderPct, VICTORY_LAND_PERCENT));
+      if (this.worldTrackEl && this.worldTrackEl.getAttribute('aria-valuenow') !== progress) {
+        this.worldTrackEl.setAttribute('aria-valuenow', progress);
+      }
     } catch (error) {
       console.warn('Nie udało się odświeżyć paska dominacji.', error);
     }
@@ -1803,10 +1800,10 @@ export class GameHud {
 
     // 3. Złoto i przychód/s
     if (this.goldValueEl) {
-      this.goldValueEl.textContent = formatGold(player.gold);
+      setHudText(this.goldValueEl, formatGold(player.gold));
     }
     if (this.goldRateEl) {
-      this.goldRateEl.textContent = `(+${formatGold(Math.round(player.goldPerSec))}/s)`;
+      setHudText(this.goldRateEl, `(+${formatGold(Math.round(player.goldPerSec))}/s)`);
     }
 
     // 4. 4 Kafelki budynków z limitami terytorialnymi (X/Y)

@@ -1,3 +1,4 @@
+import { playerFlagImageSource } from './playerFlag.js';
 import { nationalFlagSource } from './nationalFlags.js';
 import {
   drawCrownIcon25D,
@@ -59,6 +60,17 @@ const RESOURCE_MODELS = {
  * - Lekkie, skalujące się z rozmiarem terytorium etykiety państw (bez ciężkich ramek).
  */
 
+const TERRITORY_UPLOAD_TILE = 128;
+const LITTLE_ENDIAN_RGBA = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+function rgbaPixel(r, g, b, a) {
+  return LITTLE_ENDIAN_RGBA ? r | (g << 8) | (b << 16) | (a << 24)
+    : (r << 24) | (g << 16) | (b << 8) | a;
+}
+
+const FRONT_PIXEL = rgbaPixel(255, 62, 48, 250);
+const ALLIED_BORDER_PIXEL = rgbaPixel(74, 222, 128, 250);
+
 export class MapRenderer {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -76,6 +88,14 @@ export class MapRenderer {
     this.territoryCanvas = null;
     this.territoryCtx = null;
     this.territoryImageData = null;
+    this.territoryPixels = null;
+    this.territoryAllies = new Set();
+    this.territoryFill = new Map();
+    this.territoryBorder = new Map();
+    this.territoryDirtyPixels = [];
+    this.routePaths = new WeakMap();
+    this.labelFactions = [];
+    this.labelBoxes = [];
     this.territoryWidth = 0;
     this.territoryHeight = 0;
 
@@ -102,7 +122,7 @@ export class MapRenderer {
         photo = new Image();
         photo.onload = () => this.onFlagLoad?.();
         photo.src = source;
-        if (this.photoFlags.size >= 128) this.photoFlags.delete(this.photoFlags.keys().next().value);
+        if (this.photoFlags.size >= 256) this.photoFlags.delete(this.photoFlags.keys().next().value);
         this.photoFlags.set(source, photo);
       }
       return photo.complete && photo.naturalWidth > 0 ? photo : null;
@@ -151,6 +171,9 @@ export class MapRenderer {
     this.territoryCanvas = off;
     this.territoryCtx = ctx;
     this.territoryImageData = ctx ? ctx.createImageData(width, height) : null;
+    this.territoryPixels = this.territoryImageData ? new Uint32Array(this.territoryImageData.data.buffer) : null;
+    this.territoryTileColumns = Math.ceil(width / TERRITORY_UPLOAD_TILE);
+    this.territoryTileBounds = new Int32Array(4 * this.territoryTileColumns * Math.ceil(height / TERRITORY_UPLOAD_TILE));
   }
 
   clearTerritoryLayer() {
@@ -263,18 +286,26 @@ export class MapRenderer {
     this.ensureTerritoryLayer(w, h);
     if (!this.territoryCtx || !this.territoryImageData) return;
 
-    const { full, pixels } = simulation.consumeDirtyOverlayState();
+    const { full, pixels } = simulation.consumeDirtyOverlayState(this.territoryDirtyPixels);
+    this.territoryDirtyPixels = pixels;
     if (!full && pixels.length === 0) return;
 
-    const data = this.territoryImageData.data;
+    const data = this.territoryPixels;
     const owner = simulation.ownerGrid;
     const front = simulation.frontGrid;
     const terrain = simulation.mapData.grid;
     const factions = simulation.factions;
 
     // Zbierz aktualnych Sojuszników Gracza, aby podkreślić wspólne granice przyjaznym szmaragdem
-    const alliedIds = new Set();
+    const alliedIds = this.territoryAllies;
+    const fills = this.territoryFill;
+    const borders = this.territoryBorder;
+    alliedIds.clear();
+    fills.clear();
+    borders.clear();
     for (const f of factions.values()) {
+      fills.set(f.id, rgbaPixel(f.rgb[0], f.rgb[1], f.rgb[2], f.type === 'bot' ? 124 : f.type === 'garrison' ? 168 : 154));
+      borders.set(f.id, rgbaPixel(f.borderRgb[0], f.borderRgb[1], f.borderRgb[2], 240));
       if (
         f.id !== PLAYER_ID &&
         f.type === 'nation' &&
@@ -286,27 +317,13 @@ export class MapRenderer {
     }
 
     const paintPixel = (idx) => {
-      const p = idx * 4;
       if (front[idx] > 0) {
-        data[p] = 255;
-        data[p + 1] = 62;
-        data[p + 2] = 48;
-        data[p + 3] = 250;
+        data[idx] = FRONT_PIXEL;
         return;
       }
-
       const ownerId = owner[idx];
-      if (ownerId <= 0) {
-        data[p] = 0;
-        data[p + 1] = 0;
-        data[p + 2] = 0;
-        data[p + 3] = 0;
-        return;
-      }
-
-      const faction = factions.get(ownerId);
-      if (!faction) {
-        data[p + 3] = 0;
+      if (ownerId <= 0 || !fills.has(ownerId)) {
+        data[idx] = 0;
         return;
       }
 
@@ -349,22 +366,9 @@ export class MapRenderer {
           }
         }
 
-        if (isAlliedSharedBorder) {
-          data[p] = 74;
-          data[p + 1] = 222;
-          data[p + 2] = 128;
-          data[p + 3] = 250;
-        } else {
-          data[p] = faction.borderRgb[0];
-          data[p + 1] = faction.borderRgb[1];
-          data[p + 2] = faction.borderRgb[2];
-          data[p + 3] = 240;
-        }
+        data[idx] = isAlliedSharedBorder ? ALLIED_BORDER_PIXEL : borders.get(ownerId);
       } else {
-        data[p] = faction.rgb[0];
-        data[p + 1] = faction.rgb[1];
-        data[p + 2] = faction.rgb[2];
-        data[p + 3] = faction.type === 'bot' ? 124 : faction.type === 'garrison' ? 168 : 154;
+        data[idx] = fills.get(ownerId);
       }
     };
 
@@ -377,6 +381,8 @@ export class MapRenderer {
       return;
     }
 
+    const bounds = this.territoryTileBounds;
+    bounds.fill(-1);
     let minX = w;
     let minY = h;
     let maxX = 0;
@@ -386,22 +392,41 @@ export class MapRenderer {
       paintPixel(idx);
       const x = idx % w;
       const y = (idx - x) / w;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+      const tile = 4 * (Math.floor(y / TERRITORY_UPLOAD_TILE) * this.territoryTileColumns +
+        Math.floor(x / TERRITORY_UPLOAD_TILE));
+      if (bounds[tile] < 0) {
+        bounds[tile] = bounds[tile + 2] = x;
+        bounds[tile + 1] = bounds[tile + 3] = y;
+      } else {
+        bounds[tile] = Math.min(bounds[tile], x);
+        bounds[tile + 1] = Math.min(bounds[tile + 1], y);
+        bounds[tile + 2] = Math.max(bounds[tile + 2], x);
+        bounds[tile + 3] = Math.max(bounds[tile + 3], y);
+      }
     }
 
-    if (maxX >= minX && maxY >= minY) {
-      this.territoryCtx.putImageData(
-        this.territoryImageData,
-        0,
-        0,
-        minX,
-        minY,
-        maxX - minX + 1,
-        maxY - minY + 1
-      );
+    let tileCount = 0;
+    let tileArea = 0;
+    for (let i = 0; i < bounds.length; i += 4) {
+      if (bounds[i] < 0) continue;
+      tileCount += 1;
+      tileArea += (bounds[i + 2] - bounds[i] + 1) * (bounds[i + 3] - bounds[i + 1] + 1);
+    }
+    const width = maxX - minX + 1;
+    const height = maxY - minY + 1;
+    // Małe, rozproszone fronty nie wymagają kopiowania całego prostokąta między nimi.
+    if (tileCount > 40 || width * height <= 2 * tileArea) {
+      this.territoryCtx.putImageData(this.territoryImageData, 0, 0, minX, minY, width, height);
+      return;
+    }
+    for (let i = 0; i < bounds.length; i += 4) {
+      if (bounds[i] < 0) continue;
+      this.territoryCtx.putImageData(this.territoryImageData, 0, 0, bounds[i], bounds[i + 1],
+        bounds[i + 2] - bounds[i] + 1, bounds[i + 3] - bounds[i + 1] + 1);
     }
   }
 
@@ -939,21 +964,38 @@ export class MapRenderer {
     // 1. Subtelne morskie szlaki handlowe (kropkowane)
     if (naval.tradeRoutes && naval.tradeRoutes.length > 0) {
       ctx.save();
-      ctx.lineWidth = Math.max(1, Math.min(1.8, zoom * 0.38));
-      ctx.setLineDash([3, 6]);
+      const origin = camera.worldToScreen(0, 0);
+      ctx.translate(origin.x, origin.y);
+      ctx.scale(zoom, zoom);
+      ctx.lineWidth = Math.max(1, Math.min(1.8, zoom * 0.38)) / zoom;
+      ctx.setLineDash([3 / zoom, 6 / zoom]);
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.24)';
-      for (let i = 0; i < naval.tradeRoutes.length; i += 1) {
-        const route = naval.tradeRoutes[i];
-        const pts = route.points;
-        if (!pts || pts.length < 2) continue;
-        ctx.beginPath();
-        const p0 = camera.worldToScreen(pts[0].x, pts[0].y);
-        ctx.moveTo(p0.x, p0.y);
-        for (let j = 1; j < pts.length; j += 1) {
-          const pj = camera.worldToScreen(pts[j].x, pts[j].y);
-          ctx.lineTo(pj.x, pj.y);
+      for (const route of naval.tradeRoutes) {
+        const points = route.points;
+        if (!points || points.length < 2) continue;
+        let cached = this.routePaths.get(points);
+        if (!cached) {
+          const path = new Path2D();
+          const first = points[0];
+          let minX = first.x;
+          let maxX = first.x;
+          let minY = first.y;
+          let maxY = first.y;
+          path.moveTo(first.x, first.y);
+          for (let i = 1; i < points.length; i += 1) {
+            const { x, y } = points[i];
+            path.lineTo(x, y);
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+          }
+          cached = { path, minX, maxX, minY, maxY };
+          this.routePaths.set(points, cached);
         }
-        ctx.stroke();
+        if (viewBounds && (cached.maxX < viewBounds.minX || cached.minX > viewBounds.maxX ||
+            cached.maxY < viewBounds.minY || cached.minY > viewBounds.maxY)) continue;
+        ctx.stroke(cached.path);
       }
       ctx.restore();
     }
@@ -1753,16 +1795,21 @@ export class MapRenderer {
     const baseZoom = camera.getFitZoom();
     const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
 
-    const factions = Array.from(simulation.factions.values()).filter((f) => f.tileCount >= 16);
+    const factions = this.labelFactions;
+    factions.length = 0;
+    for (const faction of simulation.factions.values()) {
+      if (faction.tileCount >= 16) factions.push(faction);
+    }
+    const rank = (f) =>
+      f.id === PLAYER_ID ? 0 : f.type === 'nation' ? 1 : f.type === 'garrison' ? 2 : 3;
     factions.sort((a, b) => {
-      const rank = (f) =>
-        f.id === PLAYER_ID ? 0 : f.type === 'nation' ? 1 : f.type === 'garrison' ? 2 : 3;
       const rDiff = rank(a) - rank(b);
       if (rDiff !== 0) return rDiff;
       return b.tileCount - a.tileCount;
     });
 
-    const placedBoxes = [];
+    const placedBoxes = this.labelBoxes;
+    placedBoxes.length = 0;
 
     for (let i = 0; i < factions.length; i += 1) {
       const faction = factions[i];
@@ -1823,9 +1870,12 @@ export class MapRenderer {
       ctx.font = labelFont(nameSize);
       const measuredWidth = ctx.measureText(nameText).width;
       const maxNameWidth = Math.min(290, this.viewWidth * 0.62);
-      if (measuredWidth > maxNameWidth) nameSize = Math.max(8.5, nameSize * maxNameWidth / measuredWidth);
-      ctx.font = labelFont(nameSize);
-      const nameW = Math.min(maxNameWidth, ctx.measureText(nameText).width);
+      let nameW = measuredWidth;
+      if (measuredWidth > maxNameWidth) {
+        nameSize = Math.max(8.5, nameSize * maxNameWidth / measuredWidth);
+        ctx.font = labelFont(nameSize);
+        nameW = Math.min(maxNameWidth, ctx.measureText(nameText).width);
+      }
       ctx.font = originalFont;
       const troopSize = Math.max(8.5, nameSize - 1.3);
       const lineGap = Math.round(nameSize * 0.62);
@@ -1867,7 +1917,12 @@ export class MapRenderer {
       if (hasFlag) {
         const flagX = sx - (nameW + flagSpace) * 0.5;
         const flagY = sy - lineGap - flagH * 0.5;
-        if (!this.drawFactionPhoto(ctx, faction, flagX, flagY, flagW, flagH)) {
+        const vector = isHuman && !playerFlag?.image ? this.getPhotoFlag(playerFlagImageSource(playerFlag)) : null;
+        if (vector) {
+          ctx.fillStyle = '#0c1520';
+          ctx.fillRect(flagX - 1, flagY - 1, flagW + 2, flagH + 2);
+          ctx.drawImage(vector, flagX, flagY, flagW, flagH);
+        } else if (!this.drawFactionPhoto(ctx, faction, flagX, flagY, flagW, flagH)) {
           drawNationFlag25D(ctx, flagX, flagY, faction.flagColors, isHuman ? playerFlag ?? null : undefined, flagW, flagH);
         }
       }
@@ -2064,7 +2119,10 @@ export class MapRenderer {
       }
       ctx.setLineDash([]);
 
-      for (const plane of [...simulation.airPatrols, ...simulation.airTradeFlights]) {
+      const patrols = simulation.airPatrols;
+      const flights = simulation.airTradeFlights;
+      for (let i = 0; i < patrols.length + flights.length; i += 1) {
+        const plane = i < patrols.length ? patrols[i] : flights[i - patrols.length];
         if (!inView(plane.x, plane.y)) continue;
         const pos = camera.worldToScreen(plane.x, plane.y);
         ctx.save();
@@ -2101,7 +2159,10 @@ export class MapRenderer {
       }
 
       const naval = simulation.naval;
-      for (const ship of [...naval.transports, ...naval.tradeShips, ...naval.defenseShips]) {
+      for (let i = 0; i < naval.transports.length + naval.tradeShips.length + naval.defenseShips.length; i += 1) {
+        const tradeIndex = i - naval.transports.length;
+        const ship = tradeIndex < 0 ? naval.transports[i] : naval.tradeShips[tradeIndex] ??
+          naval.defenseShips[tradeIndex - naval.tradeShips.length];
         if (ship.mode === 'docked' || !inView(ship.x, ship.y)) continue;
         const ownerId = ship.ownerId ?? ship.ownerFactionId;
         const radar = simulation.isShipDetectedByRadar(PLAYER_ID, ownerId, ship.x, ship.y);
@@ -2367,6 +2428,7 @@ export class MapRenderer {
         isHovered,
         {
           animTimeSec,
+          pixelRatio: this.dpr,
           ownerColor,
           showGoldAura: isActiveFoundedCap,
           showGrandCityAura: isCapturedGrandCity && !isActiveFoundedCap,

@@ -1,8 +1,12 @@
 import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
-import { subscribeToOnlinePresence } from './onlineClient.js';
+import { subscribeToOnlinePresence } from './onlinePresence.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, bindFlagPhotoClipboard, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
 
+const PLAYER_PAGE_SIZE = 30;
+const PRESENCE_RENDER_DELAY_MS = 350;
+const ACCOUNT_ACTIONS = [['nickname', 'Zmień nick'], ['reset', 'Resetuj hasło'], ['flag', 'Zmień flagę']];
+const GUEST_ACTIONS = [['nickname', 'Zmień nick'], ['flag', 'Zmień flagę']];
 const INCORRECT_PASSWORD = 'Błędne hasło — spróbuj ponownie';
 const RESET_UNAVAILABLE = 'Reset hasła jest niedostępny na tym serwerze.';
 
@@ -60,6 +64,16 @@ function initAdmin() {
   let gateRevision = 0;
   let stopPresence;
   let presence = [];
+  let presenceTimer;
+  let accountLimit = PLAYER_PAGE_SIZE;
+  let onlineLimit = PLAYER_PAGE_SIZE;
+  let guestsLimit = PLAYER_PAGE_SIZE;
+  let accountsById = new Map();
+  const guestEdits = new Map();
+  const lists = new WeakMap();
+  const moreAccounts = byId('admin-more-accounts');
+  const moreOnline = byId('admin-more-online');
+  const moreGuests = byId('admin-more-guests');
   const tabs = [...dashboard.querySelectorAll('[data-admin-tab]')];
 
   function selectTab(tab) {
@@ -93,42 +107,86 @@ function initAdmin() {
   fillOptions(symbol, [['none', 'Brak'], ['star', 'Gwiazda'], ['cross', 'Krzyż'], ['crown', 'Korona'], ['shield', 'Tarcza']]);
   colors.forEach((select) => fillOptions(select, FLAG_PALETTE));
 
-  function renderPlayers(target, players, actions, empty) {
-    const list = document.createDocumentFragment();
-    for (const player of players) {
-      const nickname = player.nickname || player.login;
-      const row = text('li', '', 'admin-person');
-      const identity = text('div', '', 'admin-identity');
-      const image = document.createElement('img');
-      image.alt = '';
-      image.width = 48;
-      image.height = 32;
-      image.src = playerFlagImageSource(player.flag);
-      const names = text('div', '');
-      const title = text('strong', nickname);
-      title.title = nickname;
-      names.append(title);
-      const details = player.statusLabel ?? (nickname !== player.login ? player.login : null);
-      if (details) names.append(text('small', details));
-      identity.append(image, names);
-      row.append(identity);
-      if (actions.length) {
-        const controls = text('div', '', 'admin-actions');
-        for (const [mode, label] of actions) {
-          const button = text('button', label, 'account-action-btn');
-          button.type = 'button';
-          button.addEventListener('click', () => {
-            try { openAction(player, mode); }
-            catch { setStatus('dashboard', 'Nie udało się otworzyć formularza.', true); }
-          });
-          controls.append(button);
-        }
-        row.append(controls);
+  function setText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+
+  function createPlayerRow(actions) {
+    const row = text('li', '', 'admin-person');
+    const identity = text('div', '', 'admin-identity');
+    const image = document.createElement('img');
+    image.alt = '';
+    image.width = 48;
+    image.height = 32;
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    const title = text('strong', '');
+    const details = text('small', '');
+    const names = text('div', '');
+    names.append(title, details);
+    identity.append(image, names);
+    row.append(identity);
+    const entry = { row, title, details, image, player: null };
+    if (actions.length) {
+      const controls = text('div', '', 'admin-actions');
+      for (const [mode, label] of actions) {
+        const button = text('button', label, 'account-action-btn');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          try { openAction(entry.player, mode); }
+          catch { setStatus('dashboard', 'Nie udało się otworzyć formularza.', true); }
+        });
+        controls.append(button);
       }
-      list.append(row);
+      row.append(controls);
     }
-    if (!list.childElementCount) list.append(text('li', empty));
-    target.replaceChildren(list);
+    return entry;
+  }
+
+  function renderPlayers(target, players, actions, empty) {
+    let list = lists.get(target);
+    if (!list) {
+      list = { rows: new Map(), empty: text('li', empty) };
+      lists.set(target, list);
+    }
+    const visible = new Set(players.map(({ id, sessionId }) => sessionId ?? id));
+    for (const [id, { row }] of list.rows) {
+      if (!visible.has(id)) {
+        row.remove();
+        list.rows.delete(id);
+      }
+    }
+    if (!players.length) {
+      if (!list.empty.parentNode) target.append(list.empty);
+      return;
+    }
+    list.empty.remove();
+    let next = target.firstChild;
+    for (const player of players) {
+      const id = player.sessionId ?? player.id;
+      let entry = list.rows.get(id);
+      if (!entry) {
+        entry = createPlayerRow(actions);
+        list.rows.set(id, entry);
+      }
+      const nickname = player.nickname || player.login;
+      if (entry.name !== nickname) {
+        entry.name = nickname;
+        setText(entry.title, nickname);
+        entry.title.title = nickname;
+      }
+      const details = player.statusLabel ?? (nickname !== player.login ? player.login : '');
+      setText(entry.details, details);
+      if (entry.details.hidden !== !details) entry.details.hidden = !details;
+      if (!entry.player || entry.renderedFlag !== player.flag) {
+        entry.renderedFlag = player.flag;
+        const source = playerFlagImageSource(player.flag);
+        if (entry.image.getAttribute('src') !== source) entry.image.src = source;
+      }
+      entry.player = player;
+      if (entry.row !== next) target.insertBefore(entry.row, next);
+      next = entry.row.nextSibling;
+    }
   }
 
   function renderAccounts() {
@@ -136,30 +194,47 @@ function initAdmin() {
     const accounts = overview?.accounts ?? [];
     const matching = accounts.filter(({ nickname, login }) =>
       `${nickname || login} ${login}`.toLocaleLowerCase('pl').includes(filter));
-    byId('admin-accounts-count').textContent = `(${accounts.length})`;
-    renderPlayers(accountsList, matching,
-      [['nickname', 'Zmień nick'], ['reset', 'Resetuj hasło'], ['flag', 'Zmień flagę']], 'Brak pasujących kont.');
+    setText(byId('admin-accounts-count'), `(${accounts.length})`);
+    moreAccounts.hidden = matching.length <= accountLimit;
+    renderPlayers(accountsList, matching.slice(0, accountLimit), ACCOUNT_ACTIONS, 'Brak pasujących kont.');
   }
 
   function renderPresence() {
     const statuses = { menu: 'Menu', lobby: 'Lobby', match: 'W meczu' };
-    const players = presence.flatMap((entry) => {
-      const nickname = normalizeNickname(entry.username);
-      if (!nickname || !Object.hasOwn(statuses, entry.status)) return [];
+    const online = [];
+    const guests = [];
+    let inGame = 0;
+    let onlineCount = 0;
+    let guestCount = 0;
+    for (const entry of presence) {
+      const guestEdit = guestEdits.get(entry.sessionId);
+      const nickname = normalizeNickname(guestEdit?.username ?? entry.username);
+      if (!nickname || !Object.hasOwn(statuses, entry.status)) continue;
+      onlineCount += 1;
+      if (entry.status === 'match') inGame += 1;
+      if (entry.isGuest === true) guestCount += 1;
+      if (online.length >= onlineLimit && (entry.isGuest !== true || guests.length >= guestsLimit)) continue;
       const room = /^[A-Z]{8}$/.test(entry.roomCode || '') ? ` · ${entry.roomCode}` : '';
-      return [{
-        ...entry,
-        nickname,
-        statusLabel: statuses[entry.status] + room,
-      }];
-    });
-    const guests = players.filter(({ isGuest }) => isGuest === true);
-    const inGame = players.filter(({ status }) => status === 'match').length;
-    byId('admin-games-count').textContent = `(${inGame})`;
-    byId('admin-guests-count').textContent = `(${guests.length})`;
-    renderPlayers(byId('admin-online'), players, [], 'Brak graczy online.');
-    renderPlayers(byId('admin-guests'), guests,
-      [['nickname', 'Zmień nick'], ['flag', 'Zmień flagę']], 'Brak aktywnych gości.');
+      const player = { ...entry, nickname, statusLabel: statuses[entry.status] + room,
+        flag: entry.isGuest ? guestEdit?.flag : accountsById.get(entry.accountId)?.flag };
+      if (online.length < onlineLimit) online.push(player);
+      if (entry.isGuest === true && guests.length < guestsLimit) guests.push(player);
+    }
+    setText(byId('admin-games-count'), `(${inGame})`);
+    setText(byId('admin-guests-count'), `(${guestCount})`);
+    moreOnline.hidden = onlineCount <= onlineLimit;
+    moreGuests.hidden = guestCount <= guestsLimit;
+    renderPlayers(byId('admin-online'), online, [], 'Brak graczy online.');
+    renderPlayers(byId('admin-guests'), guests, GUEST_ACTIONS, 'Brak aktywnych gości.');
+  }
+
+  function schedulePresenceRender() {
+    if (presenceTimer !== undefined) return;
+    presenceTimer = setTimeout(() => {
+      presenceTimer = undefined;
+      try { if (overview) renderPresence(); }
+      catch { setStatus('dashboard', 'Nie udało się wyświetlić obecności graczy.', true); }
+    }, PRESENCE_RENDER_DELAY_MS);
   }
 
   function renderOverview() {
@@ -172,6 +247,7 @@ function initAdmin() {
     }
     if (!list.childElementCount) list.append(text('li', 'Brak aktywnych pokojów.'));
     lobbiesList.replaceChildren(list);
+    accountsById = new Map(overview.accounts.map((player) => [player.id, player]));
     renderAccounts();
     renderPresence();
   }
@@ -182,8 +258,15 @@ function initAdmin() {
     stopPresence?.();
     stopPresence = null;
     presence = [];
-    byId('admin-online').replaceChildren();
-    byId('admin-guests').replaceChildren();
+    clearTimeout(presenceTimer);
+    presenceTimer = undefined;
+    accountsById.clear();
+    guestEdits.clear();
+    accountLimit = onlineLimit = guestsLimit = PLAYER_PAGE_SIZE;
+    for (const target of [accountsList, byId('admin-online'), byId('admin-guests')]) {
+      lists.delete(target);
+      target.replaceChildren();
+    }
     overview = null;
     action.close();
     accountsList.replaceChildren();
@@ -198,6 +281,7 @@ function initAdmin() {
 
   async function fetchOverview(pass) {
     const result = await adminRpc('fw_admin_get_overview', { p_admin_pass: pass });
+    if (result.ok && result.data === null) throw new Error(INCORRECT_PASSWORD);
     if (!result.ok || !Array.isArray(result.data?.accounts) || !Array.isArray(result.data?.lobbies)) {
       throw new Error('Nie udało się pobrać danych panelu. Odblokuj panel ponownie.');
     }
@@ -222,7 +306,7 @@ function initAdmin() {
     newPassword.required = mode === 'reset';
     nicknameField.hidden = mode !== 'nickname';
     newNickname.required = mode === 'nickname';
-    actionSubmit.disabled = false;
+    actionSubmit.disabled = isFlag && player.isGuest === true;
     const nickname = player.nickname || player.login;
     newNickname.value = mode === 'nickname' ? nickname : '';
     const labels = {
@@ -241,6 +325,7 @@ function initAdmin() {
     syncPhotoControls(activeAction.flag);
     setStatus('action');
     action.showModal();
+    if (isFlag && player.isGuest) stopPresence?.requestGuestFlag?.(player.sessionId);
   }
 
   login.addEventListener('submit', async (event) => {
@@ -252,25 +337,41 @@ function initAdmin() {
     submit.disabled = true;
     setStatus('login');
     try {
-      const verified = await adminRpc('fw_admin_verify', { p_admin_pass: pass });
-      if (!verified.ok) throw new Error(verified.error);
-      if (verified.data !== true) throw new Error(INCORRECT_PASSWORD);
-      const data = await fetchOverview(pass);
-      if (revision !== gateRevision) return;
-      overview = data;
-      adminPassword = pass;
-      renderOverview();
-      gate.hidden = true;
-      dashboard.hidden = lock.hidden = false;
-      selectTab(tabs[0]);
+      const loadingOverview = fetchOverview(pass);
+      stopPresence?.();
       stopPresence = subscribeToOnlinePresence({
         sessionId: crypto.randomUUID(),
         onPresence: (players) => {
           if (revision !== gateRevision) return;
           presence = players;
-          renderPresence();
+          schedulePresenceRender();
+        },
+        onGuestFlag: (sessionId, flag) => {
+          if (revision !== gateRevision || !flag) return;
+          const current = activeAction;
+          if (current?.player.sessionId === sessionId && current.mode === 'flag' && current.revision === 0) {
+            preview.src = playerFlagImageSource(flag);
+            syncPhotoControls(flag);
+            if (!flag.image) {
+              current.flag = flag;
+              layout.value = flag.layout;
+              symbol.value = flag.symbol;
+              colors.forEach((select, index) => { select.value = flag.colors[index]; });
+              colors[2].disabled = flag.layout === 'bicolor';
+            }
+          }
+          guestEdits.set(sessionId, { ...guestEdits.get(sessionId), flag });
+          schedulePresenceRender();
         },
       });
+      const data = await loadingOverview;
+      if (revision !== gateRevision) return;
+      overview = data;
+      adminPassword = pass;
+      gate.hidden = true;
+      dashboard.hidden = lock.hidden = false;
+      selectTab(tabs[0]);
+      renderOverview();
     } catch (error) {
       if (revision === gateRevision) lockDashboard(error.message || 'Nie udało się odblokować panelu.');
     } finally {
@@ -279,8 +380,20 @@ function initAdmin() {
   });
   lock.addEventListener('click', () => lockDashboard());
   window.addEventListener('pagehide', () => lockDashboard());
+  moreAccounts.addEventListener('click', () => {
+    try { accountLimit += PLAYER_PAGE_SIZE; renderAccounts(); }
+    catch { setStatus('dashboard', 'Nie udało się wyświetlić kont.', true); }
+  });
+  moreOnline.addEventListener('click', () => {
+    onlineLimit += PLAYER_PAGE_SIZE;
+    schedulePresenceRender();
+  });
+  moreGuests.addEventListener('click', () => {
+    guestsLimit += PLAYER_PAGE_SIZE;
+    schedulePresenceRender();
+  });
   search.addEventListener('input', () => {
-    try { renderAccounts(); }
+    try { accountLimit = PLAYER_PAGE_SIZE; renderAccounts(); }
     catch { setStatus('dashboard', 'Nie udało się wyświetlić kont.', true); }
   });
   refresh.addEventListener('click', async () => {
@@ -336,6 +449,7 @@ function initAdmin() {
     const current = activeAction;
     if (current?.mode !== 'flag' || current.saving || !file) return;
     const revision = ++current.revision;
+    let allowSave = !actionSubmit.disabled;
     actionSubmit.disabled = true;
     photo.value = '';
     setStatus('action');
@@ -344,6 +458,7 @@ function initAdmin() {
       const flag = await makePhotoFlag(file);
       if (current !== activeAction || revision !== current.revision) return;
       current.flag = flag;
+      allowSave = true;
       preview.src = playerFlagImageSource(flag);
       syncPhotoControls(flag);
     } catch {
@@ -352,7 +467,7 @@ function initAdmin() {
         setStatus('action', 'Nie udało się wczytać zdjęcia.', true);
       }
     } finally {
-      if (current === activeAction && revision === current.revision) actionSubmit.disabled = false;
+      if (current === activeAction && revision === current.revision) actionSubmit.disabled = !allowSave;
     }
   };
   photo.addEventListener('change', () => { void preparePhoto(photo.files?.[0]); });
@@ -393,14 +508,14 @@ function initAdmin() {
       if (adminPassword !== pass || current !== activeAction) return;
       if (!result.ok || result.data !== true) throw new Error(result.error || 'Serwer odrzucił zmianę.');
       if (guest) {
-        presence = presence.map((entry) => entry.sessionId === current.player.sessionId
-          ? { ...entry, ...(isFlag ? { flag: body.p_flag } : { username: body.p_username }) }
-          : entry);
+        const id = current.player.sessionId;
+        guestEdits.set(id, { ...guestEdits.get(id), ...(isFlag ? { flag: body.p_flag } : { username: body.p_username }) });
         renderPresence();
       } else {
         if (isFlag) current.player.flag = body.p_flag;
         if (current.mode === 'nickname') current.player.nickname = body.p_new_nickname;
         renderAccounts();
+        if (isFlag) schedulePresenceRender();
       }
       action.close();
       setStatus('dashboard', message);

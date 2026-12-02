@@ -1,3 +1,4 @@
+import { subscribeToOnlinePresence } from './onlinePresence.js';
 import {
   COUNTDOWN_SECONDS,
   DEFAULT_MAP_ID,
@@ -43,7 +44,7 @@ import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCount
 import { canBuildPort } from './techTree.js';
 import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
-import { OnlineClient, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles, subscribeToOnlinePresence } from './onlineClient.js';
+import { OnlineClient, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles } from './onlineClient.js';
 
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
@@ -755,23 +756,14 @@ class FloatWarsApp {
     this.guestNick = this.lobbyManager.getSavedGuestNickname() ?? this.rollGuestNickname();
     this.lobbyManager.setNickname(this.guestNick);
     this.guestFlag = this.lobbyManager.profile.flag;
-    this.startOnlinePresence();
     this.bindPlayerFlagEditor();
     this.applyProfileSession();
-    if (this.accountManager.getSession()?.userId) {
-      this.accountManager.loadCloudProfile().then((result) => {
-        if (result.ok) {
-          this.applyProfileSession();
-          this.renderAccountState();
-        }
-      });
-    }
     this.bindSoundAndChangelog();
     this.bindReleaseNews();
     if (this.saveManager.isCloudMode()) {
       window.setInterval(() => this.pollCloudSaveLobby(), SAVE_LOBBY_POLL_MS);
     }
-    this.renderAccountState();
+    this.renderAccountState(false);
     this.renderLobbyAvailability();
     this.buildLobbyMapGrid();
     this.bindEvents();
@@ -787,6 +779,15 @@ class FloatWarsApp {
       this.selectedMapId = requestedMap;
     }
 
+    this.setAppState('menu');
+    requestAnimationFrame((timestamp) => this.loop(timestamp));
+    setTimeout(() => {
+      this.startOnlinePresence();
+      const accountId = this.accountManager.getSession()?.userId;
+      this.syncLiveProfileSubscription(accountId);
+      if (accountId) void this.refreshLiveProfiles();
+    }, 0);
+
     const autostart = params.get('autostart') === '1';
     const skipCountdown = params.get('skip') === '1';
 
@@ -800,13 +801,12 @@ class FloatWarsApp {
         this.startCountdownPhase();
       }
     } else {
-      this.setAppState('menu');
       await this.loadMap(this.selectedMapId, true);
-      this.applyAmbientCameraPose(true);
-      this.restoreOnlineRoom();
+      if (this.state === 'menu') {
+        this.applyAmbientCameraPose(true);
+        void this.restoreOnlineRoom();
+      }
     }
-
-    requestAnimationFrame((ts) => this.loop(ts));
   }
 
   /**
@@ -1550,10 +1550,17 @@ class FloatWarsApp {
   }
 
   startCountdownPhase() {
-    if (this.selectedMapId === 'world-large' && !this.isMapLoaded(this.selectedMapId)) {
-      this.loadMap(this.selectedMapId, true).then(() => {
-        if (this.selectedMapId === 'world-large' && this.isMapLoaded(this.selectedMapId)) this.startCountdownPhase();
-      }).catch(reportGameError);
+    if (!this.isMapLoaded(this.selectedMapId)) {
+      const mapId = this.selectedMapId;
+      if (this.pendingCountdownMap === mapId) return;
+      this.pendingCountdownMap = mapId;
+      const lobby = this.lobbyManager.getActiveLobby();
+      this.loadMap(mapId, true).then(() => {
+        if (this.selectedMapId === mapId && this.isMapLoaded(mapId) &&
+            this.lobbyManager.getActiveLobby() === lobby) this.startCountdownPhase();
+      }).catch(reportGameError).finally(() => {
+        if (this.pendingCountdownMap === mapId) this.pendingCountdownMap = null;
+      });
       return;
     }
     this.closeEscapeModal();
@@ -1808,9 +1815,9 @@ class FloatWarsApp {
     }
   }
 
-  renderAccountState() {
+  renderAccountState(syncCloud = true) {
     const session = this.accountManager.getSession();
-    this.syncLiveProfileSubscription(session?.userId);
+    if (syncCloud) this.syncLiveProfileSubscription(session?.userId);
     const cloudInfo = getCloudStatusInfo();
 
     if (this.cloudStatusDot) {
@@ -2235,12 +2242,13 @@ class FloatWarsApp {
             accountId: account?.userId ?? null,
             username: account?.nickname || account?.login || this.guestNick,
             isGuest: !account?.userId,
-            flag: this.lobbyManager.profile.flag,
+            hasPhoto: Boolean(this.lobbyManager.profile.flag?.image),
             status: this.state === 'running' ? 'match' : this.state === 'lobby' ? 'lobby'
               : this.state === 'countdown' ? 'match' : 'menu',
             roomCode: lobby?.visibility === 'public' ? (this.online?.code ?? lobby.code ?? null) : null,
           };
         },
+        getGuestFlag: () => this.accountManager.isLoggedIn() ? null : this.guestFlag,
         onGuestEdit: () => { void this.refreshGuestProfileEdit(); },
       });
     } catch (error) {
@@ -2316,7 +2324,20 @@ class FloatWarsApp {
     }
   }
 
-  async refreshLiveProfiles() {
+  refreshLiveProfiles() {
+    const accountId = this.accountManager.getSession()?.userId;
+    if (this.liveProfileRefresh?.accountId === accountId && this.liveProfileRefresh) {
+      return this.liveProfileRefresh.task;
+    }
+    const task = this.loadAndApplyLiveProfiles();
+    this.liveProfileRefresh = { accountId, task };
+    void task.then(() => {
+      if (this.liveProfileRefresh?.task === task) this.liveProfileRefresh = null;
+    });
+    return task;
+  }
+
+  async loadAndApplyLiveProfiles() {
     try {
       const result = await this.accountManager.loadCloudProfile();
       const session = this.accountManager.getSession();
@@ -4604,7 +4625,6 @@ class FloatWarsApp {
       if (this.onlineMatch) this.simulation.updateVisualEffects(dt);
       else simTicked = this.simulation.update(dt);
       if (simTicked) {
-        this.renderer.syncTerritoryImageData(this.simulation);
         this.hud.sync(this.simulation, this.placementMode);
       }
       if (this.activeSpeedVote) {

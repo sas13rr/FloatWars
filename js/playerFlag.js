@@ -93,9 +93,23 @@ function getStripes({ layout, colors }) {
   ]);
 }
 
+const flagSourcesByDesign = new Map();
+const flagSourcesByObject = new WeakMap();
+
 export function playerFlagImageSource(flag) {
+  const cached = flag && flagSourcesByObject.get(flag);
+  if (cached) return cached;
   const design = normalizePlayerFlag(flag) || DEFAULT_PLAYER_FLAG;
-  if (design.image) return design.image;
+  if (design.image) {
+    flagSourcesByObject.set(flag, design.image);
+    return design.image;
+  }
+  const key = `${design.layout}:${design.symbol}:${design.colors.join(',')}`;
+  let source = flagSourcesByDesign.get(key);
+  if (source) {
+    if (flag && typeof flag === 'object') flagSourcesByObject.set(flag, source);
+    return source;
+  }
   const stripes = getStripes(design).map(([x, y, w, h, color]) =>
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}"/>`
   ).join('');
@@ -104,7 +118,11 @@ export function playerFlagImageSource(flag) {
     ? `<path d="${path}" fill="${SYMBOL_FILL}" stroke="${SYMBOL_STROKE}" stroke-width="${SYMBOL_STROKE_WIDTH}" stroke-linejoin="round"/>`
     : '';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${FLAG_WIDTH} ${FLAG_HEIGHT}">${stripes}${symbol}</svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  source = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  if (flagSourcesByDesign.size >= 256) flagSourcesByDesign.delete(flagSourcesByDesign.keys().next().value);
+  flagSourcesByDesign.set(key, source);
+  if (flag && typeof flag === 'object') flagSourcesByObject.set(flag, source);
+  return source;
 }
 
 export function paintPlayerFlag(ctx, x, y, width, height, flag) {

@@ -1,6 +1,6 @@
-# FloatWars · Beta 1.6
+# FloatWars · Beta 1.7
 
-![Wersja Beta 1.6](https://img.shields.io/badge/wersja-Beta%201.6-e8aa3b)
+![Wersja Beta 1.7](https://img.shields.io/badge/wersja-Beta%201.7-e8aa3b)
 ![Sterowanie na komputerze i telefonie](https://img.shields.io/badge/sterowanie-komputer%20%2F%20telefon-3178c6)
 [![Wdrożenie GitHub Pages](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml/badge.svg)](https://github.com/sas13rr/FloatWars/actions/workflows/deploy.yml)
 
@@ -20,7 +20,7 @@ Beta 1.4 dodaje nicki GośćXXX, wspólny modal profilu i konta, handel lotniczy
 
 Beta 1.5 wstrzymuje handel między walczącymi krajami, ustawia dominację na 85% lądu, zachowuje pełne odliczanie w Multiplayerze i daje graczom 11% premii do regeneracji żołnierzy.
 
-Beta 1.6 dodaje wklejanie zdjęć jako flag, nicki do 36 znaków i flagi narodowe dla nacji AI. Flagi na mapie skalują się razem z nazwami graczy.
+Beta 1.7 przyspiesza start gry, ogranicza odświeżanie HUD-u i usprawnia renderowanie dużych map na komputerach i telefonach.
 
 **[▶️ Zagraj teraz](https://sas13rr.github.io/FloatWars/)**
 

@@ -1424,6 +1424,54 @@ export function drawHandshakeBadge25D(ctx, cx, cy) {
   ctx.restore();
 }
 
+const LANDMARK_CACHE_PIXEL_LIMIT = 3_000_000;
+const landmarkSprites = new Map();
+let landmarkSpritePixels = 0;
+
+function drawStaticLandmark(ctx, x, y, unit, modelType, hovered, playerCapital) {
+  drawStonePlinth(ctx, x, y, unit, playerCapital ? 7.8 : 6.8, playerCapital);
+  const city = Object.hasOwn(CITY_LANDMARKS, modelType) ? CITY_LANDMARKS[modelType] : null;
+  return city ? drawCityLandmark(ctx, x, y, unit, city) :
+    (REGIONAL_CAPITAL_MODELS.has(modelType) ? drawCapitalArchitecture(ctx, x, y, unit, modelType) : undefined) ??
+      drawLandmarkBody(ctx, x, y, unit, modelType, hovered);
+}
+
+function drawLandmarkSprite(ctx, x, y, unit, modelType, hovered, playerCapital, dpr) {
+  if (!Number.isInteger(dpr) || !Number.isInteger(unit) || typeof document === 'undefined') {
+    return drawStaticLandmark(ctx, x, y, unit, modelType, hovered, playerCapital);
+  }
+  const key = `${modelType}:${unit}:${hovered}:${playerCapital}:${dpr}`;
+  try {
+    let sprite = landmarkSprites.get(key);
+    if (!sprite) {
+      const canvas = document.createElement('canvas');
+      const left = 24 * unit;
+      const top = 54 * unit;
+      const width = left * 2;
+      const height = top + 12 * unit;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const buffer = canvas.getContext('2d');
+      if (!buffer) return drawStaticLandmark(ctx, x, y, unit, modelType, hovered, playerCapital);
+      buffer.scale(dpr, dpr);
+      const modelHeight = drawStaticLandmark(buffer, left, top, unit, modelType, hovered, playerCapital);
+      const pixels = canvas.width * canvas.height;
+      while (landmarkSprites.size && landmarkSpritePixels + pixels > LANDMARK_CACHE_PIXEL_LIMIT) {
+        const oldest = landmarkSprites.keys().next().value;
+        landmarkSpritePixels -= landmarkSprites.get(oldest).pixels;
+        landmarkSprites.delete(oldest);
+      }
+      sprite = { canvas, left, top, width, height, modelHeight, pixels };
+      landmarkSprites.set(key, sprite);
+      landmarkSpritePixels += pixels;
+    }
+    ctx.drawImage(sprite.canvas, x - sprite.left, y - sprite.top, sprite.width, sprite.height);
+    return sprite.modelHeight;
+  } catch {
+    return drawStaticLandmark(ctx, x, y, unit, modelType, hovered, playerCapital);
+  }
+}
+
 /**
  * Główny punkt rysowania ikonicznego budynku 2.5D Stolicy / Zabytku z cokołem i mikro-animacjami.
  *
@@ -1453,12 +1501,7 @@ export function drawLandmark25D(ctx, cx, cy, u, modelType, isHovered = false, op
     drawGrandCitySilverBlueAura(ctx, cx, cy, u, animTimeSec);
   }
 
-  drawStonePlinth(ctx, cx, cy, u, isPlayerCapital ? 7.8 : 6.8, isPlayerCapital);
-
-  const city = Object.hasOwn(CITY_LANDMARKS, modelType) ? CITY_LANDMARKS[modelType] : null;
-  const heightUnits = city ? drawCityLandmark(ctx, cx, cy, u, city) :
-    (REGIONAL_CAPITAL_MODELS.has(modelType) ? drawCapitalArchitecture(ctx, cx, cy, u, modelType) : undefined) ??
-      drawLandmarkBody(ctx, cx, cy, u, modelType, isHovered);
+  const heightUnits = drawLandmarkSprite(ctx, cx, cy, u, modelType, isHovered, isPlayerCapital, options.pixelRatio);
 
   // Pulsujące czerwone światełko na iglicach wysokich wież
   if (TALL_BEACON_MODELS.has(modelType)) {

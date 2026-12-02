@@ -615,6 +615,10 @@ class FrontierMinHeap {
   }
 }
 
+const EMPTY_CITY_BONUSES = Object.freeze({
+  popPct: 0, attackPct: 0, defensePct: 0, goldPct: 0, regenPct: 0, tradePct: 0,
+});
+
 export class GameSimulation {
   constructor() {
     this.mapData = null;
@@ -2394,16 +2398,9 @@ export class GameSimulation {
   /**
    * Zbiera łączne subtelne premie % (+2.5% do +5% za miasto) ze wszystkich podbitych historycznych Dużych Miast.
    */
-  getFactionCityBonuses(faction) {
-    const totals = {
-      popPct: 0,
-      attackPct: 0,
-      defensePct: 0,
-      goldPct: 0,
-      regenPct: 0,
-      tradePct: 0,
-      cities: [],
-    };
+  getFactionCityBonuses(faction, includeCities = true) {
+    if (!includeCities && !faction?.grandCities?.length) return EMPTY_CITY_BONUSES;
+    const totals = { ...EMPTY_CITY_BONUSES, cities: includeCities ? [] : null };
     if (!faction || !Array.isArray(faction.grandCities)) return totals;
     for (let i = 0; i < faction.grandCities.length; i += 1) {
       const gc = faction.grandCities[i];
@@ -2416,7 +2413,7 @@ export class GameSimulation {
         if (b.regenPct) totals.regenPct += b.regenPct;
         if (b.tradePct) totals.tradePct += b.tradePct;
       }
-      totals.cities.push({
+      totals.cities?.push({
         id: gc.id,
         name: gc.name,
         label: gc.cityBonusLabel || formatCityBonusLabel(gc.cityBonus),
@@ -2523,8 +2520,8 @@ export class GameSimulation {
     }
   }
 
-  getDepositIncomeByOwner() {
-    const incomeByOwner = new Map();
+  getDepositIncomeByOwner(incomeByOwner = new Map()) {
+    incomeByOwner.clear();
     for (const { type, x, y } of this.resourceDeposits) {
       const ownerId = this.ownerGrid[y * this.width + x];
       const owner = ownerId > 0 ? this.factions.get(ownerId) : null;
@@ -2546,7 +2543,7 @@ export class GameSimulation {
       return;
     }
     const mods = getTechModifiers(faction.techs);
-    const cityBonuses = this.getFactionCityBonuses(faction);
+    const cityBonuses = this.getFactionCityBonuses(faction, false);
     const hasCap = Boolean(faction.capital);
 
     let aiPopMult = 1.0;
@@ -3982,7 +3979,7 @@ export class GameSimulation {
   stepAirTrade(tickDt) {
     const dispatch = this.simTickCount % AIR_TRADE_INTERVAL_TICKS === 0;
     if (!dispatch && this.airTradeFlights.length === 0) return;
-    const activeBases = new Set();
+    const activeBases = dispatch ? new Set() : null;
     for (let i = this.airTradeFlights.length - 1; i >= 0; i -= 1) {
       const flight = this.airTradeFlights[i];
       const origin = this.factions.get(flight.ownerId);
@@ -3995,7 +3992,7 @@ export class GameSimulation {
         continue;
       }
       if (!this.moveAirPatrolToward(flight, flight.targetX, flight.targetY, AIR_TRADE_SPEED * tickDt)) {
-        activeBases.add(flight.airbaseId);
+        activeBases?.add(flight.airbaseId);
         continue;
       }
       this.airTradeFlights.splice(i, 1);
@@ -5176,7 +5173,8 @@ export class GameSimulation {
     });
 
     this.runTickSubsystem('Ekonomia', () => {
-      const depositIncome = this.resourceDeposits.length > 0 ? this.getDepositIncomeByOwner() : null;
+      const depositIncome = this.resourceDeposits.length > 0
+        ? this.getDepositIncomeByOwner(this.depositIncomeScratch ??= new Map()) : null;
       for (const faction of this.factions.values()) {
         if (faction.tileCount > 0) this.stepFactionEconomy(faction, tickDt, depositIncome?.get(faction.id) ?? 0);
       }
@@ -5202,10 +5200,17 @@ export class GameSimulation {
           this.onlineWinner = leader.id;
           return;
         }
-        const players = [...this.factions.values()].filter((faction) => faction.type === 'player' && faction.tileCount > 0);
-        if (players.length === 0 || (this.onlinePlayerCount > 1 && players.length === 1)) {
+        let remaining = 0;
+        let survivor = 0;
+        for (const faction of this.factions.values()) {
+          if (faction.type !== 'player' || faction.tileCount <= 0) continue;
+          remaining += 1;
+          if (remaining > 1) return;
+          survivor = faction.id;
+        }
+        if (remaining === 0 || this.onlinePlayerCount > 1) {
           this.onlineFinished = true;
-          this.onlineWinner = players[0]?.id ?? 0;
+          this.onlineWinner = survivor;
         }
         return;
       }
@@ -5296,7 +5301,7 @@ export class GameSimulation {
       }
 
       const atkMods = getTechModifiers(attacker.techs);
-      const atkCityBonuses = this.getFactionCityBonuses(attacker);
+      const atkCityBonuses = this.getFactionCityBonuses(attacker, false);
       const atkPowerMult = atkMods.attackPowerMult * (1 + atkCityBonuses.attackPct) * (season?.attackPower ?? 1);
       const isGarrisonAttacker = attacker.type === 'garrison';
 
@@ -5310,7 +5315,7 @@ export class GameSimulation {
         this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
       const defender = attack.targetOwnerId > 0 ? this.factions.get(attack.targetOwnerId) : null;
       const startingDefense = defender ? getTechModifiers(defender.techs).defenseMult *
-        (1 + this.getFactionCityBonuses(defender).defensePct) *
+        (1 + this.getFactionCityBonuses(defender, false).defensePct) *
         (defenderIsTraitor ? TRAITOR_DEFENSE_MULT : 1) : 1;
       const momentum = getFrontMomentum(attack.troopsRemaining, atkPowerMult, defender, startingDefense);
       const militaryBaseBonus = attacker.militaryBases.length > 0
@@ -5375,7 +5380,7 @@ export class GameSimulation {
           troopCost = (2.9 / atkPowerMult) * terrainLossMult;
         } else {
           const defMods = getTechModifiers(defender.techs);
-          const defCityBonuses = this.getFactionCityBonuses(defender);
+          const defCityBonuses = this.getFactionCityBonuses(defender, false);
           const defTotalMult =
             defMods.defenseMult *
             (1 + defCityBonuses.defensePct) *
@@ -6193,11 +6198,12 @@ export class GameSimulation {
     return true;
   }
 
-  consumeDirtyOverlayState() {
+  consumeDirtyOverlayState(reusablePixels = []) {
     const full = this.fullOverlayDirty;
     const pixels = this.dirtyPixels;
     this.fullOverlayDirty = false;
-    this.dirtyPixels = [];
+    reusablePixels.length = 0;
+    this.dirtyPixels = reusablePixels;
     return { full, pixels };
   }
 }

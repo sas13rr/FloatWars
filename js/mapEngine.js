@@ -8,13 +8,14 @@ import {
 import { getOfflineLandPolygons } from './offlineAtlas.js';
 
 const ATLAS_SOURCES = [
+  `${import.meta.env?.BASE_URL ?? './'}atlas/land-50m.json`,
   'https://cdn.jsdelivr.net/npm/world-atlas@2/land-50m.json',
   'https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json',
 ];
 
 /**
  * Silnik rasteryzacji map FloatWars:
- * - Pobiera i dekoduje geometrię lądu z world-atlas (jsDelivr) lub przełącza się na generator offline.
+ * - Wczytuje geometrię world-atlas z aplikacji, z zapasowym źródłem CDN i generatorem offline.
  * - Rysuje kontynenty na ukrytym canvasie w granicach (lat/lon) wybranej strefy.
  * - Rasteryzuje wynik do tablicy Uint8Array (0=woda, 1=ląd, 2=wybrzeże, 3=wyżyny).
  * - Generuje ostry bufor ImageData do błyskawicznego renderowania bez wygładzania.
@@ -29,48 +30,44 @@ export class MapEngine {
   }
 
   async ensureAtlasLoaded() {
-    if (this.landPolygons) {
-      return this.atlasSource;
-    }
+    if (this.landPolygons) return this.atlasSource;
+    this.atlasLoad ??= this.loadDefaultAtlas();
+    return this.atlasLoad;
+  }
 
+  async loadDefaultAtlas() {
     for (const url of ATLAS_SOURCES) {
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4500);
-        const response = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeoutId);
-
-        if (!response.ok) continue;
-        const topology = await response.json();
-        const polygons = decodeTopoJsonLand(topology);
-
-        if (polygons.length > 0) {
-          this.landPolygons = polygons;
-          this.atlasSource = url.includes('50m') ? 'cdn-50m' : 'cdn-110m';
-          return this.atlasSource;
-        }
+        this.landPolygons = await this.fetchAtlas(url, 4500);
+        this.atlasSource = url.includes('50m') ? 'cdn-50m' : 'cdn-110m';
+        return this.atlasSource;
       } catch {
-        // Przejdź do kolejnego źródła lub generatora awaryjnego offline
+        // Przejdź do kolejnego źródła lub generatora awaryjnego offline.
       }
     }
-
     this.landPolygons = getOfflineLandPolygons();
     this.atlasSource = 'offline';
     return this.atlasSource;
   }
 
+  async fetchAtlas(url, timeoutMs) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) throw new Error('Atlas jest niedostępny.');
+    const polygons = decodeTopoJsonLand(await response.json());
+    if (!polygons.length) throw new Error('Atlas nie zawiera kontynentów.');
+    return polygons;
+  }
+
   async getAtlasForMatch(source) {
     if (source === this.atlasSource && this.landPolygons) return this.landPolygons;
     if (source === 'offline') return getOfflineLandPolygons();
-    const url = ATLAS_SOURCES.find((entry) => source === (entry.includes('50m') ? 'cdn-50m' : 'cdn-110m'));
-    if (!url) throw new Error('Pokój podał nieznane źródło mapy.');
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
-      if (!response.ok) throw new Error('Atlas jest niedostępny.');
-      const polygons = decodeTopoJsonLand(await response.json());
-      if (polygons.length) return polygons;
-    } catch (error) {
-      console.warn('Nie udało się pobrać atlasu pokoju.', error);
+    for (const url of ATLAS_SOURCES) {
+      if (source !== (url.includes('50m') ? 'cdn-50m' : 'cdn-110m')) continue;
+      try {
+        return await this.fetchAtlas(url, 6000);
+      } catch {
+        // Dla meczu online używaj tylko tej samej wersji atlasu co host.
+      }
     }
     throw new Error('Nie udało się pobrać mapy Hosta. Ponawiam próbę.');
   }

@@ -1,3 +1,4 @@
+import { realtimeEndpoint } from './onlinePresence.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 
@@ -41,13 +42,6 @@ const ACTION_ARGS = {
 // Aktualne migracje prywatnych kanałów i wznowień są w cloudConfig.js (D2, D3).
 const DIAGNOSTIC_TOPIC = 'realtime:floatwars:diagnostics';
 const CLOUD_TEST_TIMEOUT_MS = 6000;
-
-function realtimeEndpoint() {
-  const endpoint = new URL(`${SUPABASE_URL}/realtime/v1/websocket`);
-  endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-  endpoint.search = new URLSearchParams({ apikey: SUPABASE_ANON_KEY, vsn: '1.0.0' });
-  return endpoint;
-}
 
 const LIVE_PROFILE_TOPIC = 'realtime:fw:live-profile-updates';
 const LIVE_PROFILE_HEARTBEAT_MS = 25_000;
@@ -140,136 +134,6 @@ export function subscribeToLiveProfiles(accountManager, accountId, onUpdate, onR
   return () => {
     stopped = true;
     reconnect(socket);
-  };
-}
-
-const ONLINE_PRESENCE_TOPIC = 'realtime:fw:online-presence';
-// Supabase accepts up to five Presence calls per client in a rolling 30-second window.
-const PRESENCE_TRACK_INTERVAL_MS = 6200;
-
-export function subscribeToOnlinePresence({ sessionId, getProfile, onPresence, onGuestEdit }) {
-  if (!isCloudConfigured()) return () => {};
-  let socket;
-  let timer;
-  let retry;
-  let lastTrack = -Infinity;
-  let previousProfile;
-  let presenceReady = false;
-  let awaitingPong = false;
-  const members = new Map();
-  let stopped = false;
-  let ref = 2;
-
-  function send(topic, event, payload, explicitRef = String(++ref)) {
-    socket.send(JSON.stringify({
-      topic, event, payload, ref: explicitRef,
-      join_ref: topic === ONLINE_PRESENCE_TOPIC ? '1' : topic === LIVE_PROFILE_TOPIC ? '2' : null,
-    }));
-  }
-
-  function track() {
-    if (!getProfile || !presenceReady || performance.now() - lastTrack < PRESENCE_TRACK_INTERVAL_MS) return;
-    const profile = { sessionId, ...getProfile() };
-    const signature = JSON.stringify(profile);
-    if (signature === previousProfile) return;
-    send(ONLINE_PRESENCE_TOPIC, 'presence', { event: 'track', payload: profile });
-    previousProfile = signature;
-    lastTrack = performance.now();
-  }
-
-  function updateMembers(event, payload) {
-    if (!onPresence) return;
-    if (event === 'presence_state') members.clear();
-    const joins = event === 'presence_state' ? payload : payload.joins;
-    for (const [id, entry] of Object.entries(joins ?? {})) {
-      if (!ACCOUNT_UUID.test(id)) continue;
-      const profile = entry?.metas?.find((meta) => meta.sessionId === id);
-      if (profile) members.set(id, profile);
-    }
-    for (const [id, entry] of Object.entries(payload.leaves ?? {})) {
-      const current = members.get(id);
-      if (current && entry?.metas?.some((meta) => meta.phx_ref === current.phx_ref)) members.delete(id);
-    }
-    onPresence([...members.values()]);
-  }
-
-  function restart(active) {
-    if (socket !== active) return;
-    socket = null;
-    clearInterval(timer);
-    active?.close();
-    clearTimeout(retry);
-    members.clear();
-    onPresence?.([]);
-    if (!stopped) retry = setTimeout(connect, 2500);
-  }
-
-  function connect() {
-    try {
-      const active = new WebSocket(realtimeEndpoint());
-      socket = active;
-      presenceReady = false;
-      awaitingPong = false;
-      previousProfile = null;
-      let joinedAt = performance.now();
-      let nextPing = joinedAt + LIVE_PROFILE_HEARTBEAT_MS;
-      active.addEventListener('open', () => {
-        try {
-          if (socket !== active) return;
-          send(ONLINE_PRESENCE_TOPIC, 'phx_join', {
-            config: { private: true, presence: { enabled: true, key: sessionId }, broadcast: { self: false } },
-          }, '1');
-          if (onGuestEdit) send(LIVE_PROFILE_TOPIC, 'phx_join', {
-            config: { private: true, presence: { enabled: false }, broadcast: { self: false } },
-          }, '2');
-        } catch { restart(active); }
-      });
-      active.addEventListener('message', ({ data }) => {
-        try {
-          if (socket !== active) return;
-          const { topic, event, payload, ref: responseRef } = JSON.parse(data);
-          if (topic === 'phoenix' && event === 'phx_reply') awaitingPong = false;
-          if (event === 'phx_error' || event === 'phx_close') return restart(active);
-          if (topic === ONLINE_PRESENCE_TOPIC) {
-            if (event === 'phx_reply' && responseRef === '1') {
-              if (payload.status !== 'ok') return restart(active);
-              joinedAt = performance.now();
-              presenceReady = true;
-              track();
-            } else if (event === 'presence_state' || event === 'presence_diff') {
-              updateMembers(event, payload);
-            }
-          } else if (topic === LIVE_PROFILE_TOPIC) {
-            if (event === 'phx_reply' && responseRef === '2' && payload.status === 'ok') onGuestEdit?.();
-            if (event === 'broadcast' && payload?.event === 'guest_profile_updated' &&
-                payload.payload?.sessionId === sessionId) onGuestEdit?.();
-          }
-        } catch (error) {
-          console.warn('Nie udało się odczytać obecności graczy.', error);
-        }
-      });
-      active.addEventListener('close', () => restart(active));
-      active.addEventListener('error', () => restart(active));
-      timer = setInterval(() => {
-        try {
-          const now = performance.now();
-          if (!presenceReady && now - joinedAt > CLOUD_TEST_TIMEOUT_MS) return restart(active);
-          if (now >= nextPing) {
-            if (awaitingPong) return restart(active);
-            send('phoenix', 'heartbeat', {});
-            awaitingPong = true;
-            nextPing = now + LIVE_PROFILE_HEARTBEAT_MS;
-          }
-          track();
-        } catch { restart(active); }
-      }, 1000);
-    } catch { restart(socket); }
-  }
-
-  connect();
-  return () => {
-    stopped = true;
-    restart(socket);
   };
 }
 

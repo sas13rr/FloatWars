@@ -1610,6 +1610,7 @@ body[data-state='lobby'] .hud-cluster {
   transform-origin: left center;
   transform: scaleX(0);
   transition: transform 120ms linear;
+  will-change: transform;
 }
 
 .countdown-bar {
@@ -4855,10 +4856,6 @@ body .fw-tile-btn :is(.hud-action-title, .hud-action-meta) {
   border-top-color: #85dec785;
 }
 
-:is(.menu-center-panel, .menu-topbar, .fw-dock, .diplomacy-popover) {
-  backdrop-filter: blur(7px);
-}
-
 .hud-leaderboard,
 .fw-dock {
   border-top-color: #f7c3738a;
@@ -5193,3 +5190,5 @@ body.admin-page {
 .player-slot-name, .lb-name-text, .account-user-label { min-width: 0; }
 .lb-name-wrap { display: flex; }
 .flag-photo-trigger:disabled { opacity: 0.65; cursor: default; }
+
+.lb-player-flag[hidden], .lb-color-dot[hidden] { display: none; }

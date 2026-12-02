@@ -209,7 +209,13 @@ export const TECH_NODES_BY_ID = Object.freeze(
  * Zwraca zbiorcze modyfikatory bojowe i ekonomiczne dla zestawu wykupionych badań.
  * @param {Set<string>} unlockedSet
  */
+const DEFAULT_TECH_MODIFIERS = Object.freeze(calculateTechModifiers());
+
 export function getTechModifiers(unlockedSet) {
+  return unlockedSet?.size ? calculateTechModifiers(unlockedSet) : DEFAULT_TECH_MODIFIERS;
+}
+
+function calculateTechModifiers(unlockedSet) {
   const has = (id) => Boolean(unlockedSet && unlockedSet.has(id));
 
   let attackPowerMult = 1.0;
