@@ -49,9 +49,14 @@
         <h2 id="admin-action-title"></h2>
         <div id="admin-flag-editor" class="admin-fields" hidden>
           <img id="admin-flag-preview" class="admin-flag-preview" alt="Podgląd flagi" width="80" height="54" />
-          <label for="admin-photo">Zdjęcie jako flaga
-            <input id="admin-photo" class="text-input" type="file" accept="image/*" />
-          </label>
+          <div class="flag-photo">
+            <div class="flag-photo-actions">
+              <input id="admin-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="admin-flag-photo-status" />
+              <label class="flag-photo-trigger" for="admin-photo">📷 Wybierz zdjęcie</label>
+              <button id="admin-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
+            </div>
+            <p id="admin-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
+          </div>
           <button id="admin-default-flag" class="account-action-btn" type="button">Przywróć domyślną flagę SVG</button>
           <div id="admin-vector-editor" class="admin-flag-controls">
             <label for="admin-layout">Układ<select id="admin-layout" class="text-input"></select></label>

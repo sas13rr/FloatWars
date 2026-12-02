@@ -123,9 +123,14 @@
                 <img id="player-flag-preview" width="36" height="24" alt="Podgląd flagi gracza" />
               </summary>
               <p id="player-profile-mode" class="profile-help"></p>
-              <label class="profile-photo-label" for="player-flag-photo">Zdjęcie jako flaga
-                <input id="player-flag-photo" class="text-input" type="file" accept="image/*" />
-              </label>
+              <div class="flag-photo">
+                <div class="flag-photo-actions">
+                  <input id="player-flag-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="player-flag-photo-status" />
+                  <label class="flag-photo-trigger" for="player-flag-photo">📷 Wybierz zdjęcie</label>
+                  <button id="player-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
+                </div>
+                <p id="player-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
+              </div>
               <p class="profile-help">Przycinamy środek zdjęcia do 160 × 108 px. Zmień układ lub kolor, aby wrócić do flagi z paskami.</p>
               <div id="player-flag-controls" class="player-flag-controls">
                 <label for="player-flag-layout">Układ

@@ -466,6 +466,8 @@ class FloatWarsApp {
       const colors = [1, 2, 3].map((i) => document.getElementById(`player-flag-color-${i}`));
       const mode = document.getElementById('player-profile-mode');
       const photo = document.getElementById('player-flag-photo');
+      const photoStatus = document.getElementById('player-flag-photo-status');
+      const removePhoto = document.getElementById('player-flag-remove-photo');
       const save = document.getElementById('player-flag-save');
       const status = document.getElementById('player-flag-status');
       const form = document.getElementById('profile-nickname-form');
@@ -476,6 +478,10 @@ class FloatWarsApp {
       let draft;
       let revision = 0;
       let saving = false;
+      const syncPhotoControls = () => {
+        removePhoto.hidden = !draft.image;
+        photoStatus.textContent = draft.image ? 'Zdjęcie gotowe' : 'Nie wybrano pliku';
+      };
       for (const select of colors) {
         for (const [value, label] of FLAG_PALETTE) select.add(new Option(label, value));
       }
@@ -488,6 +494,7 @@ class FloatWarsApp {
         colors.forEach((select, i) => { select.value = design.colors[i]; });
         colors[2].disabled = design.layout === 'bicolor';
         preview.src = playerFlagImageSource(draft);
+        syncPhotoControls();
         mode.textContent = session?.userId ? 'Konto w chmurze. Zapisana flaga jest dostępna po zalogowaniu.'
           : session ? 'Konto lokalne. Flaga jest zapisywana w tej przeglądarce.'
           : 'Tryb gościa. Flaga jest zapisywana tylko w tej przeglądarce.';
@@ -500,34 +507,42 @@ class FloatWarsApp {
         nickStatus.textContent = session?.userId && !session.canChangeNickname
           ? 'Zmiana nicku jest niedostępna na tym serwerze.' : '';
       };
-      controls.addEventListener('change', () => {
+      const useVectorFlag = () => {
+        if (saving) return;
         try {
           revision += 1;
           draft = { layout: layout.value, colors: colors.map((select) => select.value), symbol: symbol.value };
           colors[2].disabled = draft.layout === 'bicolor';
           preview.src = playerFlagImageSource(draft);
+          syncPhotoControls();
           save.disabled = false;
           status.textContent = '';
         } catch {
           status.textContent = 'Nie udało się przygotować flagi.';
         }
-      });
+      };
+      controls.addEventListener('change', useVectorFlag);
+      removePhoto.addEventListener('click', useVectorFlag);
       photo.addEventListener('change', async () => {
         const file = photo.files?.[0];
         if (!file) return;
         photo.value = '';
         const request = ++revision;
         save.disabled = true;
-        status.textContent = 'Przetwarzanie zdjęcia…';
+        status.textContent = '';
+        photoStatus.textContent = 'Przetwarzanie zdjęcia…';
         try {
           const resized = await makePhotoFlag(file);
           if (request !== revision) return;
           draft = resized;
           preview.src = playerFlagImageSource(draft);
           save.disabled = false;
-          status.textContent = 'Podgląd zdjęcia gotowy.';
+          syncPhotoControls();
         } catch {
-          if (request === revision) status.textContent = 'Nie udało się wczytać zdjęcia. Wybierz poprawny plik do 20 MB.';
+          if (request === revision) {
+            syncPhotoControls();
+            status.textContent = 'Nie udało się wczytać zdjęcia. Wybierz poprawny plik do 20 MB.';
+          }
         }
       });
       save.addEventListener('click', async () => {
@@ -537,7 +552,7 @@ class FloatWarsApp {
         const session = this.accountManager.getSession();
         saving = true;
         save.disabled = true;
-        for (const control of [photo, layout, symbol, ...colors]) control.disabled = true;
+        for (const control of [photo, removePhoto, layout, symbol, ...colors]) control.disabled = true;
         try {
           if (session) {
             const result = await this.accountManager.saveProfileFlag(flag);
@@ -555,7 +570,7 @@ class FloatWarsApp {
           status.textContent = error.message || 'Nie udało się zapisać flagi.';
         } finally {
           saving = false;
-          for (const control of [photo, layout, symbol]) control.disabled = false;
+          for (const control of [photo, removePhoto, layout, symbol]) control.disabled = false;
           colors.forEach((select, i) => { select.disabled = i === 2 && layout.value === 'bicolor'; });
         }
       });

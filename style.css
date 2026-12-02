@@ -347,14 +347,12 @@ input:focus-visible {
   display: none;
 }
 
-.profile-photo-label,
 .profile-nickname-form label {
   display: grid;
   gap: 4px;
   font-size: 0.8rem;
 }
 
-.profile-photo-label .text-input,
 .profile-nickname-form .text-input {
   min-width: 0;
   width: 100%;
@@ -4691,7 +4689,7 @@ body[data-state='running'] .hud-bottom-left {
 /* Wspólne wykończenie przycisków Menu, Lobby i HUD-u. */
 body :is(
   .primary-cta, .secondary-cta, .ghost-btn, .join-submit-btn, .account-action-btn,
-  .release-news-pill, .player-flag-editor summary, .segment-btn, .code-action-btn,
+  .release-news-pill, .player-flag-editor summary, .flag-photo-trigger, .segment-btn, .code-action-btn,
   .hud-menu-btn, .lb-header, .fw-tile-btn, .match-bar-btn, .match-speed-badge,
   .match-speed-step-btn, .minimap-toggle-btn, .hud-icon-btn, .countdown-skip-btn,
   .popover-close-btn, .dip-alliance-btn, .dip-embargo-btn, .dip-qc-btn, .dip-send-btn,
@@ -4776,6 +4774,7 @@ body :is(
 }
 
 .player-flag-editor summary,
+.flag-photo-trigger,
 .dip-alliance-btn,
 .dip-embargo-btn,
 .dip-qc-btn,
@@ -5144,3 +5143,25 @@ body.admin-page {
 .admin-flag-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); gap: 8px; }
 .admin-card .account-action-btn { min-height: 32px; }
 .admin-actions { justify-content: flex-start; }
+
+.flag-photo { min-width: 0; }
+.flag-photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+
+.flag-photo-actions .flag-photo-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 5px 10px;
+  font-size: 0.85rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.flag-photo-input:focus-visible + .flag-photo-trigger {
+  outline: 2px solid #e8faff;
+  outline-offset: 3px;
+}
+
+.flag-photo-input:disabled + .flag-photo-trigger { opacity: 0.65; pointer-events: none; }
+.flag-photo-actions .flag-photo-remove { min-height: 30px; padding: 3px 8px; font-size: 0.75rem; }
+.flag-photo-status { margin: 6px 0 0; color: #b6cadd; font-size: 0.78rem; overflow-wrap: anywhere; }

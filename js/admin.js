@@ -47,6 +47,8 @@ function initAdmin() {
   const flagEditor = byId('admin-flag-editor');
   const preview = byId('admin-flag-preview');
   const photo = byId('admin-photo');
+  const photoStatus = byId('admin-flag-photo-status');
+  const removePhoto = byId('admin-flag-remove-photo');
   const layout = byId('admin-layout');
   const symbol = byId('admin-symbol');
   const colors = [1, 2, 3].map((number) => byId(`admin-color-${number}`));
@@ -143,6 +145,11 @@ function initAdmin() {
     return result.data;
   }
 
+  function syncPhotoControls(flag) {
+    removePhoto.hidden = !flag.image;
+    photoStatus.textContent = flag.image ? 'Zdjęcie gotowe' : 'Nie wybrano pliku';
+  }
+
   function openAction(player, mode) {
     if (mode === 'reset' && overview.reset_available === false) {
       setStatus('dashboard', RESET_UNAVAILABLE, true);
@@ -172,6 +179,7 @@ function initAdmin() {
     colors.forEach((select, index) => { select.value = design.colors[index]; });
     colors[2].disabled = design.layout === 'bicolor';
     preview.src = playerFlagImageSource(activeAction.flag);
+    syncPhotoControls(activeAction.flag);
     setStatus('action');
     action.showModal();
   }
@@ -237,21 +245,25 @@ function initAdmin() {
       colors.forEach((select, index) => { select.value = DEFAULT_PLAYER_FLAG.colors[index]; });
       colors[2].disabled = false;
       preview.src = playerFlagImageSource(DEFAULT_PLAYER_FLAG);
+      syncPhotoControls(activeAction.flag);
       actionSubmit.disabled = false;
       setStatus('action');
     } catch { setStatus('action', 'Nie udało się przygotować flagi domyślnej.', true); }
   });
-  byId('admin-vector-editor').addEventListener('change', () => {
+  const useVectorFlag = () => {
     if (!activeAction || activeAction.saving) return;
     try {
       activeAction.revision += 1;
       activeAction.flag = { layout: layout.value, symbol: symbol.value, colors: colors.map((select) => select.value) };
       colors[2].disabled = layout.value === 'bicolor';
       preview.src = playerFlagImageSource(activeAction.flag);
+      syncPhotoControls(activeAction.flag);
       actionSubmit.disabled = false;
       setStatus('action');
     } catch { setStatus('action', 'Nie udało się przygotować flagi.', true); }
-  });
+  };
+  byId('admin-vector-editor').addEventListener('change', useVectorFlag);
+  removePhoto.addEventListener('click', useVectorFlag);
   photo.addEventListener('change', async () => {
     const current = activeAction;
     const file = photo.files?.[0];
@@ -259,15 +271,19 @@ function initAdmin() {
     const revision = ++current.revision;
     actionSubmit.disabled = true;
     photo.value = '';
-    setStatus('action', 'Przetwarzanie zdjęcia…');
+    setStatus('action');
+    photoStatus.textContent = 'Przetwarzanie zdjęcia…';
     try {
       const flag = await makePhotoFlag(file);
       if (current !== activeAction || revision !== current.revision) return;
       current.flag = flag;
       preview.src = playerFlagImageSource(flag);
-      setStatus('action', 'Podgląd zdjęcia gotowy.');
+      syncPhotoControls(flag);
     } catch {
-      if (current === activeAction && revision === current.revision) setStatus('action', 'Nie udało się wczytać zdjęcia.', true);
+      if (current === activeAction && revision === current.revision) {
+        syncPhotoControls(current.flag);
+        setStatus('action', 'Nie udało się wczytać zdjęcia.', true);
+      }
     } finally {
       if (current === activeAction && revision === current.revision) actionSubmit.disabled = false;
     }
