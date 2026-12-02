@@ -1,3 +1,4 @@
+import { normalizeNickname, NICKNAME_MAX_LENGTH } from './playerNickname.js';
 import { DEFAULT_PLAYER_FLAG, normalizePlayerFlag } from './playerFlag.js';
 import { DEFAULT_MAP_ID, TERRAIN, getMapConfigById } from './mapsConfig.js';
 import {
@@ -146,18 +147,11 @@ export class LobbyManager {
   }
 
   loadProfile() {
-    let nick = 'Dowódca';
+    const savedNick = this.getSavedGuestNickname();
+    const nick = savedNick ?? 'Dowódca';
     let flag = DEFAULT_PLAYER_FLAG;
 
     if (this.storage) {
-      try {
-        const savedNick = this.storage.getItem(STORAGE_KEYS.nick);
-        if (savedNick && savedNick.trim().length > 0) {
-          nick = savedNick.trim().slice(0, 18);
-        }
-      } catch {
-        // Ignoruj błędy dostępu do localStorage
-      }
       try {
         flag = normalizePlayerFlag(JSON.parse(this.storage.getItem(FLAG_STORAGE_KEY))) || flag;
       } catch {
@@ -174,6 +168,11 @@ export class LobbyManager {
     };
   }
 
+  getSavedGuestNickname() {
+    try { return normalizeNickname(this.storage?.getItem(STORAGE_KEYS.nick)); }
+    catch { return null; }
+  }
+
   setFlag(design, persist = true) {
     const flag = normalizePlayerFlag(design);
     if (!flag) return this.profile.flag;
@@ -187,7 +186,7 @@ export class LobbyManager {
   }
 
   setNickname(rawNick, persist = true) {
-    const cleaned = String(rawNick || '').trim().slice(0, 20) || 'Dowódca';
+    const cleaned = normalizeNickname(rawNick) || 'Dowódca';
     this.profile.nick = cleaned;
     const assignedColor = pickAutoPlayerColor(cleaned);
     this.profile.color = assignedColor.hex;
@@ -371,7 +370,7 @@ export class LobbyManager {
     const savedPlayers = Array.isArray(lobbyMeta.players) && lobbyMeta.players.length > 0
       ? lobbyMeta.players.map((p, idx) => ({
           id: p.id || (idx === 0 ? 'local-player' : `player-${idx}`),
-          nick: p.isLocal ? this.profile.nick : String(p.nick || `Gracz ${idx + 1}`).slice(0, 18),
+          nick: p.isLocal ? this.profile.nick : String(p.nick || `Gracz ${idx + 1}`).slice(0, NICKNAME_MAX_LENGTH),
           isHost: Boolean(p.isHost),
           isLocal: Boolean(p.isLocal),
         }))

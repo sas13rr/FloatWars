@@ -27,21 +27,32 @@
         </form>
       </section>
       <div id="admin-dashboard" class="admin-dashboard" hidden>
-        <section class="admin-card" aria-labelledby="admin-lobbies-title">
+        <nav class="admin-tabs" aria-label="Sekcje panelu">
+          <button type="button" class="segment-btn" data-admin-tab="games" aria-controls="admin-panel-games" aria-pressed="true">🎮 Aktualnie w grze <span id="admin-games-count">(0)</span></button>
+          <button type="button" class="segment-btn" data-admin-tab="accounts" aria-controls="admin-panel-accounts" aria-pressed="false">👤 Zalogowani użytkownicy <span id="admin-accounts-count">(0)</span></button>
+          <button type="button" class="segment-btn" data-admin-tab="guests" aria-controls="admin-panel-guests" aria-pressed="false">👻 Goście <span id="admin-guests-count">(0)</span></button>
+        </nav>
+        <section id="admin-panel-games" class="admin-card" aria-labelledby="admin-lobbies-title">
           <div class="admin-section-head">
-            <h2 id="admin-lobbies-title">Aktywni teraz</h2>
+            <h2 id="admin-lobbies-title">Aktywne pokoje</h2>
             <button id="admin-refresh" class="account-action-btn" type="button">Odśwież</button>
           </div>
           <ul id="admin-lobbies" class="admin-list"></ul>
+          <h3>Gracze online</h3>
+          <ul id="admin-online" class="admin-list"></ul>
         </section>
-        <section class="admin-card" aria-labelledby="admin-accounts-title">
+        <section id="admin-panel-accounts" class="admin-card" aria-labelledby="admin-accounts-title" hidden>
           <h2 id="admin-accounts-title">Konta w chmurze</h2>
           <label class="admin-search" for="admin-search">Szukaj po nicku lub loginie
             <input id="admin-search" class="text-input" type="search" />
           </label>
           <ul id="admin-accounts" class="admin-list"></ul>
-          <p id="admin-dashboard-status" class="admin-status" role="status"></p>
         </section>
+        <section id="admin-panel-guests" class="admin-card" aria-labelledby="admin-guests-title" hidden>
+          <h2 id="admin-guests-title">Aktywni goście</h2>
+          <ul id="admin-guests" class="admin-list"></ul>
+        </section>
+        <p id="admin-dashboard-status" class="admin-status" role="status"></p>
       </div>
     </main>
     <dialog id="admin-action" class="admin-card admin-dialog" aria-labelledby="admin-action-title">
@@ -53,6 +64,7 @@
             <div class="flag-photo-actions">
               <input id="admin-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="admin-flag-photo-status" />
               <label class="flag-photo-trigger" for="admin-photo">📷 Wybierz zdjęcie</label>
+              <button id="admin-flag-paste-photo" class="flag-photo-trigger" type="button">📋 Wklej zdjęcie</button>
               <button id="admin-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
             </div>
             <p id="admin-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
@@ -67,7 +79,7 @@
           </div>
         </div>
         <label id="admin-nickname-field" for="admin-new-nickname" hidden>Nowy nick
-          <input id="admin-new-nickname" class="text-input" minlength="3" maxlength="20" pattern="[A-Za-z0-9_.\-]{3,20}" />
+          <input id="admin-new-nickname" class="text-input" minlength="3" maxlength="36" />
         </label>
         <label id="admin-new-password-field" for="admin-new-password" hidden>Nowe hasło
           <input id="admin-new-password" class="text-input" type="password" minlength="6" maxlength="64" autocomplete="new-password" />

@@ -5175,3 +5175,21 @@ body.admin-page {
   .lobby-start-actions { justify-items: stretch; flex: 1 1 100%; }
   .lobby-start-actions p { text-align: start; }
 }
+
+.admin-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px;
+}
+
+.admin-identity > div { min-width: 0; }
+.admin-identity strong, .admin-identity small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.admin-dialog h2 { overflow-wrap: anywhere; }
+.player-slot-name, .lb-name-text, .account-user-label { min-width: 0; }
+.lb-name-wrap { display: flex; }
+.flag-photo-trigger:disabled { opacity: 0.65; cursor: default; }

@@ -37,12 +37,13 @@ import {
 } from './simulation.js';
 import { DEFENSE_SHIP_UPKEEP } from './naval.js';
 import { GameHud, MOBILE_BP } from './hud.js';
-import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
+import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, bindFlagPhotoClipboard, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
 import { APP_VERSION, CHANGELOG_SEEN_KEY, NEWS_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
 import { canBuildPort } from './techTree.js';
+import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
-import { OnlineClient, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles } from './onlineClient.js';
+import { OnlineClient, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles, subscribeToOnlinePresence } from './onlineClient.js';
 
 import { getCloudStatusInfo, isCloudConfigured, LOCAL_LOBBY_LABEL, ONLINE_SOON_LABEL } from './cloudConfig.js';
 import {
@@ -496,27 +497,39 @@ class FloatWarsApp {
       for (const select of colors) {
         for (const [value, label] of FLAG_PALETTE) select.add(new Option(label, value));
       }
+      let editorOwner;
+      let savedFlagKey;
       this.syncProfileEditor = (session) => {
-        revision += 1;
-        draft = this.lobbyManager.profile.flag;
-        const design = draft.image ? DEFAULT_PLAYER_FLAG : draft;
-        layout.value = design.layout;
-        symbol.value = design.symbol;
-        colors.forEach((select, i) => { select.value = design.colors[i]; });
-        colors[2].disabled = design.layout === 'bicolor';
-        preview.src = playerFlagImageSource(draft);
-        syncPhotoControls();
+        const owner = session?.userId ?? session?.loginKey ?? null;
+        const flag = this.lobbyManager.profile.flag;
+        const flagKey = JSON.stringify(flag);
+        const ownerChanged = editorOwner !== owner;
+        if (ownerChanged || savedFlagKey !== flagKey) {
+          revision += 1;
+          draft = flag;
+          savedFlagKey = flagKey;
+          const design = draft.image ? DEFAULT_PLAYER_FLAG : draft;
+          layout.value = design.layout;
+          symbol.value = design.symbol;
+          colors.forEach((select, i) => { select.value = design.colors[i]; });
+          colors[2].disabled = design.layout === 'bicolor';
+          preview.src = playerFlagImageSource(draft);
+          syncPhotoControls();
+          photo.value = '';
+          save.disabled = true;
+          status.textContent = '';
+        }
+        if (ownerChanged) {
+          editorOwner = owner;
+          form.reset();
+          nickStatus.textContent = '';
+        }
         mode.textContent = session?.userId ? 'Konto w chmurze. Zapisana flaga jest dostępna po zalogowaniu.'
           : session ? 'Konto lokalne. Flaga jest zapisywana w tej przeglądarce.'
-          : 'Tryb gościa. Flaga jest zapisywana tylko w tej przeglądarce.';
-        form.hidden = !session?.userId;
-        form.reset();
+          : 'Tryb gościa. Flaga jest zapisywana w tej przeglądarce.';
+        form.hidden = !session;
         nick.disabled = password.disabled = nickSubmit.disabled = !session?.canChangeNickname;
-        photo.value = '';
-        save.disabled = true;
-        status.textContent = '';
-        nickStatus.textContent = session?.userId && !session.canChangeNickname
-          ? 'Zmiana nicku jest niedostępna na tym serwerze.' : '';
+        if (session?.userId && !session.canChangeNickname) nickStatus.textContent = 'Zmiana nicku jest niedostępna na tym serwerze.';
       };
       const useVectorFlag = () => {
         if (saving) return;
@@ -534,10 +547,8 @@ class FloatWarsApp {
       };
       controls.addEventListener('change', useVectorFlag);
       removePhoto.addEventListener('click', useVectorFlag);
-      photo.addEventListener('change', async () => {
-        const file = photo.files?.[0];
-        if (!file) return;
-        photo.value = '';
+      const preparePhoto = async (file) => {
+        if (!file || saving) return;
         const request = ++revision;
         save.disabled = true;
         status.textContent = '';
@@ -555,7 +566,14 @@ class FloatWarsApp {
             status.textContent = 'Nie udało się wczytać zdjęcia. Wybierz poprawny plik do 20 MB.';
           }
         }
+      };
+      photo.addEventListener('change', () => {
+        const file = photo.files?.[0];
+        photo.value = '';
+        void preparePhoto(file);
       });
+      bindFlagPhotoClipboard(modal, document.getElementById('player-flag-paste-photo'),
+        preparePhoto, (message) => { status.textContent = message; }, () => !saving && !controls.hidden);
       save.addEventListener('click', async () => {
         if (saving) return;
         const request = ++revision;
@@ -574,7 +592,8 @@ class FloatWarsApp {
           }
           this.lobbyManager.setFlag(flag, !session);
           this.renderProfileBadge();
-          this.applyVisualProfileFlags();
+          this.applyVisualProfileFlags(this.onlineMatch ? this.online : null);
+          savedFlagKey = JSON.stringify(flag);
           status.textContent = 'Flaga została zapisana.';
         } catch (error) {
           if (request !== revision) return;
@@ -588,20 +607,25 @@ class FloatWarsApp {
       });
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
-        const accountId = this.accountManager.getSession()?.userId;
+        const currentAccount = () => {
+          const session = this.accountManager.getSession();
+          return session?.userId ?? session?.loginKey;
+        };
+        const accountId = currentAccount();
         if (!accountId || nickSubmit.disabled) return;
         const currentPassword = password.value;
         password.value = '';
         nickSubmit.disabled = true;
         try {
           const result = await this.accountManager.changeNickname(nick.value, currentPassword);
-          if (this.accountManager.getSession()?.userId !== accountId) return;
+          if (currentAccount() !== accountId) return;
           if (!result.ok) throw new Error(result.error);
           this.applyProfileSession();
           this.renderAccountState();
+          nick.value = '';
           nickStatus.textContent = 'Nick został zmieniony.';
         } catch (error) {
-          if (this.accountManager.getSession()?.userId === accountId) {
+          if (currentAccount() === accountId) {
             nickStatus.textContent = error.message || 'Nie udało się zmienić nicku.';
           }
         } finally {
@@ -620,7 +644,7 @@ class FloatWarsApp {
       this.lobbyManager.setFlag(session ? session.flag || DEFAULT_PLAYER_FLAG : this.guestFlag, false);
       if (this.playerNickInput) {
         this.playerNickInput.value = this.lobbyManager.profile.nick;
-        this.playerNickInput.readOnly = Boolean(session?.userId);
+        this.playerNickInput.readOnly = Boolean(session);
       }
       this.syncProfileEditor?.(session);
       this.applyVisualProfileFlags(this.onlineMatch ? this.online : null);
@@ -728,10 +752,10 @@ class FloatWarsApp {
   }
 
   async init() {
-    const storedGuest = this.lobbyManager.profile.nick;
-    this.guestNick = /^Gość[1-9][0-9]{2}$/.test(storedGuest) ? storedGuest : this.rollGuestNickname();
+    this.guestNick = this.lobbyManager.getSavedGuestNickname() ?? this.rollGuestNickname();
     this.lobbyManager.setNickname(this.guestNick);
     this.guestFlag = this.lobbyManager.profile.flag;
+    this.startOnlinePresence();
     this.bindPlayerFlagEditor();
     this.applyProfileSession();
     if (this.accountManager.getSession()?.userId) {
@@ -1377,7 +1401,7 @@ class FloatWarsApp {
       const name = document.createElement('span');
       name.className = 'player-slot-name';
       const nick = this.online?.profileNames?.get(player.id) ?? player.nick;
-      name.textContent = player.isLocal ? `${nick} (Ty)` : nick;
+      name.title = name.textContent = player.isLocal ? `${nick} (Ty)` : nick;
 
       try {
         const design = player.isLocal ? this.lobbyManager.profile.flag : this.online?.profileFlags?.get(player.id);
@@ -2198,6 +2222,55 @@ class FloatWarsApp {
     }
   }
 
+  startOnlinePresence() {
+    if (!isCloudConfigured()) return;
+    try {
+      this.presenceSessionId = crypto.randomUUID();
+      this.stopOnlinePresence = subscribeToOnlinePresence({
+        sessionId: this.presenceSessionId,
+        getProfile: () => {
+          const account = this.accountManager.getSession();
+          const lobby = this.lobbyManager.getActiveLobby();
+          return {
+            accountId: account?.userId ?? null,
+            username: account?.nickname || account?.login || this.guestNick,
+            isGuest: !account?.userId,
+            flag: this.lobbyManager.profile.flag,
+            status: this.state === 'running' ? 'match' : this.state === 'lobby' ? 'lobby'
+              : this.state === 'countdown' ? 'match' : 'menu',
+            roomCode: this.online?.code ?? (lobby?.mode !== 'solo' ? lobby?.code ?? null : null),
+          };
+        },
+        onGuestEdit: () => { void this.refreshGuestProfileEdit(); },
+      });
+    } catch (error) {
+      console.warn('Nie udało się uruchomić obecności gracza.', error);
+    }
+  }
+
+  async refreshGuestProfileEdit() {
+    if (this.accountManager.isLoggedIn() || !this.presenceSessionId) return;
+    const request = (this.guestEditRequest ?? 0) + 1;
+    this.guestEditRequest = request;
+    try {
+      const result = await this.accountManager.authRequest('/rest/v1/rpc/fw_get_guest_profile_edit', {
+        p_session_id: this.presenceSessionId,
+      });
+      const update = result.data;
+      if (request !== this.guestEditRequest || this.accountManager.isLoggedIn() ||
+          !result.ok || !update?.version || update.version === this.guestEditVersion) return;
+      this.guestEditVersion = update.version;
+      this.guestNick = normalizeNickname(update.username) ?? this.guestNick;
+      const flag = normalizePlayerFlag(update.flag);
+      if (flag) this.guestFlag = this.lobbyManager.setFlag(flag);
+      this.applyProfileSession();
+      this.renderProfileBadge();
+      if (this.state === 'lobby') this.renderLobbyState();
+    } catch (error) {
+      console.warn('Nie udało się odświeżyć profilu gościa.', error);
+    }
+  }
+
   syncLiveProfileSubscription(accountId) {
     try {
       if (accountId === this.liveProfileAccount) return;
@@ -2218,7 +2291,7 @@ class FloatWarsApp {
   receiveLiveProfile({ accountId, username, flag }) {
     try {
       const design = normalizePlayerFlag(flag);
-      const nick = typeof username === 'string' && /^[A-Za-z0-9_.-]{3,20}$/.test(username) ? username : null;
+      const nick = normalizeNickname(username);
       if (!nick && !design && flag !== null) return;
       const own = this.accountManager.applyLiveProfile(accountId, nick, design);
       if (own) {
@@ -2270,9 +2343,10 @@ class FloatWarsApp {
         if (name) names.set(index + 1, name);
       }
       const session = this.accountManager.getSession();
-      const localFlag = !manifest && session?.userId ? normalizePlayerFlag(session.flag) : null;
+      const localFlag = !manifest ? normalizePlayerFlag(session ? session.flag : this.guestFlag) : null;
       if (localFlag) flags.set(PLAYER_ID, localFlag);
-      if (!manifest && session?.userId && session.nickname) names.set(PLAYER_ID, session.nickname);
+      const localName = !manifest && (session?.nickname || session?.login || this.guestNick);
+      if (localName) names.set(PLAYER_ID, localName);
       this.renderer.playerNameOverrides = names;
       this.hud.playerNameOverrides = names;
       this.renderer.playerFlagOverrides = flags;
@@ -3624,9 +3698,18 @@ class FloatWarsApp {
     const updateGuestNickname = (nick) => {
       try {
         if (this.accountManager.isLoggedIn()) return;
-        if (/^Gość[1-9][0-9]{2}$/.test(nick)) this.guestNick = this.lobbyManager.setNickname(nick);
+        const valid = normalizeNickname(nick);
+        if (!valid) {
+          this.playerNickInput.setCustomValidity(NICKNAME_RULE);
+          this.playerNickInput.reportValidity();
+          this.playerNickInput.setCustomValidity('');
+        } else {
+          this.guestNick = this.lobbyManager.setNickname(valid);
+        }
         this.playerNickInput.value = this.guestNick;
         this.renderProfileBadge();
+        this.applyVisualProfileFlags();
+        if (this.state === 'lobby') this.renderLobbyState();
       } catch (error) { console.warn('Nie udało się zapisać nicku gościa.', error); }
     };
     this.playerNickInput?.addEventListener('change', () => updateGuestNickname(this.playerNickInput.value.trim()));

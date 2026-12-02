@@ -1,3 +1,4 @@
+import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import {
   SUPABASE_URL,
@@ -22,20 +23,20 @@ const STORAGE_KEYS = Object.freeze({
 
 const CLOUD_SESSION_KEY = 'floatwars.account.cloud-session.v1';
 export const CLOUD_PASSWORD_MIN_LENGTH = 6;
-const LOGIN_REGEX = /^[a-zA-Z0-9_.-]{3,20}$/;
+const LEGACY_LOGIN_REGEX = /^[a-zA-Z0-9_.-]{3,20}$/;
 
 export function normalizeLogin(rawLogin) {
-  return String(rawLogin || '').trim();
+  return String(rawLogin || '').normalize('NFC').trim();
 }
 
 export function validateCredentials(rawLogin, rawPassword) {
   const login = normalizeLogin(rawLogin);
   const password = String(rawPassword || '');
 
-  if (!LOGIN_REGEX.test(login)) {
+  if (!normalizeNickname(login)) {
     return {
       ok: false,
-      error: 'Login musi mieć 3–20 znaków (litery, cyfry, _, ., -).',
+      error: NICKNAME_RULE,
     };
   }
   if (password.length < 4 || password.length > 64) {
@@ -93,7 +94,7 @@ export class AccountManager {
     if (!this.session) return null;
     const { login, loginKey, loggedInAt, userId, nickname, flag, canChangeNickname } = this.session;
     const identity = { login, loginKey, loggedInAt, flag };
-    return userId ? { ...identity, userId, nickname, canChangeNickname } : identity;
+    return { ...identity, ...(userId && { userId }), nickname, canChangeNickname: userId ? canChangeNickname : true };
   }
 
   isLoggedIn() {
@@ -106,7 +107,7 @@ export class AccountManager {
       const raw = this.storage.getItem(this.sessionKey);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.login === 'string' && LOGIN_REGEX.test(parsed.login)) {
+      if (parsed && typeof parsed.login === 'string' && normalizeNickname(parsed.login)) {
         if (this.isCloudMode()) {
           return parsed.userId && parsed.accessToken && parsed.refreshToken && Number.isFinite(parsed.expiresAt)
             ? parsed : null;
@@ -116,6 +117,7 @@ export class AccountManager {
           loginKey: parsed.login.toLowerCase(),
           loggedInAt: Number(parsed.loggedInAt) || Date.now(),
           flag: normalizePlayerFlag(parsed.flag),
+          nickname: normalizeNickname(parsed.nickname),
         };
       }
     } catch {
@@ -189,8 +191,11 @@ export class AccountManager {
         return { ok: false, error: `Hasło do konta w chmurze musi mieć co najmniej ${CLOUD_PASSWORD_MIN_LENGTH} znaków.` };
       }
 
-      const hex = Array.from(check.loginKey, (char) => char.charCodeAt(0).toString(16)).join('');
-      const email = `u${hex}@login.floatwars.example`;
+      const loginBytes = new TextEncoder().encode(check.loginKey);
+      const legacy = LEGACY_LOGIN_REGEX.test(check.login);
+      const bytes = legacy ? loginBytes : new Uint8Array(await crypto.subtle.digest('SHA-256', loginBytes));
+      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const email = legacy ? `u${hex}@login.floatwars.example` : `n${hex.slice(0, 60)}@login.floatwars.example`;
       const path = register ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password';
       const { ok, status, data } = await this.authRequest(path, { email, password: check.password });
       if (!ok) {
@@ -209,7 +214,7 @@ export class AccountManager {
         return { ok: false, error: 'Kontakt z Supabase działa. Wyłącz potwierdzanie adresu e-mail w Supabase Auth.' };
       }
       const profile = await this.authRequest('/rest/v1/rpc/fw_register_profile', { p_login: check.login }, session.accessToken);
-      if (!profile.ok || typeof profile.data !== 'string' || !LOGIN_REGEX.test(profile.data)) {
+      if (!profile.ok || typeof profile.data !== 'string' || !normalizeNickname(profile.data)) {
         return { ok: false, error: 'Nie udało się wczytać profilu w chmurze. Sprawdź konfigurację bazy FloatWars.' };
       }
 
@@ -294,8 +299,9 @@ export class AccountManager {
   }
 
   startLocalSession(login, loginKey) {
-    const flag = normalizePlayerFlag(this.readLocalAccounts()[loginKey]?.flag);
-    const session = { login, loginKey, loggedInAt: Date.now(), flag };
+    const account = this.readLocalAccounts()[loginKey];
+    const flag = normalizePlayerFlag(account?.flag);
+    const session = { login, loginKey, loggedInAt: Date.now(), flag, nickname: normalizeNickname(account?.nickname) };
     this.persistSession(session);
     return { ok: true, session };
   }
@@ -310,7 +316,7 @@ export class AccountManager {
       const messages = {
         invalid_password: 'Nieprawidłowe obecne hasło.',
         nickname_taken: 'Ten nick jest już zajęty.',
-        invalid_nickname: 'Nick musi mieć 3–20 znaków (litery, cyfry, _, ., -).',
+        invalid_nickname: NICKNAME_RULE,
         invalid_new_password: 'Nowe hasło musi mieć 6–64 znaki i najwyżej 72 bajty.',
       };
       return { ok: false, error: Object.hasOwn(messages, data?.message) ? messages[data.message]
@@ -327,7 +333,7 @@ export class AccountManager {
       this.persistSession({
         ...this.session,
         nickname: revision !== this.profileFlagRevision ? this.session.nickname
-          : LOGIN_REGEX.test(result.data.nickname) ? result.data.nickname : this.session.login,
+          : normalizeNickname(result.data.nickname) ? result.data.nickname : this.session.login,
         canChangeNickname: result.data.nickname_available === true,
         flag: revision === this.profileFlagRevision ? normalizePlayerFlag(result.data.flag) : this.session.flag,
       });
@@ -369,15 +375,38 @@ export class AccountManager {
   async changeNickname(nickname, password) {
     const check = validateCredentials(nickname, password);
     if (!check.ok) return check;
+    if (!this.isCloudMode()) {
+      try {
+        const session = this.session;
+        if (!session) return { ok: false, error: 'Zaloguj się, aby zmienić nick.' };
+        const accounts = this.readLocalAccounts();
+        const account = accounts[session.loginKey];
+        const hash = await hashPassword(session.login, check.password);
+        if (!account || hash !== account.passwordHash || this.session !== session) {
+          return { ok: false, error: 'Błędne obecne hasło.' };
+        }
+        const occupied = Object.entries(accounts).some(([key, record]) =>
+          key !== session.loginKey && (record.nickname || record.login).toLowerCase() === check.loginKey);
+        if (occupied) return { ok: false, error: 'Ten nick jest już zajęty.' };
+        this.storage.setItem(STORAGE_KEYS.accounts, JSON.stringify({
+          ...accounts, [session.loginKey]: { ...account, nickname: check.login },
+        }));
+        this.persistSession({ ...session, nickname: check.login });
+        return { ok: true, data: check.login };
+      } catch {
+        return { ok: false, error: 'Nie udało się zmienić nicku lokalnego.' };
+      }
+    }
     const result = await this.profileRpc('fw_change_nickname', {
       p_account_id: this.session?.userId,
       p_password: check.password,
       p_new_nickname: check.login,
     });
     if (result.ok) {
-      if (typeof result.data !== 'string' || !LOGIN_REGEX.test(result.data)) {
+      if (typeof result.data !== 'string' || !normalizeNickname(result.data)) {
         return { ok: false, error: 'Nie udało się potwierdzić nowego nicku.' };
       }
+      this.profileFlagRevision = (this.profileFlagRevision ?? 0) + 1;
       this.persistSession({ ...this.session, nickname: result.data });
     }
     return result;

@@ -1,3 +1,4 @@
+import { nationalFlagSource } from './nationalFlags.js';
 import {
   PLAYER_ID,
   NUKE_COSTS,
@@ -940,16 +941,17 @@ export class GameHud {
       label.className = 'lb-name-text';
       const prefix = row.isAllied ? '★ ' : '';
       const suffix = row.isTraitor ? ' ☠' : '';
-      label.textContent = `${prefix}${this.playerNameOverrides?.get(row.id) ?? row.name}${suffix}`;
+      label.title = label.textContent = `${prefix}${this.playerNameOverrides?.get(row.id) ?? row.name}${suffix}`;
       let marker = dot;
-      if (row.type === 'player') {
+      const countryFlag = row.type === 'nation' && nationalFlagSource(row.name);
+      if (row.type === 'player' || countryFlag) {
         try {
           const flag = document.createElement('img');
           flag.className = 'lb-player-flag';
-          flag.alt = 'Flaga gracza';
+          flag.alt = '';
           flag.width = 18;
           flag.height = 12;
-          flag.src = playerFlagImageSource(this.playerFlagOverrides?.get(row.id) ?? row.flag);
+          flag.src = countryFlag || playerFlagImageSource(this.playerFlagOverrides?.get(row.id) ?? row.flag);
           marker = flag;
         } catch {
           // Zachowaj znacznik koloru, jeśli nie można wyświetlić flagi.
@@ -1330,8 +1332,13 @@ export class GameHud {
     this.dipFeedbackEl.hidden = !msg;
   }
 
-  applyFlagStyle(el, flagColors, fallbackHex) {
+  applyFlagStyle(el, flagColors, fallbackHex, name) {
     if (!el) return;
+    const source = nationalFlagSource(name);
+    if (source) {
+      el.style.background = `center / 100% 100% no-repeat url("${source}")`;
+      return;
+    }
     const colors = flagColors && flagColors.length >= 3
       ? flagColors
       : [fallbackHex || '#3b82f6', '#f8fafc', fallbackHex || '#1d4ed8'];
@@ -1367,7 +1374,7 @@ export class GameHud {
       return;
     }
 
-    this.applyFlagStyle(this.dipFlagEl, nation.flagColors, nation.colorHex);
+    this.applyFlagStyle(this.dipFlagEl, nation.flagColors, nation.colorHex, nation.name);
     if (this.dipNameEl) this.dipNameEl.textContent = nation.name;
     if (this.dipArmyEl) {
       const pct = sim.getFactionControlPercent(nation).toFixed(1);
@@ -1557,7 +1564,7 @@ export class GameHud {
         isNation && sim.diplomacy.isAllied(PLAYER_ID, faction.id, sim.elapsedSeconds);
       if (this.ttFlagEl) {
         this.ttFlagEl.hidden = !isNation;
-        if (isNation) this.applyFlagStyle(this.ttFlagEl, faction.flagColors, faction.colorHex);
+        if (isNation) this.applyFlagStyle(this.ttFlagEl, faction.flagColors, faction.colorHex, faction.name);
       }
       if (this.ttNameEl) this.ttNameEl.textContent = faction.name;
       if (this.ttTypeEl) {
@@ -2109,7 +2116,7 @@ export class GameHud {
 
         const flag = document.createElement('span');
         flag.className = 'mini-flag-swatch';
-        this.applyFlagStyle(flag, nation.flagColors, nation.colorHex);
+        this.applyFlagStyle(flag, nation.flagColors, nation.colorHex, nation.name);
 
         const text = document.createElement('span');
         text.className = 'alliance-offer-text';

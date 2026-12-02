@@ -1368,9 +1368,7 @@ export function drawResourceBuilding25D(ctx, cx, cy, u, type, ownerColor, animTi
 /**
  * Rysuje małą flagę obok nazwy państwa.
  */
-export function drawNationFlag25D(ctx, x, y, flagColors = ['#3b82f6', '#f8fafc', '#1d4ed8'], playerFlag) {
-  const w = 14;
-  const h = 9;
+export function drawNationFlag25D(ctx, x, y, flagColors = ['#3b82f6', '#f8fafc', '#1d4ed8'], playerFlag, w = 14, h = 9) {
   const rx = Math.round(x);
   const ry = Math.round(y);
   ctx.save();
@@ -1386,11 +1384,11 @@ export function drawNationFlag25D(ctx, x, y, flagColors = ['#3b82f6', '#f8fafc',
     }
   }
   ctx.fillStyle = flagColors[0] || '#3b82f6';
-  ctx.fillRect(rx, ry, w, 3);
+  ctx.fillRect(rx, ry, w, h / 3);
   ctx.fillStyle = flagColors[1] || '#f8fafc';
-  ctx.fillRect(rx, ry + 3, w, 3);
+  ctx.fillRect(rx, ry + h / 3, w, h / 3);
   ctx.fillStyle = flagColors[2] || '#1d4ed8';
-  ctx.fillRect(rx, ry + 6, w, 3);
+  ctx.fillRect(rx, ry + h * 2 / 3, w, h / 3);
   ctx.restore();
 }
 

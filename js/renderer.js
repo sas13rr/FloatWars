@@ -1,3 +1,4 @@
+import { nationalFlagSource } from './nationalFlags.js';
 import {
   drawCrownIcon25D,
   drawFactory25D,
@@ -110,15 +111,15 @@ export class MapRenderer {
     }
   }
 
-  drawFactionPhoto(ctx, faction, x, y) {
+  drawFactionPhoto(ctx, faction, x, y, width = 14, height = 9) {
     try {
-      if (faction?.type !== 'player') return false;
-      const flag = this.playerFlagOverrides.get(faction.id) ?? faction.flag;
-      const photo = this.getPhotoFlag(flag?.image);
+      const source = faction?.type === 'nation' ? nationalFlagSource(faction.name)
+        : faction?.type === 'player' ? (this.playerFlagOverrides.get(faction.id) ?? faction.flag)?.image : null;
+      const photo = this.getPhotoFlag(source);
       if (!photo) return false;
       ctx.fillStyle = '#0c1520';
-      ctx.fillRect(x - 1, y - 1, 16, 11);
-      ctx.drawImage(photo, x, y, 14, 9);
+      ctx.fillRect(x - 1, y - 1, width + 2, height + 2);
+      ctx.drawImage(photo, x, y, width, height);
       return true;
     } catch { return false; }
   }
@@ -1812,18 +1813,30 @@ export class MapRenderer {
 
       // Lekkie, dynamiczne skalowanie czcionki z wielkością terytorium i przybliżeniem (bez ciężkich ramek)
       const areaSpan = Math.sqrt(faction.tileCount) * camera.zoom;
-      const nameSize = isPlayer
+      let nameSize = isPlayer
         ? Math.max(11.5, Math.min(19.5, 9.8 + areaSpan * 0.085))
         : isNation
           ? Math.max(9.5, Math.min(17.0, 8.2 + areaSpan * 0.075))
           : Math.max(8.5, Math.min(11.5, 7.8 + areaSpan * 0.05));
+      const labelFont = (size) => `800 ${size.toFixed(1)}px Outfit, system-ui, sans-serif`;
+      const originalFont = ctx.font;
+      ctx.font = labelFont(nameSize);
+      const measuredWidth = ctx.measureText(nameText).width;
+      const maxNameWidth = Math.min(290, this.viewWidth * 0.62);
+      if (measuredWidth > maxNameWidth) nameSize = Math.max(8.5, nameSize * maxNameWidth / measuredWidth);
+      ctx.font = labelFont(nameSize);
+      const nameW = Math.min(maxNameWidth, ctx.measureText(nameText).width);
+      ctx.font = originalFont;
       const troopSize = Math.max(8.5, nameSize - 1.3);
       const lineGap = Math.round(nameSize * 0.62);
 
       const isHuman = faction.type === 'player';
       const playerFlag = isHuman ? this.playerFlagOverrides.get(faction.id) ?? faction.flag : undefined;
       const hasFlag = isHuman || (isNation && faction.flagColors);
-      const boxW = Math.max(54, nameText.length * (nameSize * 0.56) + (hasFlag ? 20 : 8));
+      const flagH = Math.max(8, nameSize * 0.95);
+      const flagW = flagH * 1.48;
+      const flagSpace = hasFlag ? flagW + nameSize * 0.35 : 0;
+      const boxW = Math.max(54, nameW + flagSpace + 8);
       const boxH = Math.round(nameSize + troopSize + 8);
       const cand = { x: sx - boxW * 0.5, y: sy - boxH * 0.5, w: boxW, h: boxH };
 
@@ -1849,23 +1862,20 @@ export class MapRenderer {
         drawCrownIcon25D(ctx, sx, sy - lineGap - Math.round(nameSize * 0.85) - 3, isPlayer ? 1.05 : 0.88);
       }
 
-      ctx.font = `800 ${nameSize.toFixed(1)}px Outfit, system-ui, sans-serif`;
-      const nameW = Math.ceil(ctx.measureText(nameText).width);
-
-      // Flaga z lewej strony nazwy państwa.
-      const textCenterX = isPlayer || isNation ? sx + 7 : sx;
+      ctx.font = labelFont(nameSize);
+      const textCenterX = sx + flagSpace * 0.5;
       if (hasFlag) {
-        const flagX = Math.round(textCenterX - nameW * 0.5 - 17);
-        const flagY = Math.round(sy - lineGap - 5);
-        if (!this.drawFactionPhoto(ctx, faction, flagX, flagY)) {
-          drawNationFlag25D(ctx, flagX, flagY, faction.flagColors, isHuman ? playerFlag ?? null : undefined);
+        const flagX = sx - (nameW + flagSpace) * 0.5;
+        const flagY = sy - lineGap - flagH * 0.5;
+        if (!this.drawFactionPhoto(ctx, faction, flagX, flagY, flagW, flagH)) {
+          drawNationFlag25D(ctx, flagX, flagY, faction.flagColors, isHuman ? playerFlag ?? null : undefined, flagW, flagH);
         }
       }
 
       ctx.lineWidth = isBot ? 2.2 : 2.9;
       ctx.strokeStyle = isTraitor ? 'rgba(90, 12, 16, 0.96)' : 'rgba(8, 15, 24, 0.9)';
       ctx.lineJoin = 'round';
-      ctx.strokeText(nameText, textCenterX, sy - lineGap);
+      ctx.strokeText(nameText, textCenterX, sy - lineGap, maxNameWidth);
       ctx.fillStyle = isTraitor
         ? '#fca5a5'
         : isPlayer
@@ -1875,7 +1885,7 @@ export class MapRenderer {
             : isNation
               ? '#f3f7fb'
               : '#d2dae2';
-      ctx.fillText(nameText, textCenterX, sy - lineGap);
+      ctx.fillText(nameText, textCenterX, sy - lineGap, maxNameWidth);
 
       ctx.font = `700 ${troopSize.toFixed(1)}px "JetBrains Mono", ui-monospace, monospace`;
       ctx.lineWidth = isBot ? 2.1 : 2.6;

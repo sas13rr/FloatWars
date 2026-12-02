@@ -33,6 +33,8 @@
  *   end if;
  * end $$;
  *
+ * Poniższe definicje bazowe kont rozszerza migracja floatwars_profiles_16 (nicki do 36 znaków i obecność gości).
+ *
  * create table if not exists public.fw_accounts (
  *   id uuid primary key references auth.users(id) on delete cascade,
  *   login text not null check (login ~ '^[A-Za-z0-9_.-]{3,20}$'),

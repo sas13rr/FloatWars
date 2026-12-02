@@ -134,3 +134,32 @@ export function paintPlayerFlag(ctx, x, y, width, height, flag) {
     ctx.restore();
   }
 }
+
+export function bindFlagPhotoClipboard(dialog, button, onPhoto, onError, enabled) {
+  const fallback = 'Użyj Ctrl+V lub skopiuj najpierw obrazek';
+  dialog.addEventListener('paste', async (event) => {
+    try {
+      if (!dialog.open || !enabled()) return;
+      const file = [...(event.clipboardData?.items ?? [])]
+        .find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+      if (!file) return;
+      event.preventDefault();
+      await onPhoto(file);
+    } catch { onError(fallback); }
+  });
+  button.addEventListener('click', async () => {
+    try {
+      if (!dialog.open || !enabled()) return;
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find((value) => value.startsWith('image/'));
+        if (type) {
+          const image = await item.getType(type);
+          if (dialog.open && enabled()) await onPhoto(image);
+          return;
+        }
+      }
+      onError(fallback);
+    } catch { onError(fallback); }
+  });
+}

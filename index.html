@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.5.1</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.6</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -1319,13 +1319,15 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.5.1</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.5.1</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.6</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.6</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Zbierz graczy w Lobby i rozpocznij wspólny mecz, gdy wszyscy będą gotowi.</p>
+        <p class="release-news-summary">Nadaj swojemu państwu własny nick i flagę.</p>
         <ul class="release-news-list">
-          <li><span class="release-news-icon" aria-hidden="true">🚀</span><div><strong>Poprawiony start meczu</strong><span>Gracze korzystają z atlasu Hosta, a problemy ze startem zgłaszane są komunikatem.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">✅</span><div><strong>Gotowość w Lobby</strong><span>Goście zgłaszają gotowość, a Host startuje po potwierdzeniu wszystkich graczy.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">📋</span><div><strong>Zdjęcia ze schowka</strong><span>Użyj Ctrl+V, Cmd+V lub przycisku „Wklej zdjęcie”.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">👤</span><div><strong>Nicki do 36 znaków</strong><span>Kontom i gościom możesz nadać nazwy z polskimi literami i spacjami.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🏳️</span><div><strong>Flagi dopasowane do mapy</strong><span>Zdjęcie skaluje się z nickiem, a prawdziwe kraje AI mają flagi narodowe.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">👻</span><div><strong>Goście na żywo</strong><span>Panel administracyjny pokazuje oddzielnie mecze, konta i aktywnych gości.</span></div></li>
         </ul>
         <p class="release-news-summary"><strong>W poprzednich wersjach</strong><br>
           Stałe położenie stolic i 205 zabytków 2.5D, dynamiczny podbój, góry oraz Multiplayer Online.
@@ -1346,6 +1348,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.6</dt><dd>Schowek dla zdjęć flag, dłuższe nicki, flagi narodowe i obecność gości na żywo.</dd>
           <dt>Beta 1.5.1</dt><dd>Poprawiony start meczu i gotowość w Lobby.</dd>
           <dt>Beta 1.5</dt><dd>Blokada handlu w wojnie, próg dominacji 85%, pełne odliczanie w Multiplayerze i premia do przyrostu wojska graczy.</dd>
           <dt>Beta 1.4</dt><dd>Tryb Gościa, wspólny Profil, handel lotniczy i większy Świat.</dd>
@@ -1384,7 +1387,7 @@
         <div id="profile-guest-panel" class="profile-guest-panel">
           <label for="player-nick-input">Nick gościa</label>
           <div class="profile-guest-nick">
-            <input id="player-nick-input" class="text-input" maxlength="7" autocomplete="off" spellcheck="false" />
+            <input id="player-nick-input" class="text-input" maxlength="36" autocomplete="off" spellcheck="false" />
             <button id="profile-reroll-nick" type="button" class="account-action-btn" aria-label="Wylosuj nick">🎲</button>
           </div>
         </div>
@@ -1399,13 +1402,13 @@
           </div>
           <form id="auth-form" class="auth-form" novalidate>
             <div class="field-group">
-              <label for="auth-login-input" class="field-label">Login (3–20 znaków)</label>
+              <label for="auth-login-input" class="field-label">Login (3–36 znaków)</label>
               <input
                 id="auth-login-input"
                 type="text"
                 class="text-input"
                 minlength="3"
-                maxlength="20"
+                maxlength="36"
                 autocomplete="username"
                 spellcheck="false"
                 placeholder="np. Dowodca01"
@@ -1437,6 +1440,7 @@
             <div class="flag-photo-actions">
               <input id="player-flag-photo" class="sr-only flag-photo-input" type="file" accept="image/*" aria-describedby="player-flag-photo-status" />
               <label class="flag-photo-trigger" for="player-flag-photo">📷 Wybierz zdjęcie</label>
+              <button id="player-flag-paste-photo" class="flag-photo-trigger" type="button">📋 Wklej zdjęcie</button>
               <button id="player-flag-remove-photo" class="account-action-btn is-muted flag-photo-remove" type="button" hidden>✕ Usuń zdjęcie</button>
             </div>
             <p id="player-flag-photo-status" class="flag-photo-status" role="status">Nie wybrano pliku</p>
@@ -1473,7 +1477,7 @@
           <p id="player-flag-status" class="profile-help" role="status"></p>
           <form id="profile-nickname-form" class="profile-nickname-form" hidden>
             <label for="profile-nickname">Nowy nick
-              <input id="profile-nickname" class="text-input" required minlength="3" maxlength="20" autocomplete="nickname" />
+              <input id="profile-nickname" class="text-input" required minlength="3" maxlength="36" autocomplete="nickname" />
             </label>
             <label for="profile-password">Obecne hasło
               <input id="profile-password" class="text-input" type="password" required maxlength="64" autocomplete="current-password" />
