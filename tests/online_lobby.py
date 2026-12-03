@@ -152,8 +152,8 @@ class LobbyBackend:
             for p in self.manifest["players"]:
                 p["nick"] = p["username"] = self.nicks[p["id"]]
                 p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 193
-            assert body["appVersion"] == "Beta 1.9.3" and body["config"] == body["settings"]
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 194
+            assert body["appVersion"] == "Beta 1.9.4" and body["config"] == body["settings"]
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -260,7 +260,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.3')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.4')")
     nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())

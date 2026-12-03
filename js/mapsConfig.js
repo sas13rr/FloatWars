@@ -627,6 +627,12 @@ export const WORLD_CAPITALS = RAW_CAPITALS.map((cap, idx) => {
   });
 });
 
+const BOMB_REFERENCE_MAP_AREA = 914 * 470; // Świat (Mały)
+
+export function getMapBombScale(width, height) {
+  return Math.max(0.35, Math.min(2.6, Math.sqrt(width * height / BOMB_REFERENCE_MAP_AREA)));
+}
+
 export function getMapConfigById(mapId) {
   // Zachowaj pełną kompatybilność wsteczną dla zapisów ze starszym ID 'europe'
   const resolvedId = mapId === 'europe' ? 'europe-large' : mapId;

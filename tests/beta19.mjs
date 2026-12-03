@@ -80,7 +80,8 @@ function fixture() {
   sim.elapsedSeconds = sim.missiles[0].impactAt;
   sim.stepMissiles();
   assert(sim.isFalloutAt(104, 49));
-  assert.equal(sim.canBuildStructure(enemy.id, 'farm', 104, 49, { snap: true }).reason, 'fallout');
+  assert.equal(sim.ownerGrid[49 * width + 104], 0);
+  assert.equal(sim.canBuildStructure(enemy.id, 'farm', 118, 49, { snap: true }).reason, 'fallout');
   const remaining = enemy.soldiers;
   sim.stepFallout(1);
   assert(enemy.soldiers < remaining);
@@ -99,8 +100,8 @@ function fixture() {
 
   sim.rng = createMulberry32(1);
   sim.elapsedSeconds += 12;
-  enemy.samSites.push({ id: 331, x: 95, y: 49, readyAt: 0 });
-  const launched = sim.launchMissile(player.id, 330, 'atom', 104, 49);
+  enemy.samSites.push({ id: 331, x: 93, y: 49, readyAt: 0 });
+  const launched = sim.launchMissile(player.id, 330, 'atom', 93, 49);
   assert(launched.ok);
   sim.elapsedSeconds += 2;
   sim.stepMissiles();

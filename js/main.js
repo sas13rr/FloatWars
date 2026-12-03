@@ -5025,7 +5025,8 @@ class FloatWarsApp {
       this.currentMapData,
       this.camera,
       this.pointerScreenX,
-      this.pointerScreenY
+      this.pointerScreenY,
+      this.state === 'running' ? this.simulation.destroyedLandmarkIds : null
     );
 
     if (found?.id !== this.hoveredCapital?.id) {
@@ -5127,6 +5128,7 @@ class FloatWarsApp {
         flashedCapitalId: this.flashedCapitalId,
         simulation: this.state === 'running' ? this.simulation : null,
         animTimeSec: this.animTimeSec,
+        reducedMotion: this.reducedMotion,
         placementMode: this.placementMode,
         pointerScreen: { x: this.pointerScreenX, y: this.pointerScreenY },
       });

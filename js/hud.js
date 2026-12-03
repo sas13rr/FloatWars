@@ -1179,14 +1179,19 @@ export class GameHud {
 
   syncCityUpgradePopover(sim) {
     if (this.openUpgradeFarmId !== null) {
-      const { farm, cost, ok, converting, regenBonus, message } = sim.getFarmUpgradeInfo(PLAYER_ID, this.openUpgradeFarmId);
+      const { farm, cost, ok, converting, regenBonus, nextRegenBonus, extraSoldiers, extraWorkers, grainRoutes, message } = sim.getFarmUpgradeInfo(PLAYER_ID, this.openUpgradeFarmId);
       if (!farm) {
         this.closeCityUpgradePopover();
         return;
       }
       const levels = ['I', 'II', 'III'];
       if (this.cityUpgTitleEl) this.cityUpgTitleEl.textContent = `Gospodarstwo · Poz. ${levels[farm.level - 1]}`;
-      if (this.cityUpgLimitEl) this.cityUpgLimitEl.textContent = `Regeneracja ludności +${Math.round(regenBonus * 100)}%`;
+      setHudText(this.cityUpgLimitEl, `Regeneracja +${Math.round(regenBonus * 100)}% · żołnierze ${formatRate(extraSoldiers)} · pracownicy ${formatRate(extraWorkers)}`);
+      const improvement = converting ? 'Fabryka zastąpi premię regeneracji.'
+        : `Po ulepszeniu: +${Math.round(nextRegenBonus * 100)}% regeneracji.`;
+      const grain = grainRoutes ? `Trasy zbożowe: ${grainRoutes}. Dostawa daje 14 zł i +15% wiosną.`
+        : 'Zboże daje złoto po dostarczeniu koleją do Miasta.';
+      setHudText(this.farmUpgDescEl, `${improvement} ${grain}`);
       if (this.cityUpgBtn) {
         const action = converting ? 'Przekształć w Fabrykę' : `Ulepsz do Poz. ${levels[farm.level]}`;
         this.cityUpgBtn.textContent = `${action} (${formatGold(cost)} zł)`;
@@ -2188,7 +2193,7 @@ export class GameHud {
       setHudText(this.popTextEl, `Żołnierze: ${formatTroops(player.soldiers)} / ${formatTroops(player.maxSoldiers)} (${formatRate(player.soldierGrowthPerSec)})`);
     }
     if (this.workersTextEl) {
-      setHudText(this.workersTextEl, `Pracownicy: ${formatTroops(player.workers)}`);
+      setHudText(this.workersTextEl, `Pracownicy: ${formatTroops(player.workers)} (${formatRate(player.growthPerSec - player.soldierGrowthPerSec)})`);
     }
 
     // 8. Suwak 1 (Siła ataku %) i Suwak 2 (Żołnierze ↔ Pracownicy)

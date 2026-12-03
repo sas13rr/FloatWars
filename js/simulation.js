@@ -3,6 +3,7 @@ import { normalizePlayerFlag } from './playerFlag.js';
 import {
   RES_INCOME,
   TERRAIN,
+  getMapBombScale,
   generateResourceDeposits,
   computeDynamicPointCount,
   formatCityBonusLabel,
@@ -48,7 +49,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 193;
+export const ONLINE_SIMULATION_VERSION = 194;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -73,7 +74,7 @@ const ECONOMY_PACE_MULT = 0.88;
 const FARM_BASE_COST = 1600;
 const FARM_UPGRADE_COSTS = [3600, 5700];
 const FARM_TO_FACTORY_COST = 9800;
-const FARM_REGEN_BONUS = [0.04, 0.08, 0.14];
+const FARM_REGEN_BONUS = [0.08, 0.16, 0.28];
 const MINE_COST = 1500;
 const MINE_MAX_COST = 5000;
 const MINE_DISARM_COST = 150;
@@ -117,7 +118,17 @@ const SAM_COOLDOWN_SEC = 10;
 const SAM_HIT_CHANCE = 0.80;
 const SAM_MIRV_HIT_CHANCE = 0.50;
 export const NUKE_COSTS = Object.freeze({ atom: 85000, hydro: 290000, mirv: 950000 });
-const NUKE_RADIUS = { atom: 18, hydro: 45, mirv: 14 };
+const NUKE_BLAST = {
+  atom: { core: 26, outer: 44, fallout: 59, coreLoss: 2.6, outerLoss: 0.55 },
+  hydro: { core: 63, outer: 102, fallout: 132, coreLoss: 3.1, outerLoss: 0.76 },
+  mirv: { core: 13, outer: 25, fallout: 34, coreLoss: 2.1, outerLoss: 0.46 },
+};
+
+export function getBombRadii(type, width, height) {
+  const { core, outer, fallout } = NUKE_BLAST[type];
+  const scale = getMapBombScale(width, height);
+  return { core: Math.round(core * scale), outer: Math.round(outer * scale), fallout: Math.round(fallout * scale) };
+}
 export const NUKE_NAMES = { atom: 'Atomowa', hydro: 'Wodorowa', mirv: 'MIRV' };
 const FALLOUT_SECONDS = { atom: 32, hydro: 55, mirv: 40 };
 const FALLOUT_REFRESH_TICKS = 10;
@@ -134,14 +145,16 @@ const PORT_INCOME_PER_SEC = 7;
 const MISSILE_SPEED = 70;
 const MIRV_MIN_WARHEADS = 6;
 const MIRV_WARHEAD_VARIATION = 5;
-const MIRV_SCATTER_RADIUS = 42;
-const MIRV_MIN_IMPACT_SPACING = 9;
+const MIRV_SCATTER_RADIUS = 66;
+const MIRV_MIN_IMPACT_SPACING = 17;
 const MIRV_WARHEAD_SPEED = 52;
 const INTERCEPT_FLIGHT_SEC = 0.45;
 const MISSILE_FLASH_SEC = 0.8;
+const NUKE_EFFECT_SEC = 2.8;
 const MISSILE_BUILDING_GROUPS = [
   'cities', 'grandCities', 'forts', 'farms', 'factories', 'ports', 'militaryBases', 'airbases', 'radars', 'silos', 'samSites',
 ];
+const SHOCKWAVE_BUILDING_GROUPS = new Set(['cities', 'farms', 'radars']);
 const SEASON_LENGTH_SEC = 240;
 const SEASONS = [
   {
@@ -317,7 +330,10 @@ export function formatGold(value) {
 
 export function formatRate(value) {
   const num = Math.max(0, Number(value) || 0);
-  if (num < 1000) return `+${Math.round(num)}/s`;
+  if (num < 1000) {
+    const rate = Number(num.toFixed(num < 10 ? 2 : 1)).toLocaleString('pl-PL', { useGrouping: false });
+    return `+${rate}/s`;
+  }
   return `+${(num / 1000).toFixed(2)}K/s`;
 }
 
@@ -604,7 +620,7 @@ function hashStateValue(value, add) {
 const RECOVERY_FIELDS = [
   'factions', 'attacks', 'airPatrols', 'airTradeFlights', 'airMissions', 'falloutZones', 'falloutExposure',
   'missiles', 'missileFlashes', 'mines', 'capturedLandmarks', 'resourceDeposits', 'usedLandmarkIds',
-  'activeNationCapitalIds', 'enclaveCheckQueue', 'enclaveSweepTick', 'nextAttackId', 'nextBuildingId',
+  'activeNationCapitalIds', 'destroyedLandmarkIds', 'enclaveCheckQueue', 'enclaveSweepTick', 'nextAttackId', 'nextBuildingId',
   'nextMissileId', 'nextEventId', 'elapsedSeconds', 'simTickCount', 'spawnShieldRemaining', 'startSeasonIndex',
   'seasonsEnabled', 'difficultyId', 'botCount', 'nationCount', 'totalLandPixels', 'capitalReqTiles',
   'seed', 'onlinePlayerCount', 'onlineWinner', 'onlineFinished', 'active', 'startPositionsReady', 'stats',
@@ -751,6 +767,7 @@ export class GameSimulation {
     this.mines = new Map();
     this.mineBlasts = [];
     this.capturedLandmarks = [];
+    this.destroyedLandmarkIds = new Set();
     this.resourceDeposits = [];
     this.usedLandmarkIds = new Set();
 
@@ -930,6 +947,7 @@ export class GameSimulation {
     this.mines.clear();
     this.mineBlasts = [];
     this.capturedLandmarks = [];
+    this.destroyedLandmarkIds = new Set();
     this.resourceDeposits = [];
     this.usedLandmarkIds.clear();
     this.enclaveCheckQueue.clear();
@@ -1275,6 +1293,7 @@ export class GameSimulation {
       soldierRatio: base.soldierRatio ?? DEFAULT_SOLDIER_RATIO,
       growthPerSec: 0,
       soldierGrowthPerSec: 0,
+      farmRegenBonus: 0,
       gold: base.gold ?? 0,
       goldPerSec: 0,
       cities: [],
@@ -2746,13 +2765,15 @@ export class GameSimulation {
     const falloutShare = Math.min(1, (this.falloutExposure.get(faction.id) ?? 0) / Math.max(1, faction.tileCount));
     faction.soldierGrowthPerSec = 0;
     faction.growthPerSec = 0;
-    if (faction.soldiers + faction.workers < faction.maxPop) {
-      let farmBonus = 0;
-      for (const farm of faction.farms) {
-        if (this.ownerGrid[farm.y * this.width + farm.x] === faction.id) farmBonus += FARM_REGEN_BONUS[farm.level - 1];
+    faction.farmRegenBonus = 0;
+    for (const farm of faction.farms) {
+      if (this.ownerGrid[farm.y * this.width + farm.x] === faction.id) {
+        faction.farmRegenBonus += FARM_REGEN_BONUS[farm.level - 1];
       }
+    }
+    if (faction.soldiers + faction.workers < faction.maxPop) {
       const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) *
-        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + farmBonus) * (1 - falloutShare * FALLOUT_REGEN_PENALTY);
+        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + faction.farmRegenBonus) * (1 - falloutShare * FALLOUT_REGEN_PENALTY);
       const isRegularAI = faction.type === 'bot' || faction.type === 'nation';
       const soldierMult = faction.isHuman ? HUMAN_SOLDIER_GROWTH_MULT
         : isRegularAI ? this.difficultyConfig.statMultiplier : aiGrowthMult;
@@ -3983,7 +4004,9 @@ export class GameSimulation {
       if (target?.capital) buildings.add(target.capital.y * this.width + target.capital.x);
 
       const candidates = [];
-      const radius = MIRV_SCATTER_RADIUS;
+      const scale = getMapBombScale(this.width, this.height);
+      const radius = Math.round(MIRV_SCATTER_RADIUS * scale);
+      const spacing = Math.max(3, Math.round(MIRV_MIN_IMPACT_SPACING * scale));
       for (let y = Math.max(0, carrier.y - radius); y <= Math.min(this.height - 1, carrier.y + radius); y += 1) {
         for (let x = Math.max(0, carrier.x - radius); x <= Math.min(this.width - 1, carrier.x + radius); x += 1) {
           if ((x - carrier.x) ** 2 + (y - carrier.y) ** 2 > radius ** 2) continue;
@@ -3998,7 +4021,7 @@ export class GameSimulation {
       const points = [];
       for (const point of candidates) {
         if (points.length === count) break;
-        if (points.some(({ x, y }) => (x - point.x) ** 2 + (y - point.y) ** 2 < MIRV_MIN_IMPACT_SPACING ** 2)) continue;
+        if (points.some(({ x, y }) => (x - point.x) ** 2 + (y - point.y) ** 2 < spacing ** 2)) continue;
         point.chosen = true;
         points.push(point);
       }
@@ -4055,10 +4078,9 @@ export class GameSimulation {
         !this.diplomacy.isAllied(missile.ownerId, shot.ownerId, now));
       if (hit || now >= missile.impactAt) {
         this.missiles.splice(i, 1);
-        this.missileFlashes.push({ x: position.x, y: position.y, radius: hit ? 8 : NUKE_RADIUS[missile.type],
-          kind: hit ? 'intercept' : missile.phase === 'warhead' ? 'mirv-impact' : 'impact',
-          startedAt: now, expiresAt: now + MISSILE_FLASH_SEC });
         if (hit) {
+          this.missileFlashes.push({ x: position.x, y: position.y, radius: 8, kind: 'intercept',
+            startedAt: now, expiresAt: now + MISSILE_FLASH_SEC });
           if (hit.ownerId === PLAYER_ID || missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID) {
             this.pushEvent('SAM przechwycił rakietę.', 'info');
           }
@@ -4087,51 +4109,89 @@ export class GameSimulation {
   }
 
   resolveMissileImpact(missile) {
-    const radius = NUKE_RADIUS[missile.type];
-    this.falloutZones.push({ x: missile.x, y: missile.y, radius,
-      expiresTick: this.simTickCount + FALLOUT_SECONDS[missile.type] * SIM_TICK_RATE });
-    this.refreshFalloutExposure();
-    const inside = (x, y) => (x - missile.x) ** 2 + (y - missile.y) ** 2 <= radius ** 2;
-    const hostile = new Set();
-    for (const faction of this.factions.values()) {
-      if (faction.id !== missile.ownerId && !this.diplomacy.isAllied(missile.ownerId, faction.id, this.elapsedSeconds)) {
-        hostile.add(faction.id);
-      }
-    }
+    try {
+      const { x, y, type } = missile;
+      const { width, height } = this;
+      const { core, outer, fallout } = getBombRadii(type, width, height);
+      const distanceSq = (tx, ty) => (tx - x) ** 2 + (ty - y) ** 2;
+      const inCore = (tx, ty) => distanceSq(tx, ty) <= core ** 2;
+      const inShockwave = (tx, ty) => distanceSq(tx, ty) <= outer ** 2;
+      const hitTiles = new Map();
 
-    // Oddziały w rezerwie mają wspólną pulę. Straty odpowiadają udziałowi trafionych pól.
-    const hitTiles = new Map();
-    for (let y = Math.max(0, missile.y - radius); y <= Math.min(this.height - 1, missile.y + radius); y += 1) {
-      for (let x = Math.max(0, missile.x - radius); x <= Math.min(this.width - 1, missile.x + radius); x += 1) {
-        if (!inside(x, y)) continue;
-        const owner = this.ownerGrid[y * this.width + x];
-        if (hostile.has(owner)) hitTiles.set(owner, (hitTiles.get(owner) ?? 0) + 1);
+      for (let ty = Math.max(0, y - outer); ty <= Math.min(height - 1, y + outer); ty += 1) {
+        for (let tx = Math.max(0, x - outer); tx <= Math.min(width - 1, x + outer); tx += 1) {
+          const distance = distanceSq(tx, ty);
+          if (distance > outer ** 2) continue;
+          const idx = ty * width + tx;
+          if (this.mapData.grid[idx] === TERRAIN.WATER) continue;
+          const id = this.ownerGrid[idx];
+          const burned = distance <= core ** 2;
+          if (id > 0) {
+            const hits = hitTiles.get(id) ?? { core: 0, shock: 0 };
+            if (burned) hits.core += 1;
+            else hits.shock += 1;
+            hitTiles.set(id, hits);
+            if (burned) this.claimPixel(idx, 0, true);
+          }
+          if (burned) this.mines.delete(idx);
+        }
       }
-    }
-    for (const id of hostile) {
-      const faction = this.factions.get(id);
-      const count = hitTiles.get(id) ?? 0;
-      if (count > 0) {
-        faction.soldiers *= Math.max(0, 1 - count / Math.max(1, faction.tileCount));
-        faction.troops = faction.soldiers;
-      }
-      const destroyed = this.destroyMissileBuildings(faction, inside);
-      if (count || destroyed) this.recomputeFactionStats(faction);
-    }
 
-    for (const attack of [...this.attacks]) {
-      if (!hostile.has(attack.attackerId)) continue;
-      const center = this.getAttackFrontCenter(attack);
-      if (inside(center.x, center.y)) {
-        attack.troopsRemaining = 0;
-        this.cancelAttack(attack.id, { noPenalty: true });
+      this.falloutZones.push({ x, y, radius: fallout, coreRadius: core,
+        expiresTick: this.simTickCount + FALLOUT_SECONDS[type] * SIM_TICK_RATE });
+      this.refreshFalloutExposure();
+      this.missileFlashes.push({ x, y, kind: missile.phase === 'warhead' ? 'mirv-impact' : 'impact',
+        impactType: type, radius: outer, coreRadius: core,
+        startedAt: this.elapsedSeconds, expiresAt: this.elapsedSeconds + NUKE_EFFECT_SEC });
+
+      for (const landmark of this.mapData.capitals ?? []) {
+        if (inCore(landmark.x, landmark.y)) this.destroyedLandmarkIds.add(landmark.id);
       }
-    }
-    this.naval.transports = this.naval.transports.filter((ship) => !hostile.has(ship.ownerId) || !inside(ship.x, ship.y));
-    this.naval.defenseShips = this.naval.defenseShips.filter((ship) => !hostile.has(ship.ownerId) || !inside(ship.x, ship.y));
-    this.airPatrols = this.airPatrols.filter((plane) => !hostile.has(plane.ownerId) || !inside(plane.x, plane.y));
-    if (missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID || hitTiles.has(PLAYER_ID)) {
-      this.pushEvent(`Uderzenie rakiety · ${NUKE_NAMES[missile.type]}.`, 'warning');
+      this.capturedLandmarks = this.capturedLandmarks.filter((landmark) => !inCore(landmark.x, landmark.y));
+      const { coreLoss, outerLoss } = NUKE_BLAST[type];
+      let totalLoss = 0;
+      for (const faction of this.factions.values()) {
+        const hits = hitTiles.get(faction.id);
+        const destroyed = this.destroyMissileBuildings(faction, inCore, inShockwave);
+        if (!hits && !destroyed) continue;
+        if (hits) {
+          const territoryBefore = Math.max(1, faction.tileCount + hits.core);
+          const lossShare = Math.min(1, (hits.core * coreLoss + hits.shock * outerLoss) / territoryBefore);
+          const lost = faction.soldiers * (faction.tileCount === 0 ? 1 : lossShare);
+          faction.soldiers -= lost;
+          faction.troops = faction.soldiers;
+          totalLoss += lost;
+        }
+        if (hits?.core && faction.tileCount === 0) this.onFactionEliminated(null, faction, x, y);
+        this.recomputeFactionStats(faction);
+      }
+
+      for (const attack of [...this.attacks]) {
+        const center = this.getAttackFrontCenter(attack);
+        if (!inShockwave(center.x, center.y)) continue;
+        const loss = attack.troopsRemaining * (inCore(center.x, center.y) ? 1 : outerLoss);
+        attack.troopsRemaining -= loss;
+        totalLoss += loss;
+        if (attack.troopsRemaining < 4) this.cancelAttack(attack.id, { noPenalty: true });
+      }
+      this.naval.transports = this.naval.transports.filter((ship) => {
+        if (!inShockwave(ship.x, ship.y)) return true;
+        const burned = inCore(ship.x, ship.y);
+        const lost = ship.troops * (burned ? 1 : outerLoss);
+        ship.troops -= lost;
+        totalLoss += lost;
+        return !burned && ship.troops > 0;
+      });
+      this.naval.defenseShips = this.naval.defenseShips.filter((ship) => !inCore(ship.x, ship.y));
+      this.naval.tradeShips = this.naval.tradeShips.filter((ship) => !inCore(ship.x, ship.y));
+      this.airPatrols = this.airPatrols.filter((plane) => !inCore(plane.x, plane.y));
+      this.airMissions = this.airMissions.filter((plane) => !inCore(plane.x, plane.y));
+
+      if (missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID || hitTiles.has(PLAYER_ID)) {
+        this.pushEvent(`Uderzenie rakiety · ${NUKE_NAMES[type]} · straty: ${formatTroops(totalLoss)} żołnierzy.`, 'warning');
+      }
+    } catch (error) {
+      console.error('Nie udało się rozliczyć wybuchu rakiety.', error);
     }
   }
 
@@ -4143,15 +4203,18 @@ export class GameSimulation {
   refreshFalloutExposure() {
     this.falloutExposure.clear();
     if (!this.falloutZones.length) return;
-    const visited = new Set();
+    if (this.falloutVisited?.length !== this.ownerGrid.length) this.falloutVisited = new Uint8Array(this.ownerGrid.length);
+    const visited = this.falloutVisited;
+    visited.fill(0);
     for (const zone of this.falloutZones) {
+      if (zone.expiresTick <= this.simTickCount) continue;
       for (let y = Math.max(0, zone.y - zone.radius); y <= Math.min(this.height - 1, zone.y + zone.radius); y += 1) {
         for (let x = Math.max(0, zone.x - zone.radius); x <= Math.min(this.width - 1, zone.x + zone.radius); x += 1) {
           if ((x - zone.x) ** 2 + (y - zone.y) ** 2 > zone.radius ** 2) continue;
           const idx = y * this.width + x;
           const owner = this.ownerGrid[idx];
-          if (!owner || visited.has(idx)) continue;
-          visited.add(idx);
+          if (!owner || visited[idx]) continue;
+          visited[idx] = 1;
           this.falloutExposure.set(owner, (this.falloutExposure.get(owner) ?? 0) + 1);
         }
       }
@@ -4260,13 +4323,14 @@ export class GameSimulation {
     }
   }
 
-  destroyMissileBuildings(faction, inside) {
+  destroyMissileBuildings(faction, inCore, inShockwave = inCore) {
     let destroyed = false;
     for (const group of MISSILE_BUILDING_GROUPS) {
       const buildings = faction[group];
       for (let i = buildings.length - 1; i >= 0; i -= 1) {
         const site = buildings[i];
-        if (!inside(site.x, site.y)) continue;
+        const vulnerable = SHOCKWAVE_BUILDING_GROUPS.has(group) && !site.isGrandCity;
+        if (!(vulnerable ? inShockwave : inCore)(site.x, site.y)) continue;
         buildings.splice(i, 1);
         destroyed = true;
         if (group === 'ports') this.naval.removePort(site.id);
@@ -4277,7 +4341,7 @@ export class GameSimulation {
     }
     for (const key of ['capital', 'historicalCap']) {
       const capital = faction[key];
-      if (!capital || !inside(capital.x, capital.y)) continue;
+      if (!capital || !inCore(capital.x, capital.y)) continue;
       this.railways.removeStationAt(Math.round(capital.x), Math.round(capital.y));
       faction[key] = null;
       if (key === 'capital') faction.capitalId = null;
@@ -4914,7 +4978,14 @@ export class GameSimulation {
     }
     const converting = farm.level === FARM_REGEN_BONUS.length;
     const cost = converting ? FARM_TO_FACTORY_COST : FARM_UPGRADE_COSTS[farm.level - 1];
-    const info = { farm, cost, converting, regenBonus: FARM_REGEN_BONUS[farm.level - 1] };
+    const regenBonus = FARM_REGEN_BONUS[farm.level - 1];
+    const share = regenBonus / (1 + faction.farmRegenBonus);
+    const info = {
+      farm, cost, converting, regenBonus, nextRegenBonus: FARM_REGEN_BONUS[farm.level] ?? 0,
+      extraSoldiers: faction.soldierGrowthPerSec * share,
+      extraWorkers: (faction.growthPerSec - faction.soldierGrowthPerSec) * share,
+      grainRoutes: this.railways.countFactoryTracks(farm.id, 'grain'),
+    };
     if (this.isFalloutAt(farm.x, farm.y)) return { ...info, ok: false, message: 'Teren skażony' };
     const techLock = converting && this.getBuildingTechLock(faction, 'factory');
     if (techLock) return { ...info, ok: false, message: techLock };
@@ -5193,7 +5264,7 @@ export class GameSimulation {
 
     for (let i = defender.farms.length - 1; i >= 0; i -= 1) {
       const farm = defender.farms[i];
-      if (Math.abs(farm.x - x) > 2 || Math.abs(farm.y - y) > 2) continue;
+      if (farm.x !== x || farm.y !== y) continue;
       defender.farms.splice(i, 1);
       attacker.farms.push(farm);
       this.railways.removeFactory(farm.id);
@@ -5619,6 +5690,7 @@ export class GameSimulation {
       landmarks: this.mapData.capitals,
       resources: this.resourceDeposits,
       capturedLandmarks: this.capturedLandmarks,
+      destroyedLandmarkIds: this.destroyedLandmarkIds,
       usedLandmarkIds: this.usedLandmarkIds,
       activeNationCapitalIds: this.activeNationCapitalIds,
       enclaveQueue: [...this.enclaveCheckQueue],
@@ -6259,6 +6331,7 @@ export class GameSimulation {
     }
     this.naval.removeFactionNaval(victim.id);
     victim.activeAttackCount = 0;
+    if (!conqueror) return;
 
     if (victim.type === 'garrison') {
       if (victim.historicalCap) {
@@ -6380,6 +6453,7 @@ export class GameSimulation {
       resourceDeposits: this.resourceDeposits.map((deposit) => ({ ...deposit })),
       mines: [...this.mines.entries()],
       capturedLandmarks: this.capturedLandmarks.map((lm) => ({ ...lm })),
+      destroyedLandmarkIds: [...this.destroyedLandmarkIds],
       usedLandmarkIds: Array.from(this.usedLandmarkIds),
       factions: factionsList,
       attacks: this.attacks.map((a) => ({
@@ -6710,11 +6784,16 @@ export class GameSimulation {
       flight.gold > 0 && flight.gold <= AIR_TRADE_MAX_GOLD &&
       this.factions.has(flight.ownerId) && this.factions.has(flight.partnerId) && flight.ownerId !== flight.partnerId
     ).map((flight) => ({ ...flight })) : [];
+    this.destroyedLandmarkIds = new Set(Array.isArray(payload.destroyedLandmarkIds)
+      ? payload.destroyedLandmarkIds.filter((id) => typeof id === 'string') : []);
+    const maxFalloutRadius = Math.max(45, getBombRadii('hydro', this.width, this.height).fallout);
     this.falloutZones = (Array.isArray(payload.falloutZones) ? payload.falloutZones : []).filter((zone) =>
       zone && [zone.x, zone.y, zone.radius, zone.expiresTick].every(Number.isSafeInteger) &&
       zone.x >= 0 && zone.y >= 0 && zone.x < this.width && zone.y < this.height &&
-      zone.radius > 0 && zone.radius <= NUKE_RADIUS.hydro && zone.expiresTick > this.simTickCount
-    ).map((zone) => ({ ...zone }));
+      zone.radius > 0 && zone.radius <= maxFalloutRadius && zone.expiresTick > this.simTickCount
+    ).map((zone) => ({
+      ...zone, coreRadius: Number.isSafeInteger(zone.coreRadius) ? Math.min(zone.radius, Math.max(0, zone.coreRadius)) : 0,
+    }));
     this.refreshFalloutExposure();
     this.airMissions = (Array.isArray(payload.airMissions) ? payload.airMissions : []).filter((plane) =>
       plane && ['drop', 'support'].includes(plane.kind) && this.factions.has(plane.ownerId) &&

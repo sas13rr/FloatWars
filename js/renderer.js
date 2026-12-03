@@ -475,7 +475,7 @@ export class MapRenderer {
     return camera.zoom < DETAIL_ZOOM || relativeZoom < 1.55 ? 1 : 2;
   }
 
-  findCapitalAtScreen(mapData, camera, screenX, screenY) {
+  findCapitalAtScreen(mapData, camera, screenX, screenY, destroyedLandmarkIds) {
     if (!mapData || !mapData.capitals) return null;
 
     const unit = this.getCapitalPixelUnit(camera);
@@ -487,6 +487,7 @@ export class MapRenderer {
 
     for (let i = 0; i < mapData.capitals.length; i += 1) {
       const cap = mapData.capitals[i];
+      if (destroyedLandmarkIds?.has(cap.id)) continue;
       const pos = camera.worldToScreen(cap.x, cap.y);
       const dx = screenX - pos.x;
       const dy = screenY - (pos.y - unit * 4);
@@ -512,6 +513,7 @@ export class MapRenderer {
    *   flashedCapitalId?: string | null,
    *   simulation?: import('./simulation.js').GameSimulation | null,
    *   animTimeSec?: number,
+   *   reducedMotion?: boolean,
    *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile',
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
@@ -533,6 +535,10 @@ export class MapRenderer {
     if (!mapData || !mapData.bufferCanvas) {
       ctx.restore();
       return;
+    }
+
+    if (simulation?.missileFlashes.length && !options.reducedMotion) {
+      this.applyBombShake(ctx, simulation, camera);
     }
 
     // 2. Wyznaczenie widocznego wycinka siatki mapy
@@ -2283,6 +2289,23 @@ export class MapRenderer {
     }
   }
 
+  applyBombShake(ctx, simulation, camera) {
+    let moveX = 0;
+    let moveY = 0;
+    for (const flash of simulation.missileFlashes) {
+      const age = simulation.elapsedSeconds - flash.startedAt;
+      if (!flash.impactType || age < 0 || age > 0.42) continue;
+      const center = camera.worldToScreen(flash.x, flash.y);
+      const radius = flash.radius * camera.zoom;
+      if (center.x + radius < 0 || center.x - radius > this.viewWidth ||
+          center.y + radius < 0 || center.y - radius > this.viewHeight) continue;
+      const intensity = Math.min(5, radius * 0.055) * (1 - age / 0.42);
+      moveX += Math.sin(age * 126 + flash.x) * intensity;
+      moveY += Math.sin(age * 149 + flash.y) * intensity * 0.72;
+    }
+    ctx.translate(Math.max(-6, Math.min(6, moveX)), Math.max(-4, Math.min(4, moveY)));
+  }
+
   drawFalloutLayer(ctx, simulation, camera, viewBounds) {
     if (!simulation.falloutZones.length) return;
     ctx.save();
@@ -2292,12 +2315,28 @@ export class MapRenderer {
         if (!inViewport(viewBounds, zone.x, zone.y, zone.radius)) continue;
         const { x, y } = camera.worldToScreen(zone.x, zone.y);
         const radius = zone.radius * camera.zoom;
-        const alpha = Math.min(1, (zone.expiresTick - simulation.simTickCount) / 100);
+        const alpha = Math.max(0, Math.min(1, (zone.expiresTick - simulation.simTickCount) / 100));
+        const pulse = 0.85 + 0.15 * Math.sin(simulation.simTickCount * 0.19 + zone.x * 0.3);
         ctx.save();
-        ctx.globalAlpha = alpha;
+        const craterRadius = (zone.coreRadius ?? 0) * camera.zoom;
+        if (craterRadius >= 1) {
+          ctx.globalAlpha = 0.88 * alpha;
+          ctx.beginPath();
+          ctx.arc(x, y, craterRadius, 0, Math.PI * 2);
+          const char = ctx.createRadialGradient(x, y, 0, x, y, craterRadius);
+          char.addColorStop(0, '#120f13');
+          char.addColorStop(0.75, '#29201c');
+          char.addColorStop(1, '#604336');
+          ctx.fillStyle = char;
+          ctx.fill();
+          ctx.strokeStyle = '#9b6244';
+          ctx.lineWidth = Math.max(1, Math.min(3, camera.zoom * 0.65));
+          ctx.stroke();
+        }
+        ctx.globalAlpha = alpha * pulse;
         ctx.beginPath();
         ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(144, 255, 91, .23)';
+        ctx.fillStyle = 'rgba(144, 255, 91, .17)';
         ctx.strokeStyle = '#b7fc7c';
         ctx.lineWidth = 1.4;
         ctx.fill();
@@ -2323,6 +2362,59 @@ export class MapRenderer {
       }
     } catch (error) {
       console.error('Nie udało się narysować stref skażenia.', error);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawBombBlast(ctx, center, flash, progress, zoom) {
+    const { x, y } = center;
+    const reach = Math.max(9, flash.radius * zoom);
+    const fireSize = Math.max(7, flash.coreRadius * zoom);
+    const wave = Math.min(1, progress * 2.4);
+    ctx.save();
+    try {
+      if (wave < 1) {
+        const radius = Math.max(2, reach * (1 - (1 - wave) ** 2));
+        ctx.globalAlpha = (1 - wave) * 0.82;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffe5ae';
+        ctx.lineWidth = Math.max(2, Math.min(8, reach * 0.055)) * (1 - wave * 0.5);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, radius * 0.81, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ff9b48';
+        ctx.lineWidth *= 0.52;
+        ctx.stroke();
+      }
+
+      if (progress < 0.52) {
+        const flashSize = fireSize * (0.32 + Math.min(1, progress * 6) * 1.15);
+        const fire = ctx.createRadialGradient(x, y, 0, x, y, flashSize);
+        fire.addColorStop(0, '#fffde9');
+        fire.addColorStop(0.33, '#ffe175');
+        fire.addColorStop(0.68, '#ff762f');
+        fire.addColorStop(1, 'rgba(185, 49, 18, 0)');
+        ctx.globalAlpha = Math.max(0, 1 - progress / 0.52);
+        ctx.fillStyle = fire;
+        ctx.beginPath();
+        ctx.arc(x, y, flashSize, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (progress >= 0.08) {
+        ctx.globalAlpha = Math.min(0.78, (progress - 0.08) * 4) * Math.min(1, (1 - progress) * 3);
+        for (let i = 0; i < 6; i += 1) {
+          const offset = (i - 2.5) * fireSize * 0.22 * (0.6 + progress * 0.85);
+          const height = fireSize * (0.22 + progress * (0.52 + (i % 3) * 0.14));
+          const size = fireSize * (0.23 + progress * (0.23 + (i % 2) * 0.14));
+          ctx.beginPath();
+          ctx.arc(x + offset, y - height, size, 0, Math.PI * 2);
+          ctx.fillStyle = i % 2 ? '#332827' : '#1c1a21';
+          ctx.fill();
+        }
+      }
     } finally {
       ctx.restore();
     }
@@ -2381,7 +2473,11 @@ export class MapRenderer {
       for (const flash of simulation.missileFlashes) {
         if (!inViewport(viewBounds, flash.x, flash.y, Math.max(5 / camera.zoom, flash.radius))) continue;
         const center = camera.worldToScreen(flash.x, flash.y);
-        const progress = Math.max(0, (now - flash.startedAt) / (flash.expiresAt - flash.startedAt));
+        const progress = Math.min(1, Math.max(0, (now - flash.startedAt) / (flash.expiresAt - flash.startedAt)));
+        if (flash.impactType) {
+          this.drawBombBlast(ctx, center, flash, progress, camera.zoom);
+          continue;
+        }
         ctx.globalAlpha = Math.max(0, 1 - progress);
         ctx.beginPath();
         if (flash.kind === 'mirv-split') {
@@ -2530,6 +2626,7 @@ export class MapRenderer {
     const visible = [];
     for (let i = 0; i < capitals.length; i += 1) {
       const cap = capitals[i];
+      if (simulation?.destroyedLandmarkIds?.has(cap.id)) continue;
       const padWorld = showAllBotZones || hoveredCapital?.id === cap.id || flashedCapitalId === cap.id
         ? (cap.spawnBlockedRadius || 20) + 16 : 24 * unit / camera.zoom;
       if (
