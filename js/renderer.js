@@ -61,6 +61,9 @@ const RESOURCE_MODELS = {
  */
 
 const TERRITORY_UPLOAD_TILE = 128;
+const STRATEGIC_ZOOM = 0.6;
+const DETAIL_ZOOM = 1.3;
+const MAX_VISIBLE_INCOME_BUBBLES = 10;
 const LITTLE_ENDIAN_RGBA = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 function rgbaPixel(r, g, b, a) {
@@ -463,12 +466,13 @@ export class MapRenderer {
   }
 
   getCapitalPixelUnit(camera) {
-    const baseZoom = camera.getFitZoom();
-    const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
-    if (relativeZoom < 1.35) return 1;
-    if (relativeZoom < 2.6) return 2;
-    if (relativeZoom < 5.0) return 3;
-    return 4;
+    return Math.min(4, camera.zoom * 1.3);
+  }
+
+  getMapDetailLevel(camera) {
+    const relativeZoom = camera.zoom / Math.max(0.15, camera.getFitZoom());
+    if (camera.zoom < STRATEGIC_ZOOM || relativeZoom < 0.95) return 0;
+    return camera.zoom < DETAIL_ZOOM || relativeZoom < 1.55 ? 1 : 2;
   }
 
   findCapitalAtScreen(mapData, camera, screenX, screenY) {
@@ -561,10 +565,12 @@ export class MapRenderer {
     const sw = sxEnd - sx;
     const sh = syEnd - sy;
     const buildingBounds = this.buildingViewport;
-    buildingBounds.minX = viewBounds.minX - 36;
-    buildingBounds.minY = viewBounds.minY - 36;
-    buildingBounds.maxX = viewBounds.maxX + 36;
-    buildingBounds.maxY = viewBounds.maxY + 36;
+    const detail = this.getMapDetailLevel(camera);
+    const iconMargin = 24 * this.getCapitalPixelUnit(camera) / camera.zoom;
+    buildingBounds.minX = viewBounds.minX - iconMargin;
+    buildingBounds.minY = viewBounds.minY - iconMargin;
+    buildingBounds.maxX = viewBounds.maxX + iconMargin;
+    buildingBounds.maxY = viewBounds.maxY + iconMargin;
 
     // 3. Ostre pikselowe renderowanie mapy bazowej + warstwy terytoriów + zbuforowanej warstwy torów
     ctx.imageSmoothingEnabled = false;
@@ -589,9 +595,11 @@ export class MapRenderer {
         this.drawFalloutLayer(ctx, simulation, camera, viewBounds);
 
         // Jedno szybkie drawImage dla całej statycznej sieci torów kolejowych (cache offscreen)
-        this.syncRailwaysCache(simulation, viewBounds);
-        if (this.railCanvas && simulation.railways && simulation.railways.tracks.length > 0) {
-          ctx.drawImage(this.railCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+        if (detail > 0) {
+          this.syncRailwaysCache(simulation, viewBounds);
+          if (this.railCanvas && simulation.railways?.tracks.length) {
+            ctx.drawImage(this.railCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+          }
         }
       }
     }
@@ -603,11 +611,15 @@ export class MapRenderer {
 
     // 5. Okręgi zasięgu obronnego Fortów i Garnizonów + pociągi + statki desantowe i handlowe (z cullingiem viewportu)
     if (simulation && simulation.active) {
-      this.drawFortRangeCirclesLayer(ctx, simulation, camera, viewBounds, animTimeSec);
-      this.drawTrainsLayer(ctx, simulation, camera, viewBounds);
+      if (detail === 2) {
+        this.drawFortRangeCirclesLayer(ctx, simulation, camera, viewBounds, animTimeSec);
+        this.drawTrainsLayer(ctx, simulation, camera, viewBounds);
+      }
       this.drawNavalLayer(ctx, simulation, camera, animTimeSec, viewBounds);
-      this.drawDefenseShipsLayer(ctx, simulation, camera, viewBounds);
-      this.drawAirPatrolsAndShipContacts(ctx, simulation, camera, viewBounds);
+      if (detail > 0) {
+        this.drawDefenseShipsLayer(ctx, simulation, camera, viewBounds);
+        this.drawAirPatrolsAndShipContacts(ctx, simulation, camera, viewBounds);
+      }
     }
 
     // 6. Warstwa historycznych lokacji mapy + stref ochronnych (w COUNTDOWN) + obiekty 2.5D
@@ -620,22 +632,25 @@ export class MapRenderer {
       options.flashedCapitalId || null,
       simulation,
       animTimeSec,
-      viewBounds
+      viewBounds,
+      detail
     );
 
     let hoveredResource = null;
     // 7. Budynki wszystkich frakcji (Miasta, Duże Miasta, Forty, Fabryki, Porty, założone Stolice) + ostrzał obronny
     if (simulation && simulation.active) {
-      this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, buildingBounds);
-      this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
+      this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, buildingBounds, detail);
+      if (detail === 2) this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
       this.drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds);
       this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
       const resourcePointer = options.placementMode && options.placementMode !== 'none' ? null : options.pointerScreen;
-      hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, buildingBounds, animTimeSec, resourcePointer);
-      this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
-      this.drawMinesLayer(ctx, simulation, camera, viewBounds);
+      hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, detail ? buildingBounds : viewBounds, animTimeSec, resourcePointer, detail);
+      if (detail > 0) {
+        this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
+        this.drawMinesLayer(ctx, simulation, camera, viewBounds);
+      }
       this.drawMissilesLayer(ctx, simulation, camera, viewBounds);
-      this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
+      if (detail === 2) this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
     }
 
     // 8. Pulsujący radar punktu startowego (faza COUNTDOWN)
@@ -658,7 +673,7 @@ export class MapRenderer {
           simulation,
           camera
         );
-      } else {
+      } else if (detail > 0) {
         this.drawHoveredFactoryPreview(
           ctx,
           options.pointerScreen.x,
@@ -1547,7 +1562,7 @@ export class MapRenderer {
   }
 
   findResourceAtScreen(simulation, camera, screenX, screenY) {
-    const unit = Math.max(1.15, this.getCapitalPixelUnit(camera) * 0.82);
+    const unit = this.getCapitalPixelUnit(camera) * 0.82;
     let nearest = null;
     let best = Infinity;
     for (const deposit of simulation.resourceDeposits) {
@@ -1581,12 +1596,12 @@ export class MapRenderer {
     } finally { ctx.restore(); }
   }
 
-  drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, pointer) {
+  drawResourceDepositsLayer(ctx, simulation, camera, viewBounds, animTimeSec, pointer, detail) {
     if (!simulation.resourceDeposits?.length) {
       return null;
     }
     try {
-      const u = Math.max(1.15, this.getCapitalPixelUnit(camera) * 0.82);
+      const u = this.getCapitalPixelUnit(camera) * 0.82;
       const visible = [];
       let hovered = null;
       let bestDist = Infinity;
@@ -1601,26 +1616,31 @@ export class MapRenderer {
         const ownerId = simulation.ownerGrid[y * simulation.width + x];
         const owner = simulation.factions.get(ownerId);
         const color = owner?.colorHex || NEUTRAL_RESOURCE_COLOR;
-        const entry = { cx, cy, type, model, u, color, deposit, guarded: owner?.type === 'resource_guard' };
-        visible.push(entry);
-
+        if (!detail) {
+          ctx.fillStyle = type === 'oil' ? '#e5b16b' : color;
+          ctx.fillRect(cx - 1, cy - 1, 3, 3);
+        } else {
+          visible.push({ cx, cy, type, model, u, color, deposit, guarded: owner?.type === 'resource_guard' });
+        }
         if (!pointer) continue;
         const dx = pointer.x - cx;
         const dy = pointer.y - cy;
-        if (dx < -7 * u || dx > 12 * u || dy < -model.height * u || dy > 4 * u) continue;
+        if (dx < -Math.max(5, 7 * u) || dx > Math.max(5, 12 * u) ||
+            dy < -Math.max(5, model.height * u) || dy > Math.max(5, 4 * u)) continue;
         const dist = dx * dx + (dy + model.height * u * 0.45) ** 2;
         if (dist < bestDist) {
-          hovered = entry;
+          hovered = { cx, cy, type, model, u, color, deposit };
           bestDist = dist;
         }
       }
       for (const entry of visible) {
-        if (entry === hovered) continue;
+        if (entry.deposit === hovered?.deposit) continue;
         drawResourceBuilding25D(ctx, entry.cx, entry.cy, u, entry.type, entry.color, animTimeSec, false);
       }
-      if (hovered) {
+      if (hovered && detail) {
         drawResourceBuilding25D(ctx, hovered.cx, hovered.cy, u, hovered.type, hovered.color, animTimeSec, true);
       }
+      if (detail < 2) return hovered;
       const fontSize = Math.min(14, 9.5 + u * 0.9);
       for (const { cx, cy, type, deposit, guarded } of visible) {
         const name = type === 'oil' ? 'Ropa' : 'Kopalnia';
@@ -1677,7 +1697,7 @@ export class MapRenderer {
   /**
    * Renderuje wszystkie Miasta, Forty, Fabryki, założone Stolice Nacji (niehistoryczne) oraz Stolicę Gracza.
    */
-  drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds) {
+  drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds, detail) {
     const unit = this.getCapitalPixelUnit(camera);
     const inView = (x, y) =>
       !viewBounds ||
@@ -1715,8 +1735,10 @@ export class MapRenderer {
         drawLandmark25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, getCapitalModelType(site), false,
           { animTimeSec, ownerColor: faction.colorHex, showGrandCityAura: true, pixelRatio: this.dpr });
         const seconds = simulation.getIntegrationSeconds(site);
-        if (seconds) this.drawSiteLabel(ctx, pos.x, pos.y + 4 * unit + 8, 'Stolica', seconds, 11);
+        if (seconds && detail > 0) this.drawSiteLabel(ctx, pos.x, pos.y + 4 * unit + 8, 'Stolica', seconds, 11);
       }
+
+      if (!detail) continue;
 
       // Miasta i ulepszone Duże Miasta
       for (let i = 0; i < faction.cities.length; i += 1) {
@@ -1795,7 +1817,7 @@ export class MapRenderer {
       const sx = Math.round(pos.x);
       const sy = Math.round(pos.y);
       if (sx >= -60 && sx <= this.viewWidth + 60 && sy >= -60 && sy <= this.viewHeight + 60) {
-        const capUnit = Math.min(4, unit + 1);
+        const capUnit = Math.min(4, unit * 1.25);
         const hUnits = drawLandmark25D(ctx, sx, sy, capUnit, getCapitalModelType(cap), false, {
           animTimeSec,
           ownerColor: player.colorHex,
@@ -2427,7 +2449,8 @@ export class MapRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    for (let i = 0; i < simulation.floatingTexts.length; i += 1) {
+    let drawn = 0;
+    for (let i = simulation.floatingTexts.length - 1; i >= 0 && drawn < MAX_VISIBLE_INCOME_BUBBLES; i -= 1) {
       const ft = simulation.floatingTexts[i];
       if (
         viewBounds &&
@@ -2440,6 +2463,8 @@ export class MapRenderer {
       const pos = camera.worldToScreen(ft.x, ft.y);
       const sx = Math.round(pos.x);
       const sy = Math.round(pos.y - (ft.bubble ? 34 : 12) - progress * 34);
+      if (sy < 0 || sy > this.viewHeight) continue;
+      drawn += 1;
 
       ctx.globalAlpha = alpha;
       if (ft.bubble) {
@@ -2476,7 +2501,8 @@ export class MapRenderer {
     flashedCapitalId,
     simulation,
     animTimeSec,
-    viewBounds = null
+    viewBounds,
+    detail
   ) {
     const capitals = mapData.capitals || [];
     if (capitals.length === 0) return;
@@ -2485,13 +2511,14 @@ export class MapRenderer {
     const baseZoom = camera.getFitZoom();
     const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
     const labelThreshold = capitals.length <= 16 ? 1.35 : 1.75;
-    const showAllLabels = relativeZoom >= labelThreshold;
+    const showAllLabels = detail === 2 && relativeZoom >= labelThreshold;
     const allowOffsetFallback = relativeZoom >= 2.2;
 
     const visible = [];
     for (let i = 0; i < capitals.length; i += 1) {
       const cap = capitals[i];
-      const padWorld = (cap.spawnBlockedRadius || 20) + 16;
+      const padWorld = showAllBotZones || hoveredCapital?.id === cap.id || flashedCapitalId === cap.id
+        ? (cap.spawnBlockedRadius || 20) + 16 : 24 * unit / camera.zoom;
       if (
         viewBounds &&
         (cap.x + padWorld < viewBounds.minX ||
@@ -2553,6 +2580,11 @@ export class MapRenderer {
           ? '#94a3b8'
           : '#526478';
 
+      if (!detail && !showAllBotZones && !isHovered && !isActiveFoundedCap && item.cap.tier > 1) {
+        ctx.fillStyle = ownerColor;
+        ctx.fillRect(item.sx - 1, item.sy - 1, 3, 3);
+        continue;
+      }
       const modelHeight = drawLandmark25D(
         ctx,
         item.sx,

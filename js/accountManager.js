@@ -160,13 +160,14 @@ export class AccountManager {
     }
   }
 
-  async authRequest(path, body, token = null) {
+  async authRequest(path, body, token = null, signal) {
     const headers = buildSupabaseHeaders(this.supabaseAnonKey);
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await this.fetchImpl(`${this.supabaseUrl}${path}`, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal,
     });
     const data = await res.json().catch(() => null);
     return { status: res.status, ok: res.ok, data };
@@ -301,7 +302,8 @@ export class AccountManager {
       if (this.session !== current) return;
       const refreshed = ok ? this.toCloudSession(data, current.login) : null;
       if (refreshed?.userId === current.userId) {
-        this.persistSession({ ...refreshed, nickname: current.nickname, canChangeNickname: current.canChangeNickname, flag: current.flag });
+        this.persistSession({ ...refreshed, nickname: current.nickname, canChangeNickname: current.canChangeNickname,
+          flag: current.flag, pendingProfileFlag: current.pendingProfileFlag });
       }
       else if (status === 400 || status === 401 || status === 403) this.persistSession(null);
     } catch {
@@ -362,7 +364,7 @@ export class AccountManager {
     try {
       const session = await this.getCloudSession();
       if (!session || session.userId !== expectedUser) return { ok: false, error: 'Zaloguj się ponownie.' };
-      const { ok, data } = await this.authRequest(`/rest/v1/rpc/${name}`, body, session.accessToken);
+      const { ok, data } = await this.authRequest(`/rest/v1/rpc/${name}`, body, session.accessToken, AbortSignal.timeout(4000));
       if (this.session?.userId !== expectedUser) return { ok: false, error: 'Sesja konta się zmieniła.' };
       if (ok) return { ok: true, data };
       const messages = {
@@ -381,13 +383,14 @@ export class AccountManager {
   async loadCloudProfile() {
     const revision = this.profileFlagRevision;
     const result = await this.profileRpc('fw_get_profile');
-    if (result.ok && result.data) {
+    if (result.ok && result.data && this.session) {
+      const current = this.session;
+      const unchanged = revision === this.profileFlagRevision;
       this.persistSession({
-        ...this.session,
-        nickname: revision !== this.profileFlagRevision ? this.session.nickname
-          : normalizeNickname(result.data.nickname) ? result.data.nickname : this.session.login,
+        ...current,
+        nickname: unchanged ? normalizeNickname(result.data.nickname) ?? current.login : current.nickname,
         canChangeNickname: result.data.nickname_available === true,
-        flag: revision === this.profileFlagRevision ? normalizePlayerFlag(result.data.flag) : this.session.flag,
+        flag: unchanged && !current.pendingProfileFlag ? normalizePlayerFlag(result.data.flag) : current.flag,
       });
     }
     return result;
@@ -396,7 +399,7 @@ export class AccountManager {
   applyLiveProfile(accountId, username, flag) {
     try {
       if (this.session?.userId !== accountId) return false;
-      const design = normalizePlayerFlag(flag);
+      const design = this.session.pendingProfileFlag ? this.session.flag : normalizePlayerFlag(flag);
       this.profileFlagRevision = (this.profileFlagRevision ?? 0) + 1;
       this.persistSession({ ...this.session, nickname: username || this.session.nickname, flag: design });
       return true;
@@ -409,8 +412,9 @@ export class AccountManager {
       const session = this.session;
       if (!flag || !session) return { ok: false, error: 'Nie udało się zapisać flagi.' };
       if (this.isCloudMode()) {
-        const result = await this.profileRpc('fw_set_player_flag', { p_flag: flag });
-        if (!result.ok) return result;
+        this.profileFlagRevision = (this.profileFlagRevision ?? 0) + 1;
+        this.persistSession({ ...session, flag, pendingProfileFlag: true });
+        return await this.syncPendingProfileFlag();
       } else {
         const accounts = this.readLocalAccounts();
         const record = accounts[session.loginKey];
@@ -421,6 +425,27 @@ export class AccountManager {
       return { ok: true };
     } catch {
       return { ok: false, error: 'Nie udało się zapisać flagi.' };
+    }
+  }
+
+  async syncPendingProfileFlag() {
+    if (this.profileFlagWrite) return this.profileFlagWrite;
+    try {
+      const pending = this.session;
+      if (!pending?.pendingProfileFlag) return { ok: true };
+      this.profileFlagWrite = this.profileRpc('fw_set_player_flag', { p_flag: pending.flag }, pending.userId)
+        .then((result) => {
+          if (result.ok && this.session?.userId === pending.userId && this.session.flag === pending.flag) {
+            this.persistSession({ ...this.session, pendingProfileFlag: false });
+          }
+          return result;
+        });
+      return await this.profileFlagWrite;
+    } catch (error) {
+      console.warn('Nie udało się zsynchronizować flagi konta.', error);
+      return { ok: false, error: 'Nie udało się wysłać flagi do chmury.' };
+    } finally {
+      this.profileFlagWrite = null;
     }
   }
 

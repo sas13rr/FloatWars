@@ -1,5 +1,6 @@
 """Start Vite with VITE_SUPABASE_URL=https://test-profile.example and
 VITE_SUPABASE_ANON_KEY=sb_publishable_test, then run with Python Playwright."""
+import base64
 import json
 import os
 import time
@@ -26,9 +27,17 @@ class LobbyBackend:
         self.commands = []
         self.hashes = {}
         self.start_requests = []
-        self.nicks = {HOST: "Gość482", GUEST: "Gracz"}
-        self.host_socket = None
+        self.nicks = {HOST: "Gość482", GUEST: "Gość483"}
         self.track_received = False
+        self.flags = {}
+        self.flag_versions = {}
+        self.room_sockets = {}
+        self.room_joins = {}
+        self.offline = set()
+        self.blocked_sockets = {GUEST}
+        self.signed_in = set()
+        self.command_ids = set()
+        self.intent_batches = []
         self.landing = None
         self.control = dict(speed="normal", paused=False, revision=0, cooldowns={}, vote=None)
 
@@ -38,42 +47,64 @@ class LobbyBackend:
         if reset:
             settings["fwRevision"] += 1
             settings["fwReady"] = []
-        if self.host_socket:
-            self.send(*self.host_socket, "broadcast", {
-                "event": "fw_online_v1",
-                "payload": {"kind": "lobby_status", "body": {"code": self.room["code"]}},
-            })
+        self.broadcast("lobby_status", {"code": self.room["code"]})
 
     def match_changed(self):
-        if self.host_socket:
-            self.send(*self.host_socket, "broadcast", {
-                "event": "fw_online_v1",
-                "payload": {"kind": "state_changed", "body": {"matchId": self.manifest["matchId"]}},
-            })
+        self.broadcast("state_changed", {"matchId": self.manifest["matchId"]})
+
+    def broadcast(self, kind, body, exclude=()):
+        for user, socket in self.room_sockets.items():
+            if user not in self.offline and user not in exclude:
+                self.send(*socket, "broadcast", {
+                    "event": "fw_online_v1", "payload": {"senderId": HOST, "kind": kind, "body": body},
+                })
+
+    def lobby_player(self, user):
+        return dict(id=user, clientId=user, nick=self.nicks.get(user, "Gracz"),
+                    flag_version=self.flag_versions.get(user))
+
+    def store_flag(self, user, flag):
+        self.flags[user] = flag
+        self.flag_versions[user] = self.flag_versions.get(user, 0) + 1
 
     def rpc(self, route, user):
         if route.request.method == "OPTIONS":
             return route.fulfill(status=204, headers=CORS)
-        name = route.request.url.rsplit("/", 1)[-1]
+        if user in self.offline:
+            return route.abort("internetdisconnected")
+        name = route.request.url.rsplit("/", 1)[-1].split("?")[0]
         body = route.request.post_data_json or {}
         result = {}
-        if name == "signup":
-            assert body["email"].endswith("@guest.floatwars.example")
+        if name in ("signup", "token"):
+            if name == "signup":
+                assert body["email"].endswith("@guest.floatwars.example")
             result = {
                 "user": {"id": user}, "access_token": user,
                 "refresh_token": "fixture", "expires_in": 3600,
             }
         elif name == "fw_register_lobby_guest":
             self.nicks[user] = body["p_nick"]
+            self.store_flag(user, body["p_flag"])
             result = True
+        elif name == "fw_register_profile":
+            self.signed_in.add(user)
+            result = body["p_login"]
         elif name == "fw_get_profile":
-            result = {"nickname": self.nicks[user], "flag": None}
+            result = {"nickname": self.nicks[user], "flag": self.flags.get(user), "nickname_available": True}
+        elif name == "fw_set_player_flag":
+            self.store_flag(user, body["p_flag"])
+            result = True
+        elif name == "fw_lobby_flags":
+            result = [dict(id=p["id"], username=self.nicks[p["id"]], flag=self.flags.get(p["id"]))
+                      for p in self.room["players"]]
+        elif name == "fw_match_photo_flags":
+            result = self.match_photos
         elif name == "fw_host_lobby":
             assert user == HOST
             if self.room is None:
                 self.room = dict(
                     code=body["p_code"], host_id=HOST, hostClientId=HOST, status="waiting",
-                    players=[dict(id=HOST, clientId=HOST, nick=self.nicks[HOST])],
+                    players=[self.lobby_player(HOST)],
                     max_players=body["p_max_players"], save_mode=body["p_save_mode"],
                     settings={"fwReady": [], "fwRevision": 0, "fwStateVersion": 0},
                 )
@@ -84,18 +115,23 @@ class LobbyBackend:
             self.lobby_changed(reset=True)
             result = self.room
         elif name == "fw_join_lobby":
-            assert user == GUEST
-            self.room["players"].append(dict(id=GUEST, clientId=GUEST, nick=self.nicks[GUEST]))
-            self.lobby_changed(reset=True)
+            if not any(p["id"] == user for p in self.room["players"]):
+                self.room["players"].append(self.lobby_player(user))
+                self.lobby_changed(reset=True)
             result = self.room
         elif name == "fw_lobby_status":
+            self.room["players"] = [self.lobby_player(p["id"]) for p in self.room["players"]]
             result = self.room
         elif name == "fw_set_lobby_ready":
-            assert user == GUEST and body["p_revision"] == self.room["settings"]["fwRevision"]
-            self.room["settings"]["fwReady"] = [GUEST] if body["p_ready"] else []
+            assert user != HOST and body["p_revision"] == self.room["settings"]["fwRevision"]
+            ready = self.room["settings"]["fwReady"]
+            if body["p_ready"] and user not in ready:
+                ready.append(user)
+            if not body["p_ready"] and user in ready:
+                ready.remove(user)
             self.lobby_changed()
             result = self.room
-        elif name == "fw_online_session":
+        elif name in ("fw_online_session", "fw_intent_turns"):
             result = self.online_request(user, body["p_kind"], body["p_body"])
         route.fulfill(status=200, json=result, headers=CORS)
 
@@ -112,11 +148,16 @@ class LobbyBackend:
             assert [(p["id"], p["clientId"]) for p in body["players"]] == [(p, p) for p in roster]
             self.room["status"] = "running"
             self.manifest = body
-            assert body["landing"] is True and body["rulesVersion"] == 18 and body["simulationVersion"] == 190
+            self.match_photos = {id: self.flags[id] for id in roster if "image" in (self.flags.get(id) or {})}
+            for p in self.manifest["players"]:
+                p["nick"] = p["username"] = self.nicks[p["id"]]
+                p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 191
+            assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
             return {"status": "running"}
-        if kind == "sync":
+        if kind in ("sync", "sync_turns"):
             return dict(
                 status=self.room["status"], manifest=self.manifest,
                 tick=self.frames[-1]["tick"] if self.frames else 0,
@@ -142,7 +183,7 @@ class LobbyBackend:
             self.control["cooldowns"][kind] = now + 120000
             self.control["vote"] = dict(id=self.control["revision"], type=kind, ballots={},
                 target=body.get("target") if kind == "speed" else not self.control["paused"],
-                endsAt=now + 15000, total=len(self.hashes))
+                endsAt=now + 15000, total=len(self.manifest["players"]))
             self.match_changed()
             return {}
         if kind == "vote_cast":
@@ -163,23 +204,32 @@ class LobbyBackend:
         if kind == "ready":
             assert self.landing["closed"]
             self.hashes[user] = body["hash"]
-        if kind == "command":
-            if self.control["paused"] or self.control["vote"]:
-                return {"accepted": False}
-            item = {key: body[key] for key in ("id", "type", "payload")}
-            item["playerId"] = 1 if user == HOST else 2
-            if not any(item["id"] == old["id"] for old in self.commands):
-                self.commands.append(item)
-            return {"accepted": True}
-        if kind == "frame":
+        if kind == "intents":
+            if self.control["paused"] or self.control["vote"] or not self.landing["closed"]:
+                return None
+            self.intent_batches.append((user, body["intents"]))
+            player = next(i for i, p in enumerate(self.manifest["players"], 1) if p["id"] == user)
+            for item in body["intents"]:
+                if item["id"] not in self.command_ids:
+                    self.commands.append(dict(item, playerId=player))
+                    self.command_ids.add(item["id"])
+            return {"accepted": [item["id"] for item in body["intents"]]}
+        if kind == "turn":
             assert user == HOST
             if self.control["paused"] or self.control["vote"] or not self.landing["closed"]:
                 return None
-            commands = [dict(item, tick=body["tick"]) for item in sorted(self.commands, key=lambda item: item["playerId"])]
+            for turn in self.frames:
+                if turn["from"] == body["from"]:
+                    return turn
+            assert body["turn"] == len(self.frames) + 1
+            self.hashes[user] = body["hash"]
+            intents = [dict(item, tick=body["tick"]) for item in sorted(self.commands, key=lambda item: item["playerId"])]
             self.commands.clear()
-            frame = dict(body, commands=commands)
-            self.frames.append(frame)
-            return frame
+            turn = {key: body[key] for key in ("matchId", "turn", "from", "tick")}
+            turn["intents"] = intents
+            self.frames.append(turn)
+            self.broadcast("turn", turn, exclude=(HOST,))
+            return turn
         return {}
 
     @staticmethod
@@ -191,24 +241,26 @@ class LobbyBackend:
             message = json.loads(raw)
             topic = message["topic"]
             event = message["event"]
-            if topic.startswith("realtime:room:") and user == GUEST:
+            if topic.startswith("realtime:room:") and user in (self.blocked_sockets | self.offline):
                 # Ten klient ma dostęp do REST, lecz jego kanał Realtime jest niedostępny.
                 socket.close()
                 return
             if event in ("phx_join", "heartbeat"):
                 self.send(socket, topic, "phx_reply", {"status": "ok"}, message["ref"])
             if event == "phx_join" and topic.startswith("realtime:room:"):
-                self.host_socket = (socket, topic)
+                self.room_sockets[user] = (socket, topic)
+                self.room_joins[user] = self.room_joins.get(user, 0) + 1
                 # Realtime potwierdza subskrypcję bez opcjonalnego zdarzenia system.
             if event == "presence" and topic.startswith("realtime:room:"):
+                assert "flag" not in message["payload"]["payload"]
                 self.track_received = True
         socket.on_message(receive)
 
 
 def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9')")
-    nick = "Gość482" if user == HOST else "Gość483"
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.1')")
+    nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
     context.route(f"{SUPABASE}/**", lambda route: backend.rpc(route, user))
@@ -471,6 +523,132 @@ def test_single_host(browser):
 
 
 
+def set_photo(page, guest_nick=None, login=None):
+    if not page.locator("#profile-modal").is_visible():
+        page.locator("#btn-lobby-profile" if page.locator("#btn-lobby-profile").is_visible() else "#btn-open-profile").click()
+    if login:
+        page.locator("#profile-account-mode").click()
+        page.locator("#auth-login-input").fill(login)
+        page.locator("#auth-password-input").fill("Test-fixture-p4ss!")
+        page.locator("#auth-submit-btn").click()
+        expect(page.locator("#account-user-label")).to_contain_text(login)
+    if guest_nick:
+        field = page.locator("#player-nick-input")
+        field.fill(guest_nick)
+        field.press("Tab")
+    png = page.evaluate("""isAccount => {
+        const c = document.createElement('canvas');
+        c.width = 700;
+        c.height = 850;
+        const g = c.getContext('2d');
+        g.fillStyle = isAccount ? '#147c53' : '#e36c19';
+        g.fillRect(0, 0, c.width, c.height);
+        g.fillStyle = '#083780';
+        g.fillRect(100, 150, 500, 300);
+        return c.toDataURL('image/png').split(',')[1];
+    }""", bool(login))
+    page.locator("#player-flag-photo").set_input_files({
+        "name": "profil.png", "mimeType": "image/png", "buffer": base64.b64decode(png)
+    })
+    expect(page.locator("#player-flag-save")).to_be_enabled()
+    page.locator("#player-flag-save").click()
+    expect(page.locator("#player-flag-status")).to_have_text("Zapisano profil")
+    photo = page.locator("#topbar-profile-flag").get_attribute("src")
+    assert photo.startswith(("data:image/webp;", "data:image/jpeg;")) and len(photo) <= 20 * 1024
+    page.get_by_role("button", name="Zamknij profil").click()
+    return photo
+
+
+def test_six_players_and_reconnect(browser):
+    errors = []
+    backend = LobbyBackend()
+    backend.blocked_sockets.clear()
+    ids = [HOST, GUEST] + [f"33333333-3333-4333-8333-{i:012}" for i in range(3, 7)]
+    backend.nicks.update({user: f"Gracz testowy {i}" for i, user in enumerate(ids, 1)})
+    host = new_client(browser, backend, HOST, errors)
+    host.locator("#mode-create-btn").click()
+    host.wait_for_function("__floatWars.online?.lobbyOptionsKey")
+    guest_image = set_photo(host, guest_nick="Łucja Gość")
+    assert backend.flags[HOST]["image"] == guest_image
+    code = backend.room["code"]
+    signed = new_client(browser, backend, GUEST, errors)
+    signed_image = set_photo(signed, login=backend.nicks[GUEST])
+    assert GUEST in backend.signed_in and backend.flags[GUEST]["image"] == signed_image
+    assert guest_image != signed_image
+    signed.goto(ORIGIN + f"/?lobby={code}", wait_until="domcontentloaded")
+    signed.wait_for_function("__floatWars?.state === 'lobby'")
+    pages = [host, signed]
+    for user in ids[2:]:
+        page = new_client(browser, backend, user, errors, f"/?lobby={code}")
+        page.wait_for_function("__floatWars.state === 'lobby'")
+        pages.append(page)
+    for page in pages[1:]:
+        page.wait_for_function("__floatWars.online?.roster.length === 6")
+        page.locator("#btn-lobby-ready").click()
+    assert_initialization_once(pages)
+    for page in pages:
+        page.evaluate("""() => {
+            const app = __floatWars;
+            window.turnProof = {};
+            const step = app.simulation.stepOnline.bind(app.simulation);
+            app.simulation.stepOnline = (...args) => {
+                const result = step(...args);
+                if (app.simulation.simTickCount === 90) window.turnProof.hash = app.simulation.getOnlineStateHash();
+                for (const action of args[0]) {
+                    if (action.playerId === 6) window.turnProof.applied = (window.turnProof.applied ?? 0) + 1;
+                }
+                return result;
+            };
+        }""")
+    host.locator("#btn-lobby-start").click()
+    assert_landing(pages, backend)
+    assert all(backend.room_joins[user] == 1 for user in ids)
+    late_id = ids[-1]
+    late = pages[-1]
+    backend.offline.add(late_id)
+    backend.room_sockets.pop(late_id)[0].close()
+    backend.landing["endsAt"] = int(time.time() * 1000) - 1
+    assert_match_runs(pages[:-1])
+    host.wait_for_function("__floatWars.online.tick >= 60")
+    assert late_id not in backend.hashes and late.evaluate("__floatWars.online.tick") == 0
+    backend.offline.remove(late_id)
+    assert_match_runs([late])
+    for page in pages:
+        page.wait_for_function("__floatWars.online.tick >= 90")
+        assert page.evaluate("""([guest, player]) => {
+            const { simulation, renderer } = __floatWars;
+            const a = simulation.factions.get(1);
+            const b = simulation.factions.get(2);
+            return a.name === 'Łucja Gość' && b.name === 'Gracz testowy 2' &&
+                a.flag.image === guest && b.flag.image === player &&
+                Boolean(renderer.getPhotoFlag(a.flag.image)) && Boolean(renderer.getPhotoFlag(b.flag.image));
+        }""", [guest_image, signed_image])
+    assert len({page.evaluate("window.turnProof.hash") for page in pages}) == 1
+    assert backend.room_joins[late_id] >= 2
+    assert all(backend.room_joins[user] == 1 for user in ids[:-1])
+
+    # Utrata połączenia już w meczu buforuje całą paczkę aż do ponownego połączenia.
+    backend.offline.add(late_id)
+    backend.room_sockets.pop(late_id)[0].close()
+    expect(late.locator("#online-connection-status")).to_be_visible()
+    assert late.evaluate("""() => {
+        const app = __floatWars;
+        return Array.from({length: 3}, () => app.online.queue('diplomacy', {
+            action: 'send_gold', args: [1, 0.1],
+        })).every(Boolean);
+    }""")
+    assert late.evaluate("__floatWars.online.pendingIntents.length") == 3
+    backend.offline.remove(late_id)
+    late.wait_for_function("__floatWars.online.pendingIntents.length === 0")
+    assert any(user == late_id and len(batch) == 3 for user, batch in backend.intent_batches)
+    late.wait_for_function("() => (window.turnProof.applied ?? 0) === 3")
+    assert len([item for turn in backend.frames for item in turn["intents"] if item["playerId"] == 6]) == 3
+    assert not errors, errors
+    for page in pages:
+        page.context.close()
+    print("PASS: 6 graczy, profile Gościa i konta na mapie, brak blokady w 0s, dogonienie tur i paczka poleceń po reconnect.")
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv("FLOATWARS_CHROMIUM", "/usr/bin/chromium"))
@@ -478,5 +656,6 @@ if __name__ == "__main__":
             test_online_lobby(browser)
             test_online_lobby(browser, eliminated_id=1)
             test_single_host(browser)
+            test_six_players_and_reconnect(browser)
         finally:
             browser.close()

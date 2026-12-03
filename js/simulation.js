@@ -48,7 +48,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 190;
+export const ONLINE_SIMULATION_VERSION = 191;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -1018,7 +1018,8 @@ export class GameSimulation {
     this.updateFactionLabelAnchor(playerFaction, true);
 
     for (let i = 1; i < onlinePlayers.length; i += 1) {
-      const { nick, flag } = onlinePlayers[i];
+      const { username, nick: savedNick, flag, id: clientId } = onlinePlayers[i];
+      const nick = username?.trim() || savedNick?.trim() || `Gracz-${clientId ?? i + 1}`;
       const id = i + 1;
       const color = pickAutoPlayerColor(nick);
       const spawn = landingSpawns?.[i] ?? this.findSafeRandomSpawn();
@@ -5302,7 +5303,11 @@ export class GameSimulation {
   }
 
   startOnlineMatch(mapData, options, localPlayerId) {
-    const result = asPlayer(PRIMARY_PLAYER_ID, () => this.startMatch(mapData, options));
+    const primary = options.onlinePlayers?.[0];
+    const playerNick = primary?.username?.trim() || primary?.nick?.trim() ||
+      options.playerNick || `Gracz-${primary?.id ?? PRIMARY_PLAYER_ID}`;
+    const playerFlag = normalizePlayerFlag(primary?.flag) ?? options.playerFlag;
+    const result = asPlayer(PRIMARY_PLAYER_ID, () => this.startMatch(mapData, { ...options, playerNick, playerFlag }));
     setLocalPlayerId(localPlayerId);
     return result;
   }

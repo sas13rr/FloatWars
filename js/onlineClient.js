@@ -1,3 +1,4 @@
+import { normalizeNickname } from './playerNickname.js';
 import { realtimeEndpoint } from './onlinePresence.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
@@ -7,8 +8,11 @@ import { ONLINE_SIMULATION_VERSION } from './simulation.js';
 export const ONLINE_RULES_VERSION = 18;
 export const INPUT_DELAY_TICKS = 3;
 export const HASH_CHECK_INTERVAL = 100;
-const FRAME_DURATION_MS = INPUT_DELAY_TICKS * 50;
-const CLOCK_INTERVAL_MS = 20;
+const TURN_INTERVAL_MS = INPUT_DELAY_TICKS * 50;
+const MIN_TURN_REQUEST_INTERVAL_MS = 125;
+const RECONNECT_MAX_ATTEMPTS = 5;
+const MAX_PENDING_INTENTS = 64;
+const CLOCK_INTERVAL_MS = 15;
 export const RECONNECT_TIMEOUT_MS = 15000;
 export const LOBBY_TTL_MINUTES = 120;
 const PING_INTERVAL_MS = 5000;
@@ -242,22 +246,23 @@ function validInput(type, payload) {
 }
 
 export class OnlineClient {
-  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl }) {
-    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl });
+  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl, onConnection }) {
+    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl, onConnection });
     this.topic = `realtime:room:${code}`;
     this.hostClientId = hostId;
     this.isHost = player.id === this.hostClientId;
     this.presence = new Map();
     this.hashes = new Map();
     this.frames = new Map();
-    this.pendingCommands = [];
+    this.pendingIntents = [];
+    this.turnNumber = 0;
     this.tick = 0;
     this.liveTick = 0;
     this.ref = 1;
   }
 
   async connect() {
-    if (this.closed || this.finished || this.socket) return;
+    if (this.closed || this.finished || this.socket || this.connectTimer) return;
     this.clockTimer ??= setInterval(() => this.onClock(), CLOCK_INTERVAL_MS);
     this.syncTimer ??= setInterval(() => this.sync(), SYNC_INTERVAL_MS);
     const attempt = setTimeout(() => this.disconnect(this.socket), SOCKET_ATTEMPT_MS);
@@ -304,12 +309,13 @@ export class OnlineClient {
     this.connectTimer = null;
     clearInterval(this.pingTimer);
     socket?.close();
-    if (!this.reconnectDeadline) {
-      this.reconnectDeadline = performance.now() + RECONNECT_TIMEOUT_MS;
-      this.onProblem('Powiadomienia na żywo niedostępne. Odświeżam stan pokoju…');
+    const attempts = this.reconnectAttempts = (this.reconnectAttempts ?? 0) + 1;
+    this.onConnection?.('Ponowne łączenie…');
+    if (attempts === RECONNECT_MAX_ATTEMPTS && this.syncFailedAt) {
+      this.onProblem('Połączenie z pokojem jest niedostępne. Ponawiam próby…');
     }
     clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = setTimeout(() => this.connect(), 2500);
+    this.reconnectTimer = setTimeout(() => this.connect(), Math.min(3000, (attempts - 1) * 750));
   }
 
   send(event, payload, topic = this.topic, ref = String(++this.ref)) {
@@ -363,13 +369,12 @@ export class OnlineClient {
     clearTimeout(this.connectTimer);
     this.connectTimer = null;
     this.connected = true;
-    if (this.reconnectDeadline) this.onProblem('Przywrócono połączenie z pokojem.');
-    this.reconnectDeadline = null;
-    this.nextRelease = performance.now();
+    this.reconnectAttempts = 0;
+    this.onConnection?.('');
+    this.nextRelease ??= performance.now();
     this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
-    this.send('presence', { event: 'track', payload: { flag: this.player.flag, profilePhotoSnapshot: true } });
+    this.send('presence', { event: 'track', payload: { clientId: this.player.id } });
     this.sync();
-    this.flushCommands();
   }
 
   updatePresence(event, payload) {
@@ -388,9 +393,9 @@ export class OnlineClient {
     }
     this.onPresence(new Map([...this.presence].map(([id, metas]) => [id, metas.values().next().value])));
     if (!this.manifest || this.finished) return;
-    for (const { id, nick } of this.manifest.players) {
+    for (const { id, username } of this.manifest.players) {
       if (id === this.player.id || previous.has(id) === this.presence.has(id)) continue;
-      this.onProblem(`Gracz ${nick} ${this.presence.has(id) ? 'wrócił' : 'rozłączył się'}.`);
+      this.onProblem(`Gracz ${username} ${this.presence.has(id) ? 'wrócił' : 'rozłączył się'}.`);
     }
   }
 
@@ -447,7 +452,9 @@ export class OnlineClient {
     this.syncing = true;
     try {
       const expected = this.manifest?.matchId ?? this.expectedMatchId;
-      const data = await this.request('sync', { tick: this.tick, ...(expected && { matchId: expected }) });
+      const body = { tick: this.tick, ...(expected && { matchId: expected }) };
+      const data = this.loaded ? await this.request('sync_turns', body, 'fw_intent_turns')
+        : await this.request('sync', body);
       if (this.closed || !data) return;
       this.syncFailedAt = null;
       if (data.status === 'closed' && (data.reason !== 'finished' || !this.manifest)) {
@@ -481,19 +488,16 @@ export class OnlineClient {
       if (!this.loaded) return;
       this.liveTick = Math.max(this.liveTick, data.tick);
       this.applyControl(data.control);
-      const hashes = this.manifest.players.map(({ id }) => data.ready[id]);
-      if (hashes.every((hash) => HEX_HASH.test(hash ?? ''))) {
-        if (new Set(hashes).size !== 1 || hashes[0] !== this.initialHash) {
-          this.showStartProblem('Dane startowe graczy różnią się. Wszyscy gracze powinni odświeżyć grę do tej samej wersji.');
-          return;
-        }
-        this.ready = true;
+      const hostHash = data.ready?.[this.hostClientId];
+      if (HEX_HASH.test(hostHash ?? '') && hostHash !== this.initialHash) {
+        return this.fail('Dane startowe różnią się od danych Hosta. Odśwież grę do tej samej wersji.');
       }
-      if (!data.ready[this.player.id] && this.initialHash) {
+      for (const turn of data.frames ?? []) this.receiveTurn(turn);
+      if (!data.ready?.[this.player.id] && !this.isHost &&
+          performance.now() >= (this.nextReadyRetry ?? 0)) {
+        this.nextReadyRetry = performance.now() + SYNC_INTERVAL_MS;
         await this.request('ready', { matchId: this.manifest.matchId, hash: this.initialHash });
       }
-      for (const frame of data.frames) this.receiveFrame(frame);
-      this.flushCommands();
     } catch (error) {
       if (this.closed) return;
       if (error.retryable === false) {
@@ -504,7 +508,6 @@ export class OnlineClient {
       this.syncFailedAt ??= performance.now();
       if (performance.now() - this.syncFailedAt >= RECONNECT_TIMEOUT_MS) {
         const message = 'Nie udało się przywrócić synchronizacji z pokojem.';
-        if (this.ready) return this.fail(message);
         this.showStartProblem(`${message} Ponawiam próbę…`, error);
       }
     } finally {
@@ -523,7 +526,8 @@ export class OnlineClient {
           !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostClientId) {
         throw new Error('Nieprawidłowe dane meczu.');
       }
-      if (manifest.rulesVersion !== ONLINE_RULES_VERSION || manifest.simulationVersion !== ONLINE_SIMULATION_VERSION) {
+      if (manifest.turnProtocol !== 1 || manifest.rulesVersion !== ONLINE_RULES_VERSION ||
+          manifest.simulationVersion !== ONLINE_SIMULATION_VERSION) {
         throw new Error('Ten mecz rozpoczęto w innej wersji gry. Utwórz nowy pokój lub wczytaj zapis.');
       }
       const checkpointTick = manifest.tick ?? 0;
@@ -534,11 +538,13 @@ export class OnlineClient {
       if (!this.localPlayerId || this.playerIds.size !== manifest.players.length) {
         throw new Error('Nieprawidłowa lista graczy online.');
       }
-      this.tick = checkpointTick;
+      this.tick = this.liveTick = checkpointTick;
+      this.turnNumber = 0;
       this.manifest = manifest;
       if (!this.preparedMatch) {
         let matchOptions = { ...manifest, players: manifest.players.map((player) => ({
-          ...player, flag: normalizePlayerFlag(player.flag),
+          ...player, username: normalizeNickname(player.username) ?? normalizeNickname(player.nick) ?? `Gracz-${player.id}`,
+          flag: normalizePlayerFlag(player.flag),
         })) };
         if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
           const session = await this.accountManager.getLobbySession();
@@ -553,9 +559,8 @@ export class OnlineClient {
           if (this.closed) return;
           matchOptions = {
             ...manifest,
-            players: manifest.players.map((player) => ({
-              ...player,
-              flag: normalizePlayerFlag(data[player.id]) ?? normalizePlayerFlag(player.flag),
+            players: matchOptions.players.map((player) => ({
+              ...player, flag: normalizePlayerFlag(data[player.id]) ?? player.flag,
             })),
           };
         }
@@ -572,7 +577,8 @@ export class OnlineClient {
         ...(manifest.landing && { landingPicks: this.landing.picks }),
       }, this.localPlayerId);
       this.preparedMatch = null;
-      this.loaded = true;
+      this.loaded = this.ready = true;
+      this.nextRelease = performance.now();
       this.lastStartProblem = null;
     } catch (error) {
       if (this.closed) return;
@@ -608,7 +614,7 @@ export class OnlineClient {
       return;
     }
     if (!this.manifest || body.matchId !== this.manifest.matchId) return;
-    if (fromHost && kind === 'frame') this.receiveFrame(body);
+    if (fromHost && kind === 'turn') this.receiveTurn(body);
     if (fromHost && kind === 'control') this.applyControl(body);
     if (fromHost && kind === 'end') {
       if (body.reason === 'host_left') return this.fail('Host opuścił pokój. Powrót do Menu.');
@@ -677,10 +683,9 @@ export class OnlineClient {
 
   queue(type, payload) {
     try {
-      if (!this.ready || this.closed || this.finished || this.localEliminated || this.control?.paused ||
-          this.pendingCommands.length >= MAX_INPUTS_PER_PLAYER || !validInput(type, payload)) return false;
-      this.pendingCommands.push({ id: crypto.randomUUID(), matchId: this.manifest.matchId, type, payload });
-      this.flushCommands();
+      if (!this.loaded || this.closed || this.finished || this.localEliminated ||
+          this.pendingIntents.length >= MAX_PENDING_INTENTS || !validInput(type, payload)) return false;
+      this.pendingIntents.push({ id: crypto.randomUUID(), type, payload });
       return true;
     } catch (error) {
       console.warn('Nie udało się dodać polecenia online.', error);
@@ -688,41 +693,44 @@ export class OnlineClient {
     }
   }
 
-  async flushCommands() {
-    if (this.sendingCommands || this.closed || this.finished) return;
-    this.sendingCommands = true;
+  async flushIntents(now) {
+    if (this.sendingIntents || this.closed || !this.pendingIntents.length ||
+        this.control?.paused || now < (this.nextIntentBatch ?? 0)) return;
+    this.sendingIntents = true;
+    this.nextIntentBatch = now + TURN_INTERVAL_MS;
+    const intents = this.pendingIntents.slice(0, MAX_INPUTS_PER_PLAYER);
     try {
-      while (!this.closed && this.pendingCommands.length) {
-        const command = this.pendingCommands[0];
-        try {
-          const result = await this.request('command', command);
-          this.pendingCommands.shift();
-          if (!result?.accepted && !this.closed) this.onProblem('Polecenie online jest teraz niedostępne.');
-        } catch (error) {
-          if (error.retryable !== false) break; // Ponowna próba zachowuje identyfikator komendy.
-          this.pendingCommands.shift();
-          if (!this.closed) this.onProblem('Serwer odrzucił polecenie online.');
-        }
+      const result = await this.request('intents', { matchId: this.manifest.matchId, intents }, 'fw_intent_turns');
+      if (Array.isArray(result?.accepted)) {
+        const accepted = new Set(result.accepted);
+        this.pendingIntents = this.pendingIntents.filter(({ id }) => !accepted.has(id));
+      }
+    } catch (error) {
+      if (error.retryable === false && !this.closed) {
+        this.onProblem('Serwer nie przyjął poleceń. Sprawdzam połączenie z pokojem…');
+        this.nextIntentBatch = now + SYNC_INTERVAL_MS;
+        void this.sync();
       }
     } finally {
-      this.sendingCommands = false;
+      this.sendingIntents = false;
     }
   }
 
-  receiveFrame({ from, tick, commands }) {
+  receiveTurn({ from, tick, turn, intents }) {
     if (!Number.isSafeInteger(from) || from < this.tick || this.frames.has(from) ||
+        !Number.isSafeInteger(turn) || turn <= this.turnNumber ||
         !Number.isSafeInteger(tick) || tick - from < INPUT_DELAY_TICKS || tick - from > MAX_FRAME_TICKS ||
-        (tick - from) % INPUT_DELAY_TICKS || !Array.isArray(commands) ||
-        commands.length > this.playerIds.size * MAX_INPUTS_PER_PLAYER) return;
+        (tick - from) % INPUT_DELAY_TICKS || !Array.isArray(intents) ||
+        intents.length > this.playerIds.size * MAX_INPUTS_PER_PLAYER) return;
     const ids = new Set();
-    const ordered = commands.filter((item) => {
+    const ordered = intents.filter((item) => {
       if (!item || item.tick !== tick || item.playerId < 1 || item.playerId > this.playerIds.size ||
           !Number.isInteger(item.playerId) || typeof item.id !== 'string' || ids.has(item.id) ||
           !validInput(item.type, item.payload)) return false;
       ids.add(item.id);
       return true;
-    }).sort((a, b) => a.tick - b.tick || a.playerId - b.playerId);
-    this.frames.set(from, { tick, commands: ordered });
+    }).sort((a, b) => a.playerId - b.playerId);
+    this.frames.set(from, { tick, turn, commands: ordered });
     this.liveTick = Math.max(this.liveTick, tick);
   }
 
@@ -737,12 +745,16 @@ export class OnlineClient {
 
   advance(sim, onResult) {
     try {
-      if (this.closed || this.finished || !this.loaded || !this.ready) return false;
+      if (this.closed || this.finished || !this.loaded) return false;
+      const now = performance.now();
+      void this.flushIntents(now);
       let advanced = false;
       // Przy nadrabianiu po F5 przetwarzaj ograniczoną liczbę ramek w jednej iteracji.
       for (let count = 0; count < 4 && !this.closed && !sim.onlineFinished; count += 1) {
         const frame = this.frames.get(this.tick);
         if (!frame) break;
+        if (frame.turn !== this.turnNumber + 1) return this.fail('Brakuje tury w historii meczu online.');
+        this.turnNumber = frame.turn;
         this.frames.delete(this.tick);
         while (this.tick < frame.tick && !this.closed && !sim.onlineFinished) {
           this.tick += 1;
@@ -761,7 +773,7 @@ export class OnlineClient {
       }
       if (!this.localEliminated && sim.isPlayerEliminated(this.localPlayerId)) {
         this.localEliminated = true;
-        this.pendingCommands.length = 0;
+        this.pendingIntents.length = 0;
       }
       if (sim.onlineFinished) {
         this.finished = true;
@@ -769,7 +781,7 @@ export class OnlineClient {
         clearInterval(this.clockTimer);
         if (this.isHost) this.ending = this.end('finished');
       } else if (this.isHost && !this.control?.paused && !this.controlling && this.tick === this.liveTick) {
-        this.releaseFrame(sim.speedMultiplier);
+        void this.releaseTurn(now, sim.speedMultiplier);
       }
       if (!this.finished && this.tick < this.liveTick && !this.frames.has(this.tick) &&
           performance.now() >= (this.nextReplayFetch ?? 0)) {
@@ -784,19 +796,21 @@ export class OnlineClient {
     }
   }
 
-  async releaseFrame(speed) {
-    const now = performance.now();
-    const duration = FRAME_DURATION_MS / speed;
-    if (this.releasing || now < this.nextRelease + duration) return;
+  async releaseTurn(now, speed) {
+    const duration = TURN_INTERVAL_MS / speed;
+    if (this.releasing || now < this.nextRelease + duration || now < (this.nextTurnRequest ?? 0)) return;
     const from = this.tick;
     const chunks = Math.min(MAX_FRAME_TICKS / INPUT_DELAY_TICKS, Math.floor((now - this.nextRelease) / duration));
     this.releasing = true;
+    // Przy głosowaniu za szybszą grą paczka zawiera więcej ticków, zamiast zalewać kanał osobnymi turami.
+    this.nextTurnRequest = now + MIN_TURN_REQUEST_INTERVAL_MS;
     this.nextRelease = Math.max(now - duration, this.nextRelease + chunks * duration);
     try {
-      const frame = await this.request('frame', {
+      const turn = await this.request('turn', {
         matchId: this.manifest.matchId, from, tick: from + chunks * INPUT_DELAY_TICKS,
-      });
-      if (frame?.commands && !this.closed) this.receiveFrame(frame);
+        turn: this.turnNumber + 1, hash: this.initialHash,
+      }, 'fw_intent_turns');
+      if (turn?.intents && !this.closed) this.receiveTurn(turn);
     } catch {
       this.sync();
     } finally {

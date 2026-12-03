@@ -33,19 +33,29 @@ const SYMBOL_PATHS = {
 const canvasSymbolPaths = new Map();
 const PHOTO_WIDTH = 160;
 const PHOTO_HEIGHT = 108;
-const PHOTO_MAX_LENGTH = 40 * 1024;
+const PHOTO_MAX_LENGTH = 40 * 1024; // Akceptuj również wcześniej zapisane flagi.
+const PHOTO_UPLOAD_MAX_LENGTH = 20 * 1024;
 const PHOTO_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const PHOTO_SOURCE = /^data:image\/(?:webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 export async function makePhotoFlag(file) {
-  if (!file?.type.startsWith('image/') || file.size > PHOTO_MAX_FILE_BYTES) {
+  if (!file || (file.type && !file.type.startsWith('image/')) || file.size > PHOTO_MAX_FILE_BYTES) {
     throw new Error('Wybierz zdjęcie do 20 MB.');
   }
-  const url = URL.createObjectURL(file);
   try {
-    const photo = new Image();
-    photo.src = url;
-    await photo.decode();
+    const source = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener('load', () => resolve(reader.result), { once: true });
+      reader.addEventListener('error', () => reject(reader.error), { once: true });
+      reader.addEventListener('abort', () => reject(new Error('Anulowano odczyt zdjęcia.')), { once: true });
+      reader.readAsDataURL(file);
+    });
+    const photo = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Przeglądarka nie obsługuje tego formatu zdjęcia.'));
+      image.src = source;
+    });
     const canvas = document.createElement('canvas');
     canvas.width = PHOTO_WIDTH;
     canvas.height = PHOTO_HEIGHT;
@@ -62,12 +72,12 @@ export async function makePhotoFlag(file) {
       for (const quality of [0.82, 0.72, 0.6, 0.45, 0.3]) {
         const image = canvas.toDataURL(type, quality);
         if (!image.startsWith(`data:${type};base64,`)) break;
-        if (image.length <= PHOTO_MAX_LENGTH) return { image };
+        if (image.length <= PHOTO_UPLOAD_MAX_LENGTH) return { image };
       }
     }
-    throw new Error('Nie udało się zmniejszyć zdjęcia do 40 KB.');
-  } finally {
-    URL.revokeObjectURL(url);
+    throw new Error('Nie udało się zmniejszyć zdjęcia do 20 KB.');
+  } catch (error) {
+    throw new Error(error?.message || 'Nie udało się przygotować zdjęcia.');
   }
 }
 

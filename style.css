@@ -5357,3 +5357,17 @@ body.admin-page {
 #copy-lobby-link-btn { white-space: normal; }
 
 .room-code-box { flex-wrap: wrap; }
+
+.online-connection-status:not([hidden]) {
+  position: fixed;
+  inset: auto auto max(8px, env(safe-area-inset-bottom)) 50%;
+  z-index: 210;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  padding: 5px 12px;
+  border-radius: 12px;
+  background: #10233be8;
+  color: #d3ecff;
+  font-size: 0.83rem;
+  pointer-events: none;
+}

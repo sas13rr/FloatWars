@@ -479,14 +479,16 @@ class FloatWarsApp {
     try {
       const modal = document.getElementById('profile-modal');
       this.profileDialog = modal;
-      document.getElementById('btn-open-profile').addEventListener('click', () => {
+      const openProfile = () => {
         try {
           this.setProfileMode(this.accountManager.isLoggedIn() ? 'account' : this.profileMode);
           if (!modal.open) modal.showModal();
         } catch (error) {
           console.warn('Nie udało się otworzyć profilu.', error);
         }
-      });
+      };
+      document.getElementById('btn-open-profile')?.addEventListener('click', openProfile);
+      document.getElementById('btn-lobby-profile')?.addEventListener('click', openProfile);
       const controls = document.getElementById('player-flag-controls');
       const preview = document.getElementById('player-flag-preview');
       const layout = document.getElementById('player-flag-layout');
@@ -599,18 +601,18 @@ class FloatWarsApp {
         save.disabled = true;
         for (const control of [photo, removePhoto, layout, symbol, ...colors]) control.disabled = true;
         try {
-          if (session) {
-            const result = await this.accountManager.saveProfileFlag(flag);
-            if (request !== revision) return;
-            if (!result.ok) throw new Error(result.error);
-          } else {
-            this.guestFlag = flag;
-          }
+          const pending = session ? this.accountManager.saveProfileFlag(flag) : null;
+          if (!session) this.guestFlag = flag;
           this.lobbyManager.setFlag(flag, !session);
           this.renderProfileBadge();
           this.applyVisualProfileFlags(this.onlineMatch ? this.online : null);
           savedFlagKey = JSON.stringify(flag);
-          status.textContent = 'Flaga została zapisana.';
+          status.textContent = 'Zapisano profil';
+          this.showOnlineProblem('Zapisano profil');
+          const result = await pending;
+          if (request !== revision) return;
+          if (result && !result.ok) throw new Error(`Zapisano lokalnie. ${result.error}`);
+          await this.syncOwnLobbyProfile();
         } catch (error) {
           if (request !== revision) return;
           save.disabled = false;
@@ -639,7 +641,9 @@ class FloatWarsApp {
           this.applyProfileSession();
           this.renderAccountState();
           nick.value = '';
-          nickStatus.textContent = 'Nick został zmieniony.';
+          nickStatus.textContent = 'Zapisano profil';
+          this.showOnlineProblem('Zapisano profil');
+          await this.syncOwnLobbyProfile();
         } catch (error) {
           if (currentAccount() === accountId) {
             nickStatus.textContent = error.message || 'Nie udało się zmienić nicku.';
@@ -1221,6 +1225,8 @@ class FloatWarsApp {
 
     const isSolo = lobby.mode === 'solo';
     if (this.copyLobbyLinkBtn) this.copyLobbyLinkBtn.hidden = isSolo || !this.saveManager.isCloudMode();
+    const lobbyProfile = document.getElementById('btn-lobby-profile');
+    if (lobbyProfile) lobbyProfile.hidden = isSolo || !this.saveManager.isCloudMode();
     const isSaved = Boolean(lobby.isSavedLobby);
     const isCloudGuest = isCloudConfigured() && lobby.mode !== 'solo' && !lobby.isHost;
     const settingsLocked = isSaved || isCloudGuest;
@@ -1416,7 +1422,7 @@ class FloatWarsApp {
 
       const name = document.createElement('span');
       name.className = 'player-slot-name';
-      const nick = this.online?.profileNames?.get(player.id) ?? player.nick;
+      const nick = player.isLocal ? this.lobbyManager.profile.nick : this.online?.profileNames?.get(player.id) ?? player.nick;
       name.title = name.textContent = player.isLocal ? `${nick} (Ty)` : nick;
 
       try {
@@ -1900,6 +1906,8 @@ class FloatWarsApp {
     this.cancelSaveVote();
     this.cancelSpeedVote();
     this.closeEscapeModal();
+    const connectionStatus = document.getElementById('online-connection-status');
+    if (connectionStatus) connectionStatus.hidden = true;
     this.resetSimulationState();
     if (this.baseMapData) {
       this.currentMapData = this.previewMapData ?? this.baseMapData;
@@ -2243,9 +2251,38 @@ class FloatWarsApp {
   }
 
   async prepareOnlineLobbyIdentity() {
-    if (!(await this.claimOnlineGuestTab())) this.accountManager.storeLobbyGuestSession(null);
+    try {
+      if (!(await this.claimOnlineGuestTab())) this.accountManager.storeLobbyGuestSession(null);
+      await this.lobbyProfileWrite;
+      if (this.accountManager.getSession()?.userId) {
+        const synced = await this.accountManager.syncPendingProfileFlag();
+        if (!synced.ok) return false;
+        await this.accountManager.loadCloudProfile();
+      }
+      this.applyProfileSession();
+      const { nick, flag } = this.lobbyManager.profile;
+      return await this.accountManager.ensureLobbySession(nick, flag) && await this.claimOnlineGuestTab();
+    } catch (error) {
+      console.warn('Nie udało się przygotować profilu w Lobby.', error);
+      return false;
+    }
+  }
+
+  async syncOwnLobbyProfile() {
+    const room = this.online;
+    if (!room || room.closed) return;
     const { nick, flag } = this.lobbyManager.profile;
-    return await this.accountManager.ensureLobbySession(nick, flag) && await this.claimOnlineGuestTab();
+    const profile = this.accountManager.getSession();
+    const update = Promise.resolve(this.lobbyProfileWrite).then(async () => {
+      if (this.online !== room || room.closed || this.accountManager.getLobbyClientId() !== room.player.id) return;
+      if (!profile?.userId && !await this.accountManager.ensureLobbySession(nick, flag)) {
+        throw new Error('Profil Gościa zapisano tutaj. Nie udało się wysłać zmian do Lobby.');
+      }
+      room.profileFlagsKey = null;
+      await this.pollCloudSaveLobby();
+    });
+    this.lobbyProfileWrite = update.catch((error) => this.showOnlineProblem(error.message));
+    await this.lobbyProfileWrite;
   }
 
   async restoreOnlineRoom() {
@@ -2266,6 +2303,7 @@ class FloatWarsApp {
             mode: 'join', code: room.code, cloudStatus: result.data,
             mapId: result.data.settings?.mapId, expectedMatchId: room.matchId,
           });
+          if (result.data.status === 'waiting') void this.syncOwnLobbyProfile();
           return;
         }
         if (!result.temporary) break;
@@ -2296,11 +2334,11 @@ class FloatWarsApp {
     if (this.online?.code !== data.code || this.online.hostClientId !== lobby.hostClientId ||
         this.online.player.id !== localId) {
       this.online?.close();
-      const { nick, flag } = this.lobbyManager.profile;
+      const { nick } = this.lobbyManager.profile;
       const room = new OnlineClient({
         code: data.code,
         hostId: lobby.hostClientId,
-        player: { id: localId, nick, flag: flag?.image ? null : flag },
+        player: { id: localId, username: nick },
         accountManager: this.accountManager,
         onPresence: (presence) => {
           if (this.online !== room || this.lobbyManager.getActiveLobby() !== lobby) return;
@@ -2315,6 +2353,13 @@ class FloatWarsApp {
         onStart: (manifest, playerId) => this.loadOnlineMatch(room, lobby, manifest, playerId),
         onClock: () => this.stepOnlineRoom(room),
         onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
+        onConnection: (message) => {
+          const label = document.getElementById('online-connection-status');
+          if (this.online === room && label) {
+            label.hidden = !message;
+            label.textContent = message;
+          }
+        },
         onExit: (message) => {
           if (this.online !== room) return;
           this.returnToMainMenu({ leaveRoom: false });
@@ -2356,15 +2401,14 @@ class FloatWarsApp {
 
   async syncRoomFlags(room) {
     if (room.loadingProfileFlags) return;
-    const versions = room.roster.map(({ id, flag_version }) => [id, flag_version ?? null]);
-    const key = JSON.stringify(versions);
+    const key = JSON.stringify(room.roster.map(({ id, flag_version }) => [id, flag_version ?? null]));
     if (room.profileFlagsKey === key) return;
     const revision = room.profileFlagsRevision;
     try {
       room.loadingProfileFlags = true;
-      const { ok, data } = versions.some(([, version]) => version)
-        ? await this.saveManager.cloudRequest('rpc/fw_lobby_flags', { lobby: true, body: { p_code: room.code } })
-        : { ok: true, data: [] };
+      const { ok, data } = await this.saveManager.cloudRequest('rpc/fw_lobby_flags', {
+        lobby: true, body: { p_code: room.code },
+      });
       if (!ok || this.online !== room || !Array.isArray(data) || revision !== room.profileFlagsRevision) return;
       room.profileFlags = new Map(data.map(({ id, flag }) => [id, normalizePlayerFlag(flag)]));
       room.profileNames = new Map(data.filter(({ username }) => typeof username === 'string').map(({ id, username }) => [id, username]));
@@ -2560,6 +2604,10 @@ class FloatWarsApp {
         return this.showOnlineProblem('Poczekaj na potwierdzenie pokoju przez serwer.');
       }
       if (!this.canStartCloudLobby(lobby, room)) return this.showOnlineProblem('Poczekaj na gotowość wszystkich graczy i zapis ustawień.');
+      await this.lobbyProfileWrite;
+      if (!(await this.accountManager.syncPendingProfileFlag()).ok) {
+        return this.showOnlineProblem('Nie udało się zsynchronizować flagi Hosta.');
+      }
       const resume = room.resume;
       if (!resume && !this.isMapLoaded(lobby.mapId)) await this.loadMap(lobby.mapId, true);
       if (this.online !== room || !this.canStartCloudLobby(lobby, room)) return;
@@ -2570,15 +2618,17 @@ class FloatWarsApp {
         return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
       }
       const profilePhotoSnapshot = !resume;
-      const players = roster.map(({ id, nick }) => {
-        const visibleFlag = normalizePlayerFlag(room.profileFlags?.get(id) ?? room.presence.get(id)?.values().next().value?.flag);
-        return { id, clientId: id, nick, flag: visibleFlag?.image ? null : visibleFlag };
+      const players = roster.map(({ id, username, nick }) => {
+        const name = room.profileNames?.get(id) ?? username ?? nick;
+        const flag = normalizePlayerFlag(room.profileFlags?.get(id));
+        return { id, clientId: id, username: name, nick: name, flag: flag?.image ? null : flag };
       });
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
       const started = room.start({
         matchId: crypto.randomUUID(),
         hostClientId: room.hostClientId,
         rulesVersion: ONLINE_RULES_VERSION,
+        turnProtocol: 1,
         simulationVersion: ONLINE_SIMULATION_VERSION,
         mapId: resume?.mapId ?? lobby.mapId,
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
@@ -2747,7 +2797,7 @@ class FloatWarsApp {
       this.prepareRandomizedMatchMap(manifest.seed, manifest.players.length);
       const primary = manifest.players[0];
       this.simulation.startOnlineMatch(this.currentMapData, {
-        playerNick: primary.nick,
+        playerNick: primary.username ?? primary.nick,
         playerFlag: primary.flag,
         onlinePlayers: manifest.players,
         playerCount: manifest.players.length,
@@ -2781,11 +2831,12 @@ class FloatWarsApp {
     if (!this.onlineMatch) return offline();
     try {
       if (this.simulation.isPlayerEliminated()) return { ok: false, message: 'W trybie obserwacji nie można wydawać poleceń.' };
+      if (this.online?.control?.paused) return { ok: false, message: 'Gra jest wstrzymana.' };
       if (this.online?.queue(type, { action, args })) return { ok: true, queued: true };
     } catch (error) {
       console.warn('Nie udało się dodać polecenia online.', error);
     }
-    return { ok: false, message: 'Polecenie online jest teraz niedostępne.' };
+    return { ok: false, message: 'Nie udało się dodać polecenia. Spróbuj ponownie za chwilę.' };
   }
 
   stepOnlineRoom(room) {
@@ -4087,8 +4138,9 @@ class FloatWarsApp {
         }
         this.playerNickInput.value = this.guestNick;
         this.renderProfileBadge();
-        this.applyVisualProfileFlags();
+        this.applyVisualProfileFlags(this.onlineMatch ? this.online : null);
         if (this.state === 'lobby') this.renderLobbyState();
+        if (valid) void this.syncOwnLobbyProfile();
       } catch (error) { console.warn('Nie udało się zapisać nicku gościa.', error); }
     };
     this.playerNickInput?.addEventListener('change', () => updateGuestNickname(this.playerNickInput.value.trim()));
