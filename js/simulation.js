@@ -48,7 +48,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 191;
+export const ONLINE_SIMULATION_VERSION = 192;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -174,8 +174,7 @@ const TERRAIN_COMBAT = Object.freeze({
   [TERRAIN.PEAK]: { speed: 0.19, loss: 2.70, mag: 3.2 },
 });
 const MAX_FRONT_MOMENTUM = 3.8;
-const MAX_FRONT_VISITS_PER_TICK = 96;
-const MAX_FRONT_CAPTURES_PER_TICK = 64;
+const MAX_FRONT_VISITS_PER_TICK = 768;
 const MAX_DEFERRED_FRONT_CELLS = 8;
 
 function getFrontMomentum(troops, attackPower, defender, defensePower) {
@@ -3150,6 +3149,11 @@ export class GameSimulation {
     return this.launchAttackForFaction(PLAYER_ID, clickX, clickY, this.sendPercent);
   }
 
+  getAttackAtOrderPoint(attackerId, gx, gy) {
+    return this.attacks.find((attack) =>
+      attack.attackerId === attackerId && attack.originX === gx && attack.originY === gy);
+  }
+
   launchAttackForFaction(attackerId, clickX, clickY, sendPct) {
     if (!this.active || !this.mapData || !this.ownerGrid || this.hasMatchEnded()) {
       return { ok: false, message: 'Mecz nie jest aktywny' };
@@ -3183,10 +3187,16 @@ export class GameSimulation {
       }
     }
 
-    const targetOwnerId = this.ownerGrid[idx];
-    if (targetOwnerId === attackerId) {
-      return { ok: false, reason: 'own-land', message: '' };
+    let targetOwnerId = this.ownerGrid[idx];
+    const clickedOwnLand = targetOwnerId === attackerId;
+    // Punkt wydania rozkazu mógł już znaleźć się za frontem tej samej fali.
+    if (clickedOwnLand) {
+      const commandedFront = clickedWater === null && this.getAttackAtOrderPoint(attackerId, gx, gy);
+      if (!commandedFront) return { ok: false, reason: 'own-land', message: '' };
+      targetOwnerId = commandedFront.targetOwnerId;
     }
+    const existingAttack = this.attacks.find((attack) =>
+      attack.attackerId === attackerId && attack.targetOwnerId === targetOwnerId);
 
     // Sprawdź sojusz
     if (targetOwnerId > 0 && this.diplomacy.isAllied(attackerId, targetOwnerId, this.elapsedSeconds)) {
@@ -3209,7 +3219,7 @@ export class GameSimulation {
     const minTroops = attackerId === PLAYER_ID ? 25 : 35;
     const deposit = this.getResourceDepositAt(gx, gy);
     const required = deposit ? this.getResourceDefense(deposit) : 0;
-    if (troopsToSend < required) {
+    if (troopsToSend + (existingAttack?.troopsRemaining ?? 0) < required) {
       return { ok: false, message: `Do ataku na złoże wyślij co najmniej ${required} żołnierzy.` };
     }
     if (troopsToSend < minTroops) {
@@ -3282,8 +3292,12 @@ export class GameSimulation {
 
     // 2. Sprawdź, czy cel leży za barierą wodną (wyspa / inny kontynent) — także dla terenu neutralnego
     const borderSeeds = this.collectTargetBorderSeeds(attacker, targetOwnerId, gx, gy);
+    if (existingAttack && borderSeeds.length === 0) {
+      this.cancelAttack(existingAttack.id, { noPenalty: true });
+    }
     let wantsOverseasLanding = clickedWater !== null || borderSeeds.length === 0;
-    if (!wantsOverseasLanding && targetOwnerId === 0 && borderSeeds.length > 0 && borderSeeds[0].dist >= 8) {
+    const repeatedPoint = existingAttack?.originX === gx && existingAttack?.originY === gy;
+    if (!repeatedPoint && !wantsOverseasLanding && targetOwnerId === 0 && borderSeeds[0].dist >= 8) {
       const bestIdx = borderSeeds[0].idx;
       const bestX = bestIdx % this.width;
       const bestY = (bestIdx - bestX) / this.width;
@@ -3292,7 +3306,7 @@ export class GameSimulation {
       }
     }
 
-    if (wantsOverseasLanding && !clashed) {
+    if (!clickedOwnLand && wantsOverseasLanding && !clashed) {
       const navalRes = this.naval.launchTransport(
         this,
         attacker,
@@ -3341,10 +3355,7 @@ export class GameSimulation {
     }
 
     // 3. WZMOCNIENIE ISTNIEJĄCEGO FRONTU (REINFORCE — 1 front na tego samego wroga/neutralny cel):
-    const existingAttack = this.attacks.find(
-      (a) => a.attackerId === attackerId && a.targetOwnerId === targetOwnerId
-    );
-    if (existingAttack) {
+    if (existingAttack && borderSeeds.length > 0) {
       if (!clashed) {
         attacker.soldiers = Math.max(0, attacker.soldiers - remainingTroops);
       }
@@ -3358,14 +3369,7 @@ export class GameSimulation {
       existingAttack.originX = gx;
       existingAttack.originY = gy;
 
-      for (let i = 0; i < borderSeeds.length; i += 1) {
-        const seed = borderSeeds[i];
-        if (!existingAttack.inFrontier.has(seed.idx)) {
-          existingAttack.inFrontier.add(seed.idx);
-          existingAttack.frontier.push({ idx: seed.idx, score: seed.score });
-          this.addFrontPixel(existingAttack, seed.idx);
-        }
-      }
+      this.refreshAttackFront(existingAttack, borderSeeds);
 
       this.launchAirSupport(attacker, targetFaction, gx, gy);
       return { ok: true, clashed, incomingWiped, reinforced: true, attack: existingAttack };
@@ -3419,14 +3423,7 @@ export class GameSimulation {
       stepCarry: 0,
     };
 
-    for (let i = 0; i < borderSeeds.length; i += 1) {
-      const seed = borderSeeds[i];
-      if (!attack.inFrontier.has(seed.idx)) {
-        attack.inFrontier.add(seed.idx);
-        attack.frontier.push({ idx: seed.idx, score: seed.score });
-        this.addFrontPixel(attack, seed.idx);
-      }
-    }
+    this.refreshAttackFront(attack, borderSeeds);
 
     this.attacks.push(attack);
     if (targetFaction) this.stopHostileTrade();
@@ -3480,10 +3477,8 @@ export class GameSimulation {
     const candidates = [];
     const isGarrison = attacker.type === 'garrison';
 
-    const stride = border.length > 3500 ? Math.ceil(border.length / 3500) : 1;
-
-    for (let i = 0; i < border.length; i += stride) {
-      const bIdx = border[i];
+    for (const bIdx of border) {
+      if (owner[bIdx] !== attacker.id) continue;
       const bx = bIdx % w;
       const by = (bIdx - bx) / w;
 
@@ -3498,28 +3493,42 @@ export class GameSimulation {
         }
         seen.add(nIdx);
         const dist = gridDistance(nx - targetX, ny - targetY);
-        const score = this.computeFrontierScore(nx, ny, attacker.id);
-        candidates.push({ idx: nIdx, dist, score });
+        candidates.push({ idx: nIdx, dist });
       }
     }
 
     if (candidates.length === 0) return [];
-    candidates.sort((a, b) => a.dist - b.dist);
-
-    if (targetOwnerId > 0) {
-      // Atak celowany na wroga: obejmuj całą wspólną granicę (do 260 pikseli) dla realistycznego frontu FrontWars
-      return candidates.slice(0, 260);
-    }
-
-    const minDist = candidates[0].dist;
-    const maxDist = minDist + 42;
-    const picked = [];
-    for (let i = 0; i < candidates.length && picked.length < 110; i += 1) {
-      if (i < 16 || candidates[i].dist <= maxDist) {
-        picked.push(candidates[i]);
-      }
+    candidates.sort((a, b) => a.dist - b.dist || a.idx - b.idx);
+    const maxDist = candidates[0].dist + 42;
+    const picked = targetOwnerId > 0 ? candidates.slice(0, 260)
+      : candidates.slice(0, 110).filter(({ dist }, i) => i < 16 || dist <= maxDist);
+    for (const seed of picked) {
+      const x = seed.idx % w;
+      seed.score = this.computeFrontierScore(x, (seed.idx - x) / w, attacker.id);
     }
     return picked;
+  }
+
+  refreshAttackFront(attack, seeds) {
+    this.clearAttackFront(attack);
+    attack.inFrontier.clear();
+    attack.frontier.items.length = 0;
+    for (const { idx, score } of seeds) {
+      attack.inFrontier.add(idx);
+      attack.frontier.push({ idx, score });
+      this.addFrontPixel(attack, idx);
+    }
+  }
+
+  rebuildAttackFront(attack, attacker) {
+    try {
+      const seeds = this.collectTargetBorderSeeds(attacker, attack.targetOwnerId, attack.originX, attack.originY);
+      this.refreshAttackFront(attack, seeds);
+      return seeds.length > 0;
+    } catch (error) {
+      console.error('Nie udało się odbudować frontu ataku.', error);
+      return false;
+    }
   }
 
   addFrontPixel(attack, idx) {
@@ -5642,21 +5651,28 @@ export class GameSimulation {
         continue;
       }
 
+      const defender = attack.targetOwnerId > 0 ? this.factions.get(attack.targetOwnerId) : null;
+      if (attack.troopsRemaining < 4 || (attack.targetOwnerId > 0 && !defender?.tileCount)) {
+        this.cancelAttack(attack.id, { noPenalty: true });
+        continue;
+      }
       if ((attack.mineDelayUntil ?? 0) > this.elapsedSeconds) continue;
+      if (attack.frontier.length === 0 && !this.rebuildAttackFront(attack, attacker)) {
+        this.cancelAttack(attack.id, { noPenalty: true });
+        continue;
+      }
       const atkMods = getTechModifiers(attacker.techs);
       const atkCityBonuses = this.getFactionCityBonuses(attacker, false);
       const atkPowerMult = atkMods.attackPowerMult * this.getMilitaryBaseAttackMultiplier(attacker) * (1 + atkCityBonuses.attackPct) * (season?.attackPower ?? 1);
       const isGarrisonAttacker = attacker.type === 'garrison';
 
-      // Dynamiczne, płynne tempo marszu pikseli frontu (Cegła 5.5: +20% ekspansji na pustym lądzie)
+      // Szerszy styk pozwala skierować większą część fali do walki w tym samym czasie.
+      const frontWidth = attack.inFrontier.size;
+      const widthMult = 0.10 + 1.22 * frontWidth / (frontWidth + 18);
       const neutralSpeedBoost = attack.targetOwnerId === 0 ? 1.24 : 1.0;
-      const basePixelsPerSec = Math.min(
-        86,
-        (15.5 + Math.sqrt(Math.max(1, attack.troopsRemaining)) * 1.26) * neutralSpeedBoost
-      );
+      const basePixelsPerSec = (15.5 + Math.sqrt(attack.troopsRemaining) * 1.10 * widthMult) * neutralSpeedBoost;
       const defenderIsTraitor = attack.targetOwnerId > 0 &&
         this.diplomacy.isTraitor(attack.targetOwnerId, this.elapsedSeconds);
-      const defender = attack.targetOwnerId > 0 ? this.factions.get(attack.targetOwnerId) : null;
       const startingDefense = defender ? getTechModifiers(defender.techs).defenseMult *
         (1 + this.getFactionCityBonuses(defender, false).defensePct) *
         (defenderIsTraitor ? TRAITOR_DEFENSE_MULT : 1) : 1;
@@ -5665,15 +5681,13 @@ export class GameSimulation {
         ? this.getMilitaryBaseFrontBonus(attacker, this.getAttackFrontCenter(attack)) : 0;
       const pixelsPerSec = basePixelsPerSec * MATCH_PACE_MULT * atkMods.frontSpeedMult *
         (defenderIsTraitor ? TRAITOR_ENEMY_SPEED_MULT : 1.0) * (season?.attackSpeed ?? 1) * (1 + militaryBaseBonus) * momentum;
-      let budget = (Number.isFinite(attack.stepCarry) ? attack.stepCarry : 0) + pixelsPerSec * tickDt;
-      const captureLimit = Math.min(MAX_FRONT_CAPTURES_PER_TICK, Math.ceil(8 * momentum * Math.max(1, tickDt / SIM_TICK_DT)));
-
-      let safety = 0;
-      let captured = 0;
+      const tickBudget = pixelsPerSec * tickDt;
+      let budget = (Number.isFinite(attack.stepCarry) ? attack.stepCarry : 0) + tickBudget;
+      // Limit pracy dotyczy odwiedzanych wpisów kolejki, w tym tych, które straciły styk.
+      let visitsLeft = Math.min(MAX_FRONT_VISITS_PER_TICK, 64 + Math.ceil(budget * 2));
       let deferred;
-      while (budget >= 1 && attack.frontier.length > 0 && attack.troopsRemaining >= 3 &&
-             safety < MAX_FRONT_VISITS_PER_TICK && captured < captureLimit) {
-        safety += 1;
+      while (budget >= 1 && attack.frontier.length > 0 && attack.troopsRemaining >= 3 && visitsLeft > 0) {
+        visitsLeft -= 1;
 
         const node = attack.frontier.pop();
         if (!node) break;
@@ -5688,6 +5702,13 @@ export class GameSimulation {
 
         const x = idx % w;
         const y = (idx - x) / w;
+
+        if (!(
+          (x > 0 && owner[idx - 1] === attacker.id) ||
+          (x + 1 < w && owner[idx + 1] === attacker.id) ||
+          (y > 0 && owner[idx - w] === attacker.id) ||
+          (y + 1 < h && owner[idx + w] === attacker.id)
+        )) continue;
 
         // Twarda granica kontrataku Garnizonu Miasta — nigdy nie wyjdzie poza własny pierwotny okrąg!
         if (isGarrisonAttacker && !this.isInsideGarrisonHomeCircle(attacker, x, y)) {
@@ -5791,8 +5812,6 @@ export class GameSimulation {
         const prevOwnerId = this.claimPixel(idx, attack.attackerId, true);
         attack.troopsRemaining -= troopCost;
         budget -= speedCost;
-        captured += 1;
-
         if (prevOwnerId > 0) this.resolveTerritoryLoss(this.factions.get(prevOwnerId), attacker, x, y);
 
         // Rozszerz gładki front (4-kierunkowy rdzeń + łagodne wygładzanie wklęsłości bez kolców)
@@ -5802,26 +5821,16 @@ export class GameSimulation {
         this.closeEnclosedHolesAround(x, y, attack, attacker, troopCost);
       }
       if (deferred) for (const node of deferred) attack.frontier.push(node);
-      attack.stepCarry = Math.min(MAX_FRONT_CAPTURES_PER_TICK, budget);
+      // Przenieś zapas na następną turę, żeby fala mogła przejść przez drogi odcinek gór lub Fort.
+      attack.stepCarry = Math.min(Math.max(32, tickBudget * 2), budget);
 
       // Podbój mógł w międzyczasie usunąć z listy ataki pokonanej frakcji.
       if (this.attacks[a] !== attack) a = this.attacks.indexOf(attack);
       if (a < 0) break;
-      // Zakończ wygasłą falę i zwróć resztkę wojska
-      if (attack.troopsRemaining < 4 || attack.frontier.length === 0 ||
-          (attack.targetOwnerId > 0 && this.factions.get(attack.targetOwnerId)?.tileCount === 0)) {
-        const leftover = Math.floor(attack.troopsRemaining);
-        this.clearAttackFront(attack);
-        this.attacks.splice(a, 1);
-
-        attacker.activeAttackCount = Math.max(0, attacker.activeAttackCount - 1);
-        if (leftover > 0 && attacker.tileCount > 0) {
-          attacker.soldiers = Math.min(
-            Math.max(attacker.maxSoldiers, attacker.soldiers + leftover),
-            attacker.soldiers + leftover
-          );
-          attacker.troops = attacker.soldiers;
-        }
+      if (attack.troopsRemaining < 4 || (defender && defender.tileCount === 0) ||
+          (attack.frontier.length === 0 && (attack.mineDelayUntil ?? 0) <= this.elapsedSeconds &&
+            !this.rebuildAttackFront(attack, attacker))) {
+        this.cancelAttack(attack.id, { noPenalty: true });
       }
     }
   }

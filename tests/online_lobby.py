@@ -152,7 +152,7 @@ class LobbyBackend:
             for p in self.manifest["players"]:
                 p["nick"] = p["username"] = self.nicks[p["id"]]
                 p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 191
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 192
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -259,7 +259,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.1')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.2')")
     nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -531,6 +531,7 @@ def set_photo(page, guest_nick=None, login=None):
         page.locator("#auth-login-input").fill(login)
         page.locator("#auth-password-input").fill("Test-fixture-p4ss!")
         page.locator("#auth-submit-btn").click()
+        page.wait_for_function("window.__floatWars?.accountManager.getSession()?.userId")
         expect(page.locator("#account-user-label")).to_contain_text(login)
     if guest_nick:
         field = page.locator("#player-nick-input")

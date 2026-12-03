@@ -10,6 +10,7 @@ export const INPUT_DELAY_TICKS = 3;
 export const HASH_CHECK_INTERVAL = 100;
 const TURN_INTERVAL_MS = INPUT_DELAY_TICKS * 50;
 const MIN_TURN_REQUEST_INTERVAL_MS = 125;
+const ATTACK_INTENT_INTERVAL_MS = 50;
 const RECONNECT_MAX_ATTEMPTS = 5;
 const MAX_PENDING_INTENTS = 64;
 const CLOCK_INTERVAL_MS = 15;
@@ -686,6 +687,10 @@ export class OnlineClient {
       if (!this.loaded || this.closed || this.finished || this.localEliminated ||
           this.pendingIntents.length >= MAX_PENDING_INTENTS || !validInput(type, payload)) return false;
       this.pendingIntents.push({ id: crypto.randomUUID(), type, payload });
+      if (type === 'attack' && payload.action === 'launch') {
+        // Wyślij rozkaz przed zamknięciem najbliższej tury, także przy ustawieniu suwaka na 100%.
+        queueMicrotask(() => { void this.flushIntents(performance.now()); });
+      }
       return true;
     } catch (error) {
       console.warn('Nie udało się dodać polecenia online.', error);
@@ -695,10 +700,12 @@ export class OnlineClient {
 
   async flushIntents(now) {
     if (this.sendingIntents || this.closed || !this.pendingIntents.length ||
-        this.control?.paused || now < (this.nextIntentBatch ?? 0)) return;
-    this.sendingIntents = true;
-    this.nextIntentBatch = now + TURN_INTERVAL_MS;
+        this.control?.paused || now < (this.intentRetryAfter ?? 0)) return;
     const intents = this.pendingIntents.slice(0, MAX_INPUTS_PER_PLAYER);
+    const attackQueued = intents.some(({ type, payload }) => type === 'attack' && payload.action === 'launch');
+    if (now - (this.lastIntentBatch ?? -Infinity) < (attackQueued ? ATTACK_INTENT_INTERVAL_MS : TURN_INTERVAL_MS)) return;
+    this.sendingIntents = true;
+    this.lastIntentBatch = now;
     try {
       const result = await this.request('intents', { matchId: this.manifest.matchId, intents }, 'fw_intent_turns');
       if (Array.isArray(result?.accepted)) {
@@ -708,7 +715,7 @@ export class OnlineClient {
     } catch (error) {
       if (error.retryable === false && !this.closed) {
         this.onProblem('Serwer nie przyjął poleceń. Sprawdzam połączenie z pokojem…');
-        this.nextIntentBatch = now + SYNC_INTERVAL_MS;
+        this.intentRetryAfter = now + SYNC_INTERVAL_MS;
         void this.sync();
       }
     } finally {

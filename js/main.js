@@ -3916,15 +3916,16 @@ class FloatWarsApp {
       return;
     }
 
-    if (this.openSiteAtScreen(screenX, screenY)) return;
+    const repeatingOrder = this.simulation.getAttackAtOrderPoint(PLAYER_ID, Math.floor(worldPos.x), Math.floor(worldPos.y));
+    if (!repeatingOrder && this.openSiteAtScreen(screenX, screenY)) return;
     if (this.hud.siteCard) {
       this.hud.closeSiteCard();
-      return;
+      if (!repeatingOrder) return;
     }
-    if (this.tryDisarmMineAtScreen(screenX, screenY) || this.openSiloAtScreen(screenX, screenY)) return;
+    if (!repeatingOrder && (this.tryDisarmMineAtScreen(screenX, screenY) || this.openSiloAtScreen(screenX, screenY))) return;
 
     // Kliknięcie na własne zwykłe Miasto otwiera panel ulepszenia do Dużego Miasta
-    const clickedCity = this.findOwnRegularCityAtScreen(screenX, screenY);
+    const clickedCity = !repeatingOrder && this.findOwnRegularCityAtScreen(screenX, screenY);
     if (clickedCity) {
       const rect = this.canvas.getBoundingClientRect();
       this.hud.openCityUpgradePopover(
@@ -3936,7 +3937,7 @@ class FloatWarsApp {
       return;
     }
 
-    const clickedFarm = this.findOwnFarmAtScreen(screenX, screenY);
+    const clickedFarm = !repeatingOrder && this.findOwnFarmAtScreen(screenX, screenY);
     if (clickedFarm) {
       try {
         const rect = this.canvas.getBoundingClientRect();
