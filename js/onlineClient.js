@@ -1,3 +1,4 @@
+import { APP_VERSION } from './soundManager.js';
 import { normalizeNickname } from './playerNickname.js';
 import { realtimeEndpoint } from './onlinePresence.js';
 import { normalizePlayerFlag } from './playerFlag.js';
@@ -19,6 +20,10 @@ export const LOBBY_TTL_MINUTES = 120;
 const PING_INTERVAL_MS = 5000;
 const SOCKET_ATTEMPT_MS = 4000;
 const SYNC_INTERVAL_MS = 1200;
+const RESYNC_COOLDOWN_MS = 5000;
+const SNAPSHOT_POLL_MS = 900;
+const MAX_SNAPSHOT_BASE64 = 4 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 48 * 1024 * 1024;
 const MAX_FRAME_TICKS = 24;
 const MAX_INPUTS_PER_PLAYER = 8;
 const EVENT_NAME = 'fw_online_v1';
@@ -246,11 +251,49 @@ function validInput(type, payload) {
   });
 }
 
+function compareClientIds(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+async function compressRecovery(snapshot) {
+  const blob = new Blob([JSON.stringify(snapshot)]);
+  const stream = blob.stream().pipeThrough(new CompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  const data = btoa(binary);
+  if (data.length > MAX_SNAPSHOT_BASE64) throw new Error('Zapis synchronizacji przekracza limit rozmiaru.');
+  return data;
+}
+
+async function decompressRecovery(data) {
+  if (typeof data !== 'string' || data.length > MAX_SNAPSHOT_BASE64) throw new Error('Nieprawidłowy rozmiar stanu Hosta.');
+  const bytes = Uint8Array.from(atob(data), (value) => value.charCodeAt(0));
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  const decoder = new TextDecoder();
+  let length = 0;
+  let json = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return JSON.parse(json + decoder.decode());
+      length += value.length;
+      if (length > MAX_DECOMPRESSED_BYTES) throw new Error('Rozpakowany stan Hosta jest zbyt duży.');
+      json += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 export class OnlineClient {
-  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl, onConnection }) {
-    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl, onConnection });
+  constructor({ code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl, onConnection, onVersionMismatch, onSnapshot, onRestoreSnapshot }) {
+    Object.assign(this, { code, hostId, player, accountManager, onPresence, onLobbyStatus, onLanding, onStart, onClock, onProblem, onExit, onControl, onConnection, onVersionMismatch, onSnapshot, onRestoreSnapshot });
     this.topic = `realtime:room:${code}`;
     this.hostClientId = hostId;
+    this.appVersion = APP_VERSION;
     this.isHost = player.id === this.hostClientId;
     this.presence = new Map();
     this.hashes = new Map();
@@ -407,7 +450,7 @@ export class OnlineClient {
       method: 'POST',
       headers: buildSupabaseHeaders(SUPABASE_ANON_KEY, { Authorization: `Bearer ${session.accessToken}` }),
       body: JSON.stringify({ p_code: this.code, p_kind: kind, p_body: body }),
-      signal: AbortSignal.timeout(SOCKET_ATTEMPT_MS),
+      signal: AbortSignal.timeout(rpc === 'fw_online_recovery' ? RECONNECT_TIMEOUT_MS : SOCKET_ATTEMPT_MS),
     });
     if (!response.ok) {
       const failure = await response.json().catch(() => null);
@@ -490,11 +533,12 @@ export class OnlineClient {
       this.liveTick = Math.max(this.liveTick, data.tick);
       this.applyControl(data.control);
       const hostHash = data.ready?.[this.hostClientId];
-      if (HEX_HASH.test(hostHash ?? '') && hostHash !== this.initialHash) {
-        return this.fail('Dane startowe różnią się od danych Hosta. Odśwież grę do tej samej wersji.');
+      if (!this.initialHashVerified && HEX_HASH.test(hostHash ?? '')) {
+        if (!this.isHost && hostHash !== this.initialHash) this.beginRecovery('snapshot');
+        else this.initialHashVerified = true;
       }
-      for (const turn of data.frames ?? []) this.receiveTurn(turn);
-      if (!data.ready?.[this.player.id] && !this.isHost &&
+      for (const turn of data.frames ?? []) this.receiveTurn(turn, true);
+      if (!data.ready?.[this.player.id] && !this.isHost && this.recovery?.mode !== 'snapshot' &&
           performance.now() >= (this.nextReadyRetry ?? 0)) {
         this.nextReadyRetry = performance.now() + SYNC_INTERVAL_MS;
         await this.request('ready', { matchId: this.manifest.matchId, hash: this.initialHash });
@@ -527,13 +571,16 @@ export class OnlineClient {
           !Array.isArray(manifest.players) || manifest.players[0]?.id !== this.hostClientId) {
         throw new Error('Nieprawidłowe dane meczu.');
       }
-      if (manifest.turnProtocol !== 1 || manifest.rulesVersion !== ONLINE_RULES_VERSION ||
-          manifest.simulationVersion !== ONLINE_SIMULATION_VERSION) {
-        throw new Error('Ten mecz rozpoczęto w innej wersji gry. Utwórz nowy pokój lub wczytaj zapis.');
+      if (manifest.appVersion !== this.appVersion || manifest.turnProtocol !== 1 ||
+          manifest.rulesVersion !== ONLINE_RULES_VERSION || manifest.simulationVersion !== ONLINE_SIMULATION_VERSION) {
+        this.close();
+        this.onVersionMismatch?.();
+        return;
       }
       const checkpointTick = manifest.tick ?? 0;
       if (!Number.isSafeInteger(checkpointTick) || checkpointTick < 0 ||
           (!manifest.saveId && checkpointTick !== 0)) throw new Error('Nieprawidłowy tick startowy.');
+      this.clientIds = manifest.players.map(({ id, clientId }) => clientId ?? id);
       this.playerIds = new Map(manifest.players.map(({ id }, i) => [id, i + 1]));
       this.localPlayerId = this.playerIds.get(this.player.id);
       if (!this.localPlayerId || this.playerIds.size !== manifest.players.length) {
@@ -607,6 +654,7 @@ export class OnlineClient {
     }
     const fromHost = senderId === this.hostId;
     if (fromHost && (kind === 'start' || kind === 'match_start')) {
+      // Używaj zapisanego manifestu także wtedy, gdy powiadomienie Realtime przyjdzie pierwsze.
       this.sync();
       return;
     }
@@ -622,7 +670,14 @@ export class OnlineClient {
       this.sync();
     }
     const playerId = this.playerIds.get(senderId);
-    if (kind === 'hash' && playerId) this.compareHash(playerId, body.tick, body.hash);
+    if (kind === 'hash' && fromHost) this.compareHash(playerId, body.tick, body.hash);
+    if (kind === 'request_resync' && this.isHost && playerId && senderId !== this.hostId && body.mode === 'snapshot') {
+      void this.publishRecovery();
+    }
+    if (fromHost && kind === 'sync_snapshot' && this.recovery?.mode === 'snapshot') {
+      this.nextSnapshotPoll = 0;
+      void this.pollRecoverySnapshot();
+    }
   }
 
   applyLanding(data) {
@@ -723,31 +778,128 @@ export class OnlineClient {
     }
   }
 
-  receiveTurn({ from, tick, turn, intents }) {
-    if (!Number.isSafeInteger(from) || from < this.tick || this.frames.has(from) ||
-        !Number.isSafeInteger(turn) || turn <= this.turnNumber ||
+  receiveTurn({ from, tick, turn, intents }, authoritative = false) {
+    if (!Number.isSafeInteger(from) || from < this.tick ||
+        !Number.isSafeInteger(turn) || turn < 1 ||
         !Number.isSafeInteger(tick) || tick - from < INPUT_DELAY_TICKS || tick - from > MAX_FRAME_TICKS ||
         (tick - from) % INPUT_DELAY_TICKS || !Array.isArray(intents) ||
         intents.length > this.playerIds.size * MAX_INPUTS_PER_PLAYER) return;
+    if (authoritative && from === this.tick && turn !== this.turnNumber + 1) {
+      this.beginRecovery('snapshot');
+      return;
+    }
+    if (turn <= this.turnNumber || (this.frames.has(from) && !authoritative)) return;
     const ids = new Set();
-    const ordered = intents.filter((item) => {
+    const ordered = [];
+    for (const [seq, item] of intents.entries()) {
       if (!item || item.tick !== tick || item.playerId < 1 || item.playerId > this.playerIds.size ||
           !Number.isInteger(item.playerId) || typeof item.id !== 'string' || ids.has(item.id) ||
-          !validInput(item.type, item.payload)) return false;
+          !validInput(item.type, item.payload)) continue;
       ids.add(item.id);
-      return true;
-    }).sort((a, b) => a.playerId - b.playerId);
-    this.frames.set(from, { tick, turn, commands: ordered });
+      // Pozycja w zatwierdzonej paczce jest sekwencją nadaną przez serwer.
+      ordered.push({ item, clientId: this.clientIds?.[item.playerId - 1] ?? String(item.playerId), seq });
+    }
+    ordered.sort((a, b) => compareClientIds(a.clientId, b.clientId) || a.seq - b.seq);
+    this.frames.set(from, { tick, turn, commands: ordered.map(({ item }) => item) });
     this.liveTick = Math.max(this.liveTick, tick);
   }
 
   compareHash(playerId, tick, hash) {
-    if (!Number.isInteger(tick) || tick < 1 || tick % HASH_CHECK_INTERVAL !== 0 ||
+    if (this.isHost || !Number.isInteger(tick) || tick < 1 || tick % HASH_CHECK_INTERVAL !== 0 ||
         Math.abs(tick - this.tick) > 2 * HASH_CHECK_INTERVAL || !HEX_HASH.test(hash)) return;
     const values = this.hashes.get(tick) ?? new Map();
     values.set(playerId, hash);
     this.hashes.set(tick, values);
-    if (new Set(values.values()).size > 1) this.fail(`Desynchronizacja stanu meczu (tick ${tick}).`);
+    const host = values.get(this.playerIds.get(this.hostId));
+    const local = values.get(this.localPlayerId);
+    if (host && local && host !== local) this.beginRecovery('snapshot');
+  }
+
+  beginRecovery(mode) {
+    if (this.closed || !this.loaded || (this.recovery && (this.recovery.mode === mode || this.recovery.mode === 'snapshot'))) return;
+    this.recovery = { mode, tick: Math.min(this.tick, this.liveTick) };
+    this.onConnection?.('Synchronizowanie z Hostem…');
+    void this.serviceRecovery(performance.now());
+  }
+
+  async serviceRecovery(now) {
+    const recovery = this.recovery;
+    if (!recovery || this.closed) return;
+    if (now >= (this.nextRecoveryRequest ?? 0)) {
+      this.nextRecoveryRequest = now + RESYNC_COOLDOWN_MS;
+      try {
+        if (!this.isHost) {
+          const data = await this.request('request_resync', {
+            matchId: this.manifest.matchId, mode: recovery.mode, tick: recovery.tick,
+          }, 'fw_online_recovery');
+          if (!this.closed && this.recovery === recovery && recovery.mode === 'turns') {
+            for (const turn of data?.frames ?? []) this.receiveTurn(turn, true);
+          }
+        }
+      } catch (error) {
+        console.warn('Ponawiam synchronizację z Hostem.', error);
+      }
+    }
+    if (recovery.mode === 'snapshot') void this.pollRecoverySnapshot();
+  }
+
+  async publishRecovery() {
+    if (this.publishingRecovery || !this.loaded || this.closed) return;
+    this.publishingRecovery = true;
+    try {
+      const { snapshot, stateHash } = this.onSnapshot();
+      const { matchId, seed, mapId, players } = this.manifest;
+      const body = { matchId, seed, mapId, playerCount: players.length, tick: this.tick,
+        turn: this.turnNumber, stateHash, initialHash: this.initialHash, codec: 'gzip' };
+      body.data = await compressRecovery(snapshot);
+      if (!this.closed) await this.request('store_snapshot', body, 'fw_online_recovery');
+    } catch (error) {
+      console.warn('Nie udało się wysłać stanu Hosta.', error);
+    } finally {
+      this.publishingRecovery = false;
+    }
+  }
+
+  async pollRecoverySnapshot() {
+    const recovery = this.recovery;
+    const now = performance.now();
+    if (this.closed || recovery?.mode !== 'snapshot' || this.loadingRecovery || now < (this.nextSnapshotPoll ?? 0)) return;
+    this.loadingRecovery = true;
+    this.nextSnapshotPoll = now + SNAPSHOT_POLL_MS;
+    try {
+      const { matchId, seed, mapId, players } = this.manifest;
+      const data = await this.request('sync_snapshot', { matchId }, 'fw_online_recovery');
+      if (this.closed || this.recovery !== recovery || !data || data.matchId !== matchId ||
+          data.seed !== seed || data.mapId !== mapId || data.playerCount !== players.length ||
+          !Number.isSafeInteger(data.tick) || data.tick < recovery.tick ||
+          !Number.isSafeInteger(data.turn) || data.turn < 0 || data.codec !== 'gzip' ||
+          !HEX_HASH.test(data.stateHash ?? '') || !HEX_HASH.test(data.initialHash ?? '')) return;
+      const snapshot = await decompressRecovery(data.data);
+      if (this.closed || this.recovery !== recovery) return;
+      this.onRestoreSnapshot(snapshot, data, this.localPlayerId);
+      this.tick = data.tick;
+      this.turnNumber = data.turn;
+      this.liveTick = data.tick;
+      this.initialHash = data.initialHash;
+      this.initialHashVerified = true;
+      this.hashes.clear();
+      for (const [from, frame] of this.frames) {
+        if (from < this.tick || frame.turn <= this.turnNumber) this.frames.delete(from);
+        else this.liveTick = Math.max(this.liveTick, frame.tick);
+      }
+      this.finishRecovery();
+      void this.sync();
+    } catch (error) {
+      console.warn('Odtwarzanie stanu Hosta zostanie ponowione.', error);
+    } finally {
+      this.loadingRecovery = false;
+    }
+  }
+
+  finishRecovery() {
+    this.recovery = null;
+    this.onConnection?.('');
+    this.onProblem?.('Zsynchronizowano z Hostem');
   }
 
   advance(sim, onResult) {
@@ -755,28 +907,40 @@ export class OnlineClient {
       if (this.closed || this.finished || !this.loaded) return false;
       const now = performance.now();
       void this.flushIntents(now);
+      if (this.recovery) void this.serviceRecovery(now);
+      if (this.recovery?.mode === 'snapshot') return false;
       let advanced = false;
       // Przy nadrabianiu po F5 przetwarzaj ograniczoną liczbę ramek w jednej iteracji.
       for (let count = 0; count < 4 && !this.closed && !sim.onlineFinished; count += 1) {
         const frame = this.frames.get(this.tick);
         if (!frame) break;
-        if (frame.turn !== this.turnNumber + 1) return this.fail('Brakuje tury w historii meczu online.');
+        if (frame.turn !== this.turnNumber + 1) {
+          this.frames.delete(this.tick);
+          this.beginRecovery('turns');
+          void this.sync();
+          break;
+        }
         this.turnNumber = frame.turn;
         this.frames.delete(this.tick);
         while (this.tick < frame.tick && !this.closed && !sim.onlineFinished) {
           this.tick += 1;
           const live = this.tick >= this.liveTick - HASH_CHECK_INTERVAL;
           sim.stepOnline(this.tick === frame.tick ? frame.commands : [], live ? onResult : null, this.localPlayerId);
-          if (sim.simTickCount !== this.tick) return this.fail('Desynchronizacja licznika ticków online.');
+          if (sim.simTickCount !== this.tick) {
+            this.beginRecovery('snapshot');
+            return advanced;
+          }
           if (live && this.tick % HASH_CHECK_INTERVAL === 0) {
             const hash = sim.getOnlineStateHash();
             this.compareHash(this.localPlayerId, this.tick, hash);
             this.request('hash', { matchId: this.manifest.matchId, tick: this.tick, hash }, 'fw_online_broadcast')
               .catch(() => {}); // Hash można porównać w następnym wspólnym punkcie kontrolnym.
             this.hashes.delete(this.tick - 3 * HASH_CHECK_INTERVAL);
+            if (this.recovery?.mode === 'snapshot') return true;
           }
         }
         advanced = true;
+        if (this.recovery?.mode === 'turns') this.finishRecovery();
       }
       if (!this.localEliminated && sim.isPlayerEliminated(this.localPlayerId)) {
         this.localEliminated = true;
@@ -793,12 +957,13 @@ export class OnlineClient {
       if (!this.finished && this.tick < this.liveTick && !this.frames.has(this.tick) &&
           performance.now() >= (this.nextReplayFetch ?? 0)) {
         this.nextReplayFetch = performance.now() + 200;
+        this.beginRecovery('turns');
         this.sync();
       }
       return advanced;
     } catch (error) {
       console.error('Nie udało się wykonać wspólnego ticku.', error);
-      this.fail('Błąd synchronizacji meczu online.');
+      this.beginRecovery('snapshot');
       return false;
     }
   }

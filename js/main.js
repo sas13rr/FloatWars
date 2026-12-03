@@ -2352,6 +2352,12 @@ class FloatWarsApp {
         onLanding: (manifest) => this.prepareOnlineLanding(room, lobby, manifest),
         onStart: (manifest, playerId) => this.loadOnlineMatch(room, lobby, manifest, playerId),
         onClock: () => this.stepOnlineRoom(room),
+        onVersionMismatch: () => { if (this.online === room) this.showOnlineVersionMismatch(); },
+        onSnapshot: () => ({
+          snapshot: this.simulation.exportOnlineRecovery(),
+          stateHash: this.simulation.getOnlineStateHash(),
+        }),
+        onRestoreSnapshot: (snapshot, meta, playerId) => this.restoreOnlineSnapshot(room, snapshot, meta, playerId),
         onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
         onConnection: (message) => {
           const label = document.getElementById('online-connection-status');
@@ -2595,6 +2601,49 @@ class FloatWarsApp {
     }
   }
 
+  showOnlineVersionMismatch() {
+    try {
+      const dialog = document.getElementById('online-version-dialog');
+      if (!dialog || dialog.open) return;
+      const reload = document.getElementById('online-version-reload');
+      reload?.addEventListener('click', () => location.reload(), { once: true });
+      dialog.showModal();
+    } catch (error) {
+      console.error('Nie udało się pokazać komunikatu o aktualizacji.', error);
+    }
+  }
+
+  restoreOnlineSnapshot(room, snapshot, meta, playerId) {
+    if (this.online !== room || !this.onlineMatch) throw new Error('Zamknięto mecz przed synchronizacją.');
+    const restored = this.simulation.restoreOnlineRecovery(snapshot, playerId);
+    if (restored.seed !== meta.seed || restored.onlinePlayerCount !== meta.playerCount ||
+        restored.simTickCount !== meta.tick || restored.getOnlineStateHash() !== meta.stateHash) {
+      throw new Error('Stan Hosta nie przeszedł sprawdzania spójności.');
+    }
+    const grid = restored.mapData.grid;
+    if (grid !== this.simulation.mapData.grid) {
+      restored.mapData.bufferCanvas = this.mapEngine.renderTerrainToCanvas(
+        grid, restored.width, restored.height, restored.mapData.config.noiseSeed
+      );
+    }
+    this.simulation = restored;
+    this.currentMapData = restored.mapData;
+    room.localEliminated = restored.isPlayerEliminated(playerId);
+    try {
+      this.renderer.clearTerritoryLayer();
+      this.renderer.clearRailwaysLayer();
+      if (!room.localEliminated && !restored.onlineFinished) {
+        this.hud.setSpectating(false);
+        this.hud.hideEndgameModal();
+      }
+      this.needsRender = true;
+      this.onlineTicked = true;
+      this.hud.sync(restored, this.placementMode, true);
+    } catch (error) {
+      console.warn('Stan meczu został odzyskany. Odświeżanie HUD zostanie ponowione.', error);
+    }
+  }
+
   async startOnlineRoom(lobby) {
     try {
       const room = this.online;
@@ -2613,7 +2662,8 @@ class FloatWarsApp {
       if (this.online !== room || !this.canStartCloudLobby(lobby, room)) return;
       const roster = resume
         ? resume.playerIds.map((id) => room.roster.find((player) => player.id === id))
-        : [...room.roster].sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId));
+        : [...room.roster].sort((a, b) => Number(b.id === room.hostId) - Number(a.id === room.hostId) ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       if (resume && roster.some((player) => !player)) {
         return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
       }
@@ -2624,16 +2674,19 @@ class FloatWarsApp {
         return { id, clientId: id, username: name, nick: name, flag: flag?.image ? null : flag };
       });
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
+      const config = { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled };
       const started = room.start({
         matchId: crypto.randomUUID(),
         hostClientId: room.hostClientId,
+        appVersion: APP_VERSION,
         rulesVersion: ONLINE_RULES_VERSION,
         turnProtocol: 1,
         simulationVersion: ONLINE_SIMULATION_VERSION,
         mapId: resume?.mapId ?? lobby.mapId,
         seed: resume?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0],
         ...(!resume && { atlasSource: this.baseMapData.atlasSource, landing: true }),
-        settings: { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled },
+        config,
+        settings: config,
         players,
         ...(profilePhotoSnapshot && { profilePhotoSnapshot }),
         ...(resume ? { saveId: resume.saveId, tick: resume.tick } : {}),

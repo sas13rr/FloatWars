@@ -34,7 +34,7 @@ import { DiplomacyManager, isFactionTradeBlocked, TRAITOR_DURATION_SEC } from '.
 import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
 import { NavalManager, gridDistance, isCoastalLandCell, snapNavalLandingTarget } from './naval.js';
-import { decodeOwnerGridRLE, readConstructedCounts } from './saveManager.js';
+import { decodeOwnerGridRLE, encodeOwnerGridRLE, readConstructedCounts } from './saveManager.js';
 
 export { computeDynamicPointCount, generateRandomGarrisonCapitals };
 
@@ -48,7 +48,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 192;
+export const ONLINE_SIMULATION_VERSION = 193;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -132,6 +132,11 @@ const AIR_SUPPORT_DAMAGE_CAP = 1400;
 const PORT_INCOME_PER_SEC = 7;
 
 const MISSILE_SPEED = 70;
+const MIRV_MIN_WARHEADS = 6;
+const MIRV_WARHEAD_VARIATION = 5;
+const MIRV_SCATTER_RADIUS = 42;
+const MIRV_MIN_IMPACT_SPACING = 9;
+const MIRV_WARHEAD_SPEED = 52;
 const INTERCEPT_FLIGHT_SEC = 0.45;
 const MISSILE_FLASH_SEC = 0.8;
 const MISSILE_BUILDING_GROUPS = [
@@ -190,7 +195,13 @@ export const GAME_ERROR_MESSAGE = 'Błąd – gra działa dalej';
 export const GAME_ERROR_TOAST_MS = 3500;
 
 export const VICTORY_LAND_PERCENT = 85;
-const HUMAN_SOLDIER_GROWTH_MULT = 1.11;
+const HUMAN_SOLDIER_GROWTH_MULT = 1.05;
+// Dodatkowe jednostki nie przyspieszają samej krzywej. Po stratach zachowaj ich udział w armii.
+function getSurvivingGrowthBonus(faction) {
+  return faction.isHuman && faction.lastEconomySoldiers > 0
+    ? faction.soldierGrowthBonus * Math.min(1, faction.soldiers / faction.lastEconomySoldiers) : 0;
+}
+
 export const SPAWN_SHIELD_SECONDS = 30;
 
 export const BUILDING_COST_SCALING = 2;
@@ -588,6 +599,70 @@ function hashStateValue(value, add) {
     hashStateValue(key, add);
     hashStateValue(value[key], add);
   }
+}
+
+const RECOVERY_FIELDS = [
+  'factions', 'attacks', 'airPatrols', 'airTradeFlights', 'airMissions', 'falloutZones', 'falloutExposure',
+  'missiles', 'missileFlashes', 'mines', 'capturedLandmarks', 'resourceDeposits', 'usedLandmarkIds',
+  'activeNationCapitalIds', 'enclaveCheckQueue', 'enclaveSweepTick', 'nextAttackId', 'nextBuildingId',
+  'nextMissileId', 'nextEventId', 'elapsedSeconds', 'simTickCount', 'spawnShieldRemaining', 'startSeasonIndex',
+  'seasonsEnabled', 'difficultyId', 'botCount', 'nationCount', 'totalLandPixels', 'capitalReqTiles',
+  'seed', 'onlinePlayerCount', 'onlineWinner', 'onlineFinished', 'active', 'startPositionsReady', 'stats',
+];
+
+const RECOVERY_ARRAYS = { Float32Array, Float64Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array };
+
+// Odtwarzanie grafu zachowuje m.in. wspólną referencję toru w liście i w indeksie kolei.
+function encodeRecoveryGraph(root) {
+  const nodes = [];
+  const seen = new WeakMap();
+  const encode = (value) => {
+    if (value === undefined) return [-1];
+    if (typeof value === 'number' && !Number.isFinite(value)) return [-2, String(value)];
+    if (value === null || typeof value !== 'object') return value;
+    if (seen.has(value)) return [seen.get(value)];
+    const id = nodes.length;
+    seen.set(value, id);
+    nodes.push(null);
+    if (ArrayBuffer.isView(value)) nodes[id] = [value.constructor.name, Array.from(value)];
+    else if (value instanceof Map) nodes[id] = ['map', [...value].map(([key, item]) => [encode(key), encode(item)])];
+    else if (value instanceof Set) nodes[id] = ['set', [...value].map(encode)];
+    else if (Array.isArray(value)) nodes[id] = ['array', value.map(encode)];
+    else nodes[id] = ['object', Object.entries(value).map(([key, item]) => [key, encode(item)])];
+    return [id];
+  };
+  return { root: encode(root), nodes };
+}
+
+function decodeRecoveryGraph({ root, nodes }) {
+  if (!Array.isArray(nodes)) throw new Error('Nieprawidłowy zapis synchronizacji.');
+  const decoded = nodes.map(([kind, data]) => {
+    if (kind === 'map') return new Map();
+    if (kind === 'set') return new Set();
+    if (kind === 'array') return [];
+    if (kind === 'object') return {};
+    if (Object.hasOwn(RECOVERY_ARRAYS, kind)) return new RECOVERY_ARRAYS[kind](data);
+    throw new Error('Nieznany typ w zapisie synchronizacji.');
+  });
+  const read = (value) => {
+    if (!Array.isArray(value)) return value;
+    if (value[0] === -1) return undefined;
+    if (value[0] === -2) return Number(value[1]);
+    return decoded[value[0]];
+  };
+  for (const [i, [kind, data]] of nodes.entries()) {
+    const target = decoded[i];
+    if (kind === 'map') for (const [key, value] of data) target.set(read(key), read(value));
+    if (kind === 'set') for (const value of data) target.add(read(value));
+    if (kind === 'array') for (const value of data) target.push(read(value));
+    if (kind === 'object') for (const [key, value] of data) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        throw new Error('Nieprawidłowe pole zapisu synchronizacji.');
+      }
+      target[key] = read(value);
+    }
+  }
+  return read(root);
 }
 
 class FrontierMinHeap {
@@ -1168,6 +1243,9 @@ export class GameSimulation {
     return {
       id: base.id,
       type: base.type,
+      isHuman: base.type === 'player',
+      soldierGrowthBonus: 0,
+      lastEconomySoldiers: 0,
       name: base.name,
       colorHex: base.colorHex,
       rgb: base.rgb,
@@ -2414,7 +2492,6 @@ export class GameSimulation {
       id: this.nextEventId++,
       timeSec: Math.floor(this.elapsedSeconds),
       createdAtSimSec: this.elapsedSeconds,
-      createdAtMs: Date.now(), // Czas wygasania powiadomienia w interfejsie.
       text,
       tone,
       recipients,
@@ -2674,12 +2751,20 @@ export class GameSimulation {
       for (const farm of faction.farms) {
         if (this.ownerGrid[farm.y * this.width + farm.x] === faction.id) farmBonus += FARM_REGEN_BONUS[farm.level - 1];
       }
-      const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
+      const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) *
         (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + farmBonus) * (1 - falloutShare * FALLOUT_REGEN_PENALTY);
-      const soldierGrowthMult = growthMult * (faction.type === 'player' ? HUMAN_SOLDIER_GROWTH_MULT : 1);
-      faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, soldierGrowthMult);
+      const isRegularAI = faction.type === 'bot' || faction.type === 'nation';
+      const soldierMult = faction.isHuman ? HUMAN_SOLDIER_GROWTH_MULT
+        : isRegularAI ? this.difficultyConfig.statMultiplier : aiGrowthMult;
+      const trainingCap = isRegularAI ? Math.max(100, Math.round(computeMaxPop(
+        faction.tileCount, regularCityCount, hasCap, mods.maxPopMult * (1 + cityBonuses.popPct), totalGrandCities
+      ) * faction.soldierRatio)) : faction.maxSoldiers;
+      const trained = faction.soldiers - getSurvivingGrowthBonus(faction);
+      if (faction.soldiers < faction.maxSoldiers) {
+        faction.soldierGrowthPerSec = computeTroopGrowthPerSec(trained, trainingCap, hasCap, growthMult * soldierMult);
+      }
       faction.growthPerSec = faction.soldierGrowthPerSec +
-        computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult);
+        computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, hasCap, growthMult * aiGrowthMult);
     }
     if (depositIncome === undefined) {
       depositIncome = 0;
@@ -3873,6 +3958,7 @@ export class GameSimulation {
         id: this.nextMissileId++, ownerId: factionId, targetOwnerId: target.id, type,
         fromX: silo.x, fromY: silo.y, x, y, launchedAt: this.elapsedSeconds,
         impactAt: this.elapsedSeconds + flight, intercepts: [],
+        ...(type === 'mirv' && { phase: 'carrier', splitTick: this.simTickCount + Math.ceil(flight * SIM_TICK_RATE) }),
       };
       faction.gold -= cost;
       silo.readyAt = this.elapsedSeconds + SILO_COOLDOWN_SEC;
@@ -3882,6 +3968,58 @@ export class GameSimulation {
     } catch (error) {
       console.error('Nie udało się odpalić rakiety.', error);
       return { ok: false, message: 'Nie udało się odpalić rakiety' };
+    }
+  }
+
+  splitMirv(carrier) {
+    try {
+      const now = this.elapsedSeconds;
+      const count = MIRV_MIN_WARHEADS + Math.floor(this.rng() * MIRV_WARHEAD_VARIATION);
+      const buildings = new Set();
+      const target = this.factions.get(carrier.targetOwnerId);
+      for (const group of MISSILE_BUILDING_GROUPS) {
+        for (const { x, y } of target?.[group] ?? []) buildings.add(y * this.width + x);
+      }
+      if (target?.capital) buildings.add(target.capital.y * this.width + target.capital.x);
+
+      const candidates = [];
+      const radius = MIRV_SCATTER_RADIUS;
+      for (let y = Math.max(0, carrier.y - radius); y <= Math.min(this.height - 1, carrier.y + radius); y += 1) {
+        for (let x = Math.max(0, carrier.x - radius); x <= Math.min(this.width - 1, carrier.x + radius); x += 1) {
+          if ((x - carrier.x) ** 2 + (y - carrier.y) ** 2 > radius ** 2) continue;
+          const idx = y * this.width + x;
+          const onLand = this.mapData.grid[idx] !== TERRAIN.WATER;
+          const owner = this.ownerGrid[idx];
+          const priority = !onLand ? 0 : owner !== carrier.targetOwnerId ? 1 : buildings.has(idx) ? 4 : 3;
+          candidates.push({ x, y, priority, order: this.rng(), chosen: false });
+        }
+      }
+      candidates.sort((a, b) => b.priority - a.priority || a.order - b.order);
+      const points = [];
+      for (const point of candidates) {
+        if (points.length === count) break;
+        if (points.some(({ x, y }) => (x - point.x) ** 2 + (y - point.y) ** 2 < MIRV_MIN_IMPACT_SPACING ** 2)) continue;
+        point.chosen = true;
+        points.push(point);
+      }
+      // Nawet niewielka wyspa lub narożnik zachowują osobne punkty trafień.
+      for (const point of candidates) {
+        if (points.length === count) break;
+        if (!point.chosen) points.push(point);
+      }
+
+      this.missileFlashes.push({ x: carrier.x, y: carrier.y, kind: 'mirv-split', radius: 11,
+        startedAt: now, expiresAt: now + MISSILE_FLASH_SEC });
+      for (const [i, { x, y }] of points.entries()) {
+        this.missiles.push({
+          id: this.nextMissileId++, ownerId: carrier.ownerId, targetOwnerId: carrier.targetOwnerId,
+          type: 'mirv', phase: 'warhead', fromX: carrier.x, fromY: carrier.y, x, y,
+          launchedAt: now, impactAt: now + 1.2 + gridDistance(x - carrier.x, y - carrier.y) / MIRV_WARHEAD_SPEED + i * 0.075,
+          intercepts: [],
+        });
+      }
+    } catch (error) {
+      console.error('Nie udało się rozdzielić głowic MIRV.', error);
     }
   }
 
@@ -3905,12 +4043,20 @@ export class GameSimulation {
         this.missiles.splice(i, 1);
         continue;
       }
+      if (missile.phase === 'carrier') {
+        if (this.simTickCount >= missile.splitTick) {
+          this.missiles.splice(i, 1);
+          this.splitMirv(missile);
+        }
+        continue;
+      }
       const position = this.getMissilePosition(missile);
       const hit = missile.intercepts.find((shot) => shot.hit && now >= shot.arrivalAt &&
         !this.diplomacy.isAllied(missile.ownerId, shot.ownerId, now));
       if (hit || now >= missile.impactAt) {
         this.missiles.splice(i, 1);
         this.missileFlashes.push({ x: position.x, y: position.y, radius: hit ? 8 : NUKE_RADIUS[missile.type],
+          kind: hit ? 'intercept' : missile.phase === 'warhead' ? 'mirv-impact' : 'impact',
           startedAt: now, expiresAt: now + MISSILE_FLASH_SEC });
         if (hit) {
           if (hit.ownerId === PLAYER_ID || missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID) {
@@ -5406,6 +5552,49 @@ export class GameSimulation {
     }
   }
 
+  exportOnlineRecovery() {
+    const state = Object.fromEntries(RECOVERY_FIELDS.map((key) => [key, this[key]]));
+    const { onAllianceFormed, onTradeBlockadeChanged, ...diplomacy } = this.diplomacy;
+    return {
+      width: this.width,
+      height: this.height,
+      state: encodeRecoveryGraph({
+        ...state, diplomacy, aiController: this.aiController, naval: this.naval, railways: this.railways,
+        capitals: this.mapData.capitals, rngState: this.rng.getState(),
+      }),
+      owners: encodeOwnerGridRLE(this.ownerGrid),
+      front: encodeOwnerGridRLE(this.frontGrid),
+      terrain: encodeOwnerGridRLE(this.mapData.grid),
+    };
+  }
+
+  restoreOnlineRecovery(payload, playerId) {
+    if (payload?.width !== this.width || payload?.height !== this.height) {
+      throw new Error('Rozmiar mapy Hosta nie zgadza się z meczem.');
+    }
+    const length = this.width * this.height;
+    const state = decodeRecoveryGraph(payload.state);
+    const restored = new GameSimulation();
+    for (const key of RECOVERY_FIELDS) restored[key] = state[key];
+    restored.width = this.width;
+    restored.height = this.height;
+    restored.ownerGrid = decodeOwnerGridRLE(payload.owners, length);
+    restored.frontGrid = Uint8Array.from(decodeOwnerGridRLE(payload.front, length));
+    const terrain = Uint8Array.from(decodeOwnerGridRLE(payload.terrain, length));
+    const grid = terrain.every((value, i) => value === this.mapData.grid[i]) ? this.mapData.grid : terrain;
+    restored.mapData = { ...this.mapData, grid, capitals: state.capitals };
+    restored.rng = createMulberry32(state.rngState);
+    for (const attack of restored.attacks) Object.setPrototypeOf(attack.frontier, FrontierMinHeap.prototype);
+    for (const key of ['aiController', 'naval', 'railways', 'diplomacy']) Object.assign(restored[key], state[key]);
+    restored.difficultyConfig = getDifficultyConfig(restored.difficultyId);
+    restored.sendPercent = this.sendPercent;
+    restored.setGameSpeed(this.gameSpeed);
+    restored.setPaused(this.paused);
+    restored.matchResult = restored.onlineFinished ? (restored.onlineWinner === playerId ? 'victory' : 'defeat')
+      : restored.isPlayerEliminated(playerId) ? 'defeat' : 'none';
+    return restored;
+  }
+
   getOnlineStateHash() {
     let hash = 2166136261;
     const add = (value) => { hash = Math.imul(hash ^ value, 16777619); };
@@ -5433,8 +5622,10 @@ export class GameSimulation {
       usedLandmarkIds: this.usedLandmarkIds,
       activeNationCapitalIds: this.activeNationCapitalIds,
       enclaveQueue: [...this.enclaveCheckQueue],
+      enclaveSweepTick: this.enclaveSweepTick,
+      onlinePlayerCount: this.onlinePlayerCount,
       // Kolejność frakcji, frontów i kolejek zadań wpływa na kolejność operacji i losowań.
-      factions: [...this.factions.values()].map(({ borderIndex, ...faction }) => faction),
+      factions: [...this.factions.values()].map(({ borderIndex, name, flag, flagColors, colorHex, rgb, borderRgb, ...faction }) => faction),
       attacks: this.attacks,
       ai: this.aiController,
       mines: this.mines,
@@ -5584,6 +5775,10 @@ export class GameSimulation {
         this.railways.onNewStationBuilt(this, Math.round(site.x), Math.round(site.y), 'grand_city');
       }
     }
+    if (faction.isHuman) {
+      faction.soldierGrowthBonus = getSurvivingGrowthBonus(faction);
+      faction.lastEconomySoldiers = faction.soldiers;
+    }
     this.recomputeFactionStats(faction, depositIncome);
 
     const totalPop = faction.soldiers + faction.workers;
@@ -5601,6 +5796,7 @@ export class GameSimulation {
         if (totalGain > 0) {
           const scale = Math.min(1, (faction.maxPop - totalPop) / totalGain);
           faction.soldiers += soldierGain * scale;
+          if (faction.isHuman) faction.soldierGrowthBonus += soldierGain * scale * (1 - 1 / HUMAN_SOLDIER_GROWTH_MULT);
           faction.workers += workerGain * scale;
         }
       } catch (error) {
@@ -5612,6 +5808,7 @@ export class GameSimulation {
     const shiftRate = Math.min(1, 0.14 * tickDt);
     if (faction.soldiers > faction.maxSoldiers) {
       const excess = (faction.soldiers - faction.maxSoldiers) * shiftRate;
+      if (faction.isHuman) faction.soldierGrowthBonus *= 1 - excess / faction.soldiers;
       faction.soldiers -= excess;
       faction.workers = Math.min(faction.maxWorkers, faction.workers + excess);
     } else if (faction.workers > faction.maxWorkers) {
@@ -5620,6 +5817,7 @@ export class GameSimulation {
       faction.soldiers = Math.min(faction.maxSoldiers, faction.soldiers + excess);
     }
 
+    if (faction.isHuman) faction.lastEconomySoldiers = faction.soldiers;
     const goldDelta = faction.goldPerSec * tickDt;
     faction.gold += goldDelta;
     this.recordGoldEarned(faction, goldDelta);
@@ -6115,6 +6313,7 @@ export class GameSimulation {
         soldiers: Math.round(f.soldiers * 10) / 10,
         workers: Math.round(f.workers * 10) / 10,
         soldierRatio: f.soldierRatio,
+        soldierGrowthBonus: getSurvivingGrowthBonus(f),
         gold: Math.round(f.gold * 10) / 10,
         cities: f.cities.map((c) => ({ ...c })),
         grandCities: (f.grandCities || []).map((gc) => ({ ...gc })),
@@ -6369,6 +6568,10 @@ export class GameSimulation {
       });
       rec.peakTiles = Number(raw.peakTiles) || 0;
       rec.soldiers = Number(raw.soldiers) || 0;
+      if (rec.isHuman) {
+        rec.lastEconomySoldiers = rec.soldiers;
+        rec.soldierGrowthBonus = Math.max(0, Math.min(rec.soldiers, Number(raw.soldierGrowthBonus) || 0));
+      }
       rec.workers = Number(raw.workers) || 0;
       rec.troops = rec.soldiers;
       rec.cities = Array.isArray(raw.cities) ? raw.cities.map((c) => ({ ...c })) : [];

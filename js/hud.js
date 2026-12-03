@@ -2527,10 +2527,14 @@ export class GameHud {
       if (!this.eventLogEl) return;
       const nowWall = Date.now();
       const maxToasts = this.mobileViewport.matches ? 1 : 2;
+      const localTimes = this.eventToastTimes ??= new WeakMap();
+      for (const event of sim.events) {
+        if (!localTimes.has(event)) localTimes.set(event, nowWall);
+      }
       const latest = sim.events
-        .filter((ev) => nowWall - ev.createdAtMs < TOAST_TTL_MS && (!ev.recipients || ev.recipients.includes(PLAYER_ID)))
+        .filter((ev) => nowWall - localTimes.get(ev) < TOAST_TTL_MS && (!ev.recipients || ev.recipients.includes(PLAYER_ID)))
         .slice(0, maxToasts);
-      const key = latest.map((ev) => `${ev.id}:${ev.createdAtMs}:${ev.text}`).join('|');
+      const key = latest.map((ev) => `${ev.id}:${localTimes.get(ev)}:${ev.text}`).join('|');
       if (key === this.lastEventKey) return;
 
       const items = document.createDocumentFragment();
@@ -2547,7 +2551,7 @@ export class GameHud {
       window.clearTimeout(this.eventToastTimer);
       this.eventToastTimer = null;
       if (latest.length > 0) {
-        const expiresAt = Math.min(...latest.map((ev) => ev.createdAtMs)) + TOAST_TTL_MS;
+        const expiresAt = Math.min(...latest.map((ev) => localTimes.get(ev))) + TOAST_TTL_MS;
         this.eventToastTimer = window.setTimeout(() => {
           this.eventToastTimer = null;
           this.syncEventLog(sim);

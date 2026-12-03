@@ -2336,7 +2336,8 @@ export class MapRenderer {
       for (const missile of simulation.missiles) {
         const from = camera.worldToScreen(missile.fromX, missile.fromY);
         const target = camera.worldToScreen(missile.x, missile.y);
-        const lift = Math.min(68, Math.hypot(target.x - from.x, target.y - from.y) * 0.25);
+        const isWarhead = missile.phase === 'warhead';
+        const lift = Math.min(isWarhead ? 38 : 68, Math.hypot(target.x - from.x, target.y - from.y) * 0.25);
         const visibleFlight = Math.max(from.x, target.x) >= -5 && Math.min(from.x, target.x) <= this.viewWidth + 5 &&
           Math.max(from.y, target.y) >= -5 && Math.min(from.y, target.y) - lift * 2 <= this.viewHeight + 5;
         if (!visibleFlight && !missile.intercepts.some((shot) =>
@@ -2348,14 +2349,14 @@ export class MapRenderer {
           ctx.beginPath();
           ctx.moveTo(from.x, from.y);
           ctx.quadraticCurveTo((from.x + target.x) / 2, (from.y + target.y) / 2 - lift * 2, target.x, target.y);
-          ctx.strokeStyle = '#fb923c';
-          ctx.lineWidth = 2;
-          ctx.setLineDash(EFFECT_DASH);
+          ctx.strokeStyle = isWarhead ? '#fbbf67' : '#fb923c';
+          ctx.lineWidth = missile.phase === 'carrier' ? 3 : 2;
+          ctx.setLineDash(isWarhead ? EMPTY_DASH : EFFECT_DASH);
           ctx.stroke();
           ctx.setLineDash(EMPTY_DASH);
           ctx.beginPath();
-          ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
-          ctx.fillStyle = '#fff1cc';
+          ctx.arc(point.x, point.y, isWarhead ? 3.5 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = isWarhead ? '#fff6db' : '#fff1cc';
           ctx.fill();
         }
 
@@ -2383,8 +2384,20 @@ export class MapRenderer {
         const progress = Math.max(0, (now - flash.startedAt) / (flash.expiresAt - flash.startedAt));
         ctx.globalAlpha = Math.max(0, 1 - progress);
         ctx.beginPath();
+        if (flash.kind === 'mirv-split') {
+          const ring = 6 + flash.radius * camera.zoom * progress;
+          ctx.arc(center.x, center.y, ring, 0, Math.PI * 2);
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#fff3bb';
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(center.x, center.y, ring * 0.56, 0, Math.PI * 2);
+          ctx.fillStyle = '#fffbdc';
+          ctx.fill();
+          continue;
+        }
         ctx.arc(center.x, center.y, Math.max(5, flash.radius * camera.zoom * (0.25 + 0.75 * progress)), 0, Math.PI * 2);
-        ctx.fillStyle = '#ffb762';
+        ctx.fillStyle = flash.kind === 'intercept' ? '#9aebff' : flash.kind === 'mirv-impact' ? '#ff8b57' : '#ffb762';
         ctx.fill();
       }
     } catch (error) {

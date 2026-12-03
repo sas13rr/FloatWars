@@ -152,7 +152,8 @@ class LobbyBackend:
             for p in self.manifest["players"]:
                 p["nick"] = p["username"] = self.nicks[p["id"]]
                 p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 192
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 193
+            assert body["appVersion"] == "Beta 1.9.3" and body["config"] == body["settings"]
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -259,7 +260,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.2')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.3')")
     nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -650,6 +651,31 @@ def test_six_players_and_reconnect(browser):
     print("PASS: 6 graczy, profile Gościa i konta na mapie, brak blokady w 0s, dogonienie tur i paczka poleceń po reconnect.")
 
 
+def test_version_gate(browser):
+    errors = []
+    backend = LobbyBackend()
+    host = new_client(browser, backend, HOST, errors)
+    host.locator("#mode-create-btn").click()
+    host.wait_for_function("window.__floatWars?.online?.lobbyOptionsKey")
+    guest = new_client(browser, backend, GUEST, errors, "/?lobby=" + backend.room["code"])
+    guest.wait_for_function("window.__floatWars?.online?.lobbyOptionsKey")
+    host.wait_for_function("window.__floatWars?.online?.roster.length === 2")
+    guest.evaluate("__floatWars.online.appVersion = 'Beta 1.9.2'")
+    guest.locator("#btn-lobby-ready").click()
+    host.locator("#btn-lobby-start").click()
+    dialog = guest.locator("#online-version-dialog")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text("Masz starą wersję gry — odśwież stronę")
+    reload = guest.get_by_role("button", name="🔄 Odśwież")
+    expect(reload).to_be_visible()
+    with guest.expect_navigation():
+        reload.click()
+    assert not errors, errors
+    host.context.close()
+    guest.context.close()
+    print("PASS: różnica wersji pokazuje działający przycisk odświeżenia.")
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv("FLOATWARS_CHROMIUM", "/usr/bin/chromium"))
@@ -658,5 +684,6 @@ if __name__ == "__main__":
             test_online_lobby(browser, eliminated_id=1)
             test_single_host(browser)
             test_six_players_and_reconnect(browser)
+            test_version_gate(browser)
         finally:
             browser.close()
