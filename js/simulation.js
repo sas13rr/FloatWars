@@ -49,7 +49,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 196;
+export const ONLINE_SIMULATION_VERSION = 197;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -312,6 +312,13 @@ export const RETREAT_LOSS_RATIO = 0.25;
 export const TRAITOR_DEFENSE_MULT = 0.5;
 export const TRAITOR_ENEMY_SPEED_MULT = 1.25;
 export const QUICKCHAT_COOLDOWN_SEC = 10;
+export const MAP_EMOTES = Object.freeze({ thumbs: '👍', cheer: '🎉', flag: '🚩', wave: '👋' });
+export const MAP_REACTION_LABELS = Object.freeze({ help: 'Pomóż mi!', truce: 'Rozejm?', thanks: 'Dzięki!', yes: '✔', no: '✖' });
+const MAP_REACTION_DURATION_TICKS = 5 * SIM_TICK_RATE;
+const MAP_EMOTE_COOLDOWN_TICKS = 4 * SIM_TICK_RATE;
+const MAX_ENCLAVE_SIZE = 15;
+const MAX_ENCLAVE_SEEDS = 96;
+
 const QUICKCHAT_KINDS = ['attack', 'help', 'truce', 'thanks'];
 const QUICKCHAT_ATTACK_PRIORITY_SEC = 90;
 const QUICKCHAT_HELP_PRIORITY_SEC = 75;
@@ -659,7 +666,7 @@ function hashStateValue(value, add) {
 const RECOVERY_FIELDS = [
   'factions', 'attacks', 'airPatrols', 'airTradeFlights', 'airMissions', 'falloutZones', 'falloutExposure',
   'missiles', 'missileFlashes', 'mines', 'capturedLandmarks', 'resourceDeposits', 'usedLandmarkIds',
-  'activeNationCapitalIds', 'destroyedLandmarkIds', 'enclaveCheckQueue', 'enclaveSweepTick', 'nextAttackId', 'nextBuildingId',
+  'activeNationCapitalIds', 'destroyedLandmarkIds', 'enclaveCheckQueue', 'enclaveSeeds', 'enclaveSweepTick', 'nextAttackId', 'nextBuildingId',
   'nextMissileId', 'nextEventId', 'elapsedSeconds', 'simTickCount', 'spawnShieldRemaining', 'startSeasonIndex',
   'seasonsEnabled', 'difficultyId', 'botCount', 'nationCount', 'totalLandPixels', 'capitalReqTiles',
   'seed', 'onlinePlayerCount', 'onlineWinner', 'onlineFinished', 'active', 'startPositionsReady', 'stats',
@@ -873,6 +880,7 @@ export class GameSimulation {
     this.rng = createMulberry32(this.seed);
     this.activeNationCapitalIds = new Set();
     this.enclaveCheckQueue = new Set();
+    this.enclaveSeeds = new Map();
     this.enclaveSweepTick = 0;
     this.capitalReqTiles = 1000;
   }
@@ -990,6 +998,7 @@ export class GameSimulation {
     this.resourceDeposits = [];
     this.usedLandmarkIds.clear();
     this.enclaveCheckQueue.clear();
+    this.enclaveSeeds.clear();
     this.enclaveSweepTick = 0;
     this.diplomacy.reset();
     this.railways.reset();
@@ -1900,6 +1909,12 @@ export class GameSimulation {
       const ny = y + CARDINAL_DY[d];
       if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
         const nIdx = ny * w + nx;
+        if (trackDirty && prevFaction?.tileCount > 0 && this.ownerGrid[nIdx] === prevOwnerId) {
+          let seeds = this.enclaveSeeds.get(prevOwnerId);
+          if (!seeds) this.enclaveSeeds.set(prevOwnerId, (seeds = new Set()));
+          seeds.add(nIdx);
+          if (seeds.size > MAX_ENCLAVE_SEEDS) seeds.delete(seeds.values().next().value);
+        }
         this.refreshBorderStatusAt(nIdx);
         if (trackDirty) this.dirtyPixels.push(nIdx);
       }
@@ -2258,7 +2273,6 @@ export class GameSimulation {
     const h = this.height;
     const owner = this.ownerGrid;
     const grid = this.mapData.grid;
-    const MAX_ENCLAVE_SIZE = 15;
 
     let processed = 0;
     let totalClosed = 0;
@@ -2273,13 +2287,16 @@ export class GameSimulation {
     for (let b = 0; b < batch.length; b += 1) {
       const victimId = batch[b];
       const victim = this.factions.get(victimId);
+      const seeds = this.enclaveSeeds.get(victimId);
+      this.enclaveSeeds.delete(victimId);
       if (!victim || victim.tileCount <= 0) continue;
-
-      const borderSnapshot = victim.borderList.slice();
+      const hints = seeds ? [...seeds].reverse() : [];
+      const borderSnapshot = hints.concat(victim.borderList.slice(0, 600));
       const visited = new Set();
       let popBudget = 600;
 
-      for (let i = 0; i < borderSnapshot.length && popBudget > 0; i += 1) {
+      let i = 0;
+      for (; i < borderSnapshot.length && popBudget > 0; i += 1) {
         const startIdx = borderSnapshot[i];
         if (owner[startIdx] !== victimId || visited.has(startIdx)) continue;
 
@@ -2316,7 +2333,7 @@ export class GameSimulation {
               } else {
                 discovered.add(nIdx);
                 queue.push(nIdx);
-                if (queue.length >= MAX_ENCLAVE_SIZE) {
+                if (queue.length > MAX_ENCLAVE_SIZE) {
                   tooLarge = true;
                 }
               }
@@ -2333,12 +2350,12 @@ export class GameSimulation {
         }
 
         for (const idx of discovered) visited.add(idx);
-        if (head === queue.length && !tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length < MAX_ENCLAVE_SIZE) {
+        if (head === queue.length && !tooLarge && validSurround && surrounderId > 0 && queue.length > 0 && queue.length <= MAX_ENCLAVE_SIZE) {
           if (this.diplomacy.isAllied(surrounderId, victimId, this.elapsedSeconds)) continue;
           const conqueror = this.factions.get(surrounderId);
           if (!conqueror || conqueror.tileCount <= 0 || conqueror.type === 'resource_guard') continue;
           const compSet = new Set(queue);
-          if (this.factionHasBuildingInPixels(victim, compSet) || queue.some((idx) => this.mines.has(idx) || TERRAIN_COMBAT[grid[idx]])) continue;
+          if (this.factionHasBuildingInPixels(victim, compSet) || queue.some((idx) => this.mines.has(idx))) continue;
 
           let lastX = 0;
           let lastY = 0;
@@ -2353,6 +2370,14 @@ export class GameSimulation {
 
           this.resolveTerritoryLoss(victim, conqueror, lastX, lastY);
           if (victim.tileCount === 0) break;
+        }
+      }
+      if (popBudget <= 0 && i < hints.length && victim.tileCount > 0) {
+        this.enclaveCheckQueue.add(victimId);
+        let pending = this.enclaveSeeds.get(victimId);
+        if (!pending) this.enclaveSeeds.set(victimId, (pending = new Set()));
+        for (let j = hints.length - 1; j >= i - 1 && pending.size < MAX_ENCLAVE_SEEDS; j -= 1) {
+          if (owner[hints[j]] === victimId) pending.add(hints[j]);
         }
       }
     }
@@ -3050,12 +3075,28 @@ export class GameSimulation {
     return best;
   }
 
+  showMapReaction(faction, kind, recipientId = null, targetId = null) {
+    faction.mapReaction = { kind, recipientId, targetId, expiresTick: this.simTickCount + MAP_REACTION_DURATION_TICKS };
+  }
+
+  sendPublicEmote(player, kind) {
+    if (!player?.isHuman || !player.tileCount || !Object.hasOwn(MAP_EMOTES, kind) || !this.active || this.hasMatchEnded()) {
+      return { ok: false, message: 'Ta reakcja jest niedostępna.' };
+    }
+    const remaining = (player.nextEmoteTick ?? 0) - this.simTickCount;
+    if (remaining > 0) return { ok: false, message: `Następna reakcja za ${Math.ceil(remaining / SIM_TICK_RATE)} s.` };
+    player.nextEmoteTick = this.simTickCount + MAP_EMOTE_COOLDOWN_TICKS;
+    this.showMapReaction(player, kind);
+    return { ok: true, message: 'Wyświetlono reakcję na mapie.' };
+  }
+
   /**
    * Obsługuje 4 komendy QuickChatu z panelu Dyplomacji (attack / help / truce / thanks).
    */
   sendQuickChatToNation(targetId, kind, extraTargetId = null) {
     try {
       const player = this.getPlayerFaction();
+      if (targetId === 0) return this.sendPublicEmote(player, kind);
       const target = this.factions.get(targetId);
       if (!this.canUseDiplomacyWith(targetId)) {
         return { ok: false, message: 'Nieprawidłowy odbiorca wiadomości.' };
@@ -3076,6 +3117,7 @@ export class GameSimulation {
         const text = kind === 'attack' ? `Zaatakujmy państwo ${enemy.name}!`
           : kind === 'help' ? 'Pomóż mi!' : kind === 'truce' ? 'Rozejm?' : 'Dzięki!';
         relation[cooldownKey] = nowSec + QUICKCHAT_COOLDOWN_SEC;
+        this.showMapReaction(player, kind, target.id, enemy?.id ?? null);
         this.pushEvent(`${player.name}: ${text}`, 'diplomacy', [player.id, target.id]);
         return { ok: true, message: 'Wysłano wiadomość.' };
       }
@@ -3083,14 +3125,15 @@ export class GameSimulation {
       if (remaining > 0) {
         return { ok: false, reason: 'cooldown', message: `Następna wiadomość do ${target.name} za ${Math.ceil(remaining)} s.` };
       }
-      const point = this.getFactionLabelPosition(target);
       target.lastQuickChatAt = nowSec;
       const isAllied = this.diplomacy.isAllied(PLAYER_ID, targetId, nowSec);
       const reply = (accepted, text, details = {}) => {
         const icon = accepted ? '✔' : '✖';
         const message = `${icon} ${target.name}: ${text}`;
+        this.showMapReaction(player, kind, targetId, kind === 'attack'
+          ? (extraTargetId ?? this.findSuggestedCoopTarget(targetId)?.id ?? null) : null);
+        this.showMapReaction(target, accepted ? 'yes' : 'no', player.id);
         this.pushEvent(message, accepted ? 'diplomacy' : 'warning');
-        if (point) this.pushFloatingText(point.x, point.y, icon, accepted ? '#86efac' : '#fca5a5', true);
         return { ok: true, accepted, message, ...details };
       };
       const prioritize = (enemy, durationSec) => {
@@ -3991,6 +4034,17 @@ export class GameSimulation {
 
   getMilitaryBaseAttackMultiplier(faction) {
     return faction?.militaryBases.length ? 1 + this.getActiveMilitaryBases(faction).length * BASE_ATTACK_BONUS : 1;
+  }
+
+  getStructureCooldown(faction, kind, site) {
+    if (kind === 'airbase') return {
+      until: site.nextMissionAt ?? 0,
+      duration: AIR_ASSAULT_COOLDOWN_SEC * (faction.techs.has('guidance') ? 0.8 : 1),
+    };
+    return {
+      until: site.readyAt ?? 0,
+      duration: kind === 'sam' ? SAM_COOLDOWN_SEC * (faction.techs.has('tech_5') ? 0.9 : 1) : SILO_COOLDOWN_SEC,
+    };
   }
 
   getMissileLaunchInfo(factionId, siloId, type) {
@@ -5806,6 +5860,7 @@ export class GameSimulation {
       usedLandmarkIds: this.usedLandmarkIds,
       activeNationCapitalIds: this.activeNationCapitalIds,
       enclaveQueue: [...this.enclaveCheckQueue],
+      enclaveSeeds: [...this.enclaveSeeds].map(([id, pixels]) => [id, [...pixels]]),
       enclaveSweepTick: this.enclaveSweepTick,
       onlinePlayerCount: this.onlinePlayerCount,
       // Kolejność frakcji, frontów i kolejek zadań wpływa na kolejność operacji i losowań.
@@ -5883,7 +5938,7 @@ export class GameSimulation {
     if (this.airMissions.length) this.runTickSubsystem('Operacje lotnicze', () => this.stepAirMissions(tickDt));
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
     this.runTickSubsystem('Handel lotniczy', () => this.stepAirTrade(tickDt));
-    this.runTickSubsystem('Okręty obronne', () => this.naval.stepDefenseShips(this, tickDt, PLAYER_ID));
+    this.runTickSubsystem('Okręty obronne', () => this.naval.stepDefenseShips(this, tickDt));
     this.runTickSubsystem('Domykanie enklaw', () => {
       this.enclaveSweepTick += 1;
       if (this.enclaveSweepTick >= 8) {
@@ -6489,6 +6544,8 @@ export class GameSimulation {
         workers: Math.round(f.workers * 10) / 10,
         soldierRatio: f.soldierRatio,
         soldierGrowthBonus: getSurvivingGrowthBonus(f),
+        ...(f.mapReaction && { mapReaction: { ...f.mapReaction } }),
+        ...(f.nextEmoteTick && { nextEmoteTick: f.nextEmoteTick }),
         openingReserveUntilTick: f.openingReserveUntilTick ?? 0,
         gold: Math.round(f.gold * 10) / 10,
         cities: f.cities.map((c) => ({ ...c })),
@@ -6807,6 +6864,13 @@ export class GameSimulation {
           grid[site.y * this.width + site.x] !== TERRAIN.WATER)
           .map((site) => ({ ...site, readyAt: Number.isFinite(site.readyAt) ? site.readyAt : 0 }));
       }
+      if (Number.isSafeInteger(raw.nextEmoteTick) && raw.nextEmoteTick >= 0) rec.nextEmoteTick = raw.nextEmoteTick;
+      const reaction = raw.mapReaction;
+      if (reaction && (Object.hasOwn(MAP_EMOTES, reaction.kind) || Object.hasOwn(MAP_REACTION_LABELS, reaction.kind) ||
+          reaction.kind === 'attack') && Number.isSafeInteger(reaction.expiresTick) && reaction.expiresTick > this.simTickCount &&
+          [reaction.recipientId, reaction.targetId].every((id) => id === null || (Number.isSafeInteger(id) && id > 0))) {
+        rec.mapReaction = { ...reaction };
+      }
       rec.techs = restoreResearch(raw.techs, payload.buildingResearchVersion);
       rec.allyTargetId = Number.isInteger(raw.allyTargetId) && raw.allyTargetId > 0 ? raw.allyTargetId : null;
       if (Number.isFinite(raw.allyTargetUntil)) rec.allyTargetUntil = raw.allyTargetUntil;
@@ -6869,6 +6933,7 @@ export class GameSimulation {
     }
 
     this.enclaveCheckQueue.clear();
+    this.enclaveSeeds.clear();
     this.enclaveSweepTick = 0;
 
     this.railways.importState(payload.railways);

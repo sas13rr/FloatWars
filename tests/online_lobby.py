@@ -152,8 +152,8 @@ class LobbyBackend:
             for p in self.manifest["players"]:
                 p["nick"] = p["username"] = self.nicks[p["id"]]
                 p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 196
-            assert body["appVersion"] == "Beta 1.9.5" and body["config"] == body["settings"]
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 197
+            assert body["appVersion"] == "Beta 1.9.6" and body["config"] == body["settings"]
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -260,7 +260,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.5')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.6')")
     nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -650,6 +650,11 @@ def test_six_players_and_reconnect(browser):
     assert any(user == late_id and len(batch) == 3 for user, batch in backend.intent_batches)
     late.wait_for_function("() => (window.turnProof.applied ?? 0) === 3")
     assert len([item for turn in backend.frames for item in turn["intents"] if item["playerId"] == 6]) == 3
+    host.locator("#hud-reaction-toggle").click()
+    host.locator('[data-map-emote="thumbs"]').click()
+    for page in pages:
+        page.wait_for_function("__floatWars.simulation.factions.get(1)?.mapReaction?.kind === 'thumbs'")
+    print("PASS: publiczna emotka z HUD dociera do wszystkich 6 klientów.")
     assert not errors, errors
     for page in pages:
         page.context.close()

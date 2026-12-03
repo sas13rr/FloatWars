@@ -2198,7 +2198,8 @@ test('Patch 5.6: Retreat 25% penalty, <30 tile instant collapse, 30s Traitor sta
   assert.equal(ally.allyTargetId, enemy.id);
   assert.ok(sim.attacks.some((a) => a.attackerId === ally.id && a.targetOwnerId === enemy.id));
   assert.match(sim.events[0].text, /^✔/);
-  assert.equal(sim.floatingTexts.at(-1).text, '✔');
+  assert.equal(ally.mapReaction?.kind, 'yes');
+  assert.equal(ally.mapReaction?.recipientId, PLAYER_ID);
   assert.equal(sim.sendQuickChatToNation(ally.id, 'help').reason, 'cooldown');
   sim.elapsedSeconds += 10;
   assert.equal(sim.sendQuickChatToNation(ally.id, 'help').ok, true);

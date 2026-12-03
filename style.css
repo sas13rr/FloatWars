@@ -5407,3 +5407,67 @@ body.admin-page {
   max-height: calc(100dvh - 20px);
   overflow-y: auto;
 }
+
+.hud-reactions {
+  position: relative;
+  pointer-events: auto;
+  align-self: flex-end;
+}
+
+#hud-reaction-toggle {
+  display: inline-flex;
+}
+
+.hud-reactions[hidden],
+.hud-reaction-panel[hidden] {
+  display: none;
+}
+
+.hud-reaction-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: grid;
+  gap: 7px;
+  width: min(230px, calc(100vw - 24px));
+  padding: 8px;
+  box-sizing: border-box;
+  background: #142638;
+  border: 1px solid #6f879c;
+  border-radius: 10px;
+  box-shadow: 0 7px 22px #09131bd9;
+  z-index: 20;
+}
+
+.hud-emote-row,
+.hud-reaction-commands {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.hud-reaction-commands {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.hud-reaction-panel button {
+  min-height: 34px;
+  overflow-wrap: anywhere;
+}
+
+.hud-reaction-panel select {
+  min-width: 0;
+  width: 100%;
+  color: #eaf3fa;
+  background-color: #20394c;
+  border: 1px solid #67849d;
+  border-radius: 6px;
+  min-height: 31px;
+  font: inherit;
+  font-size: .75rem;
+}
+
+.hud-reaction-panel small {
+  color: #b7dbf7;
+  font-size: .72rem;
+}

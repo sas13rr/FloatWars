@@ -138,6 +138,13 @@ export class GameHud {
     this.eventLogEl = document.getElementById('hud-event-log');
     this.attacksListEl = document.getElementById('hud-attacks-list');
     this.placementBannerEl = document.getElementById('hud-placement-banner');
+    this.reactionWrap = document.getElementById('hud-reactions');
+    this.reactionToggle = document.getElementById('hud-reaction-toggle');
+    this.reactionPanel = document.getElementById('hud-reaction-panel');
+    this.reactionAlly = document.getElementById('hud-reaction-ally');
+    this.reactionStatus = document.getElementById('hud-reaction-status');
+    this.reactionEmotes = this.reactionPanel?.querySelectorAll('[data-map-emote]') ?? [];
+    this.reactionCommands = this.reactionPanel?.querySelectorAll('[data-map-command]') ?? [];
     this.placementTextEl = document.getElementById('hud-placement-text');
     this.placementCancelBtn = document.getElementById('hud-placement-cancel');
     this.missileConfirmBtn = document.getElementById('hud-missile-confirm');
@@ -425,6 +432,23 @@ export class GameHud {
   }
 
   bindEvents() {
+    this.reactionToggle?.addEventListener('click', () => {
+      if (!this.reactionPanel || this.spectating) return;
+      this.setReactionPanelOpen(this.reactionPanel.hidden);
+    });
+    this.reactionAlly?.addEventListener('change', () => this.syncReactionPanel(this.lastSim));
+    for (const button of this.reactionEmotes) {
+      button.addEventListener('click', () => this.sendReaction(0, button.dataset.mapEmote));
+    }
+    for (const button of this.reactionCommands) {
+      button.addEventListener('click', () => {
+        const recipient = Number(this.reactionAlly?.value);
+        const kind = button.dataset.mapCommand;
+        if (recipient > 0) this.sendReaction(recipient, kind,
+          kind === 'attack' ? this.lastSim?.findSuggestedCoopTarget(recipient)?.id ?? null : null);
+      });
+    }
+
     this.pauseBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onPauseToggle();
@@ -872,6 +896,8 @@ export class GameHud {
     }
     try {
       if (this.matchTopRight) this.matchTopRight.hidden = !isRunning;
+      if (this.reactionWrap) this.reactionWrap.hidden = !isRunning || Boolean(this.spectating);
+      if (!isRunning) this.setReactionPanelOpen(false);
       if (this.worldControlBar) this.worldControlBar.hidden = !isRunning;
       if (this.frontHud) this.frontHud.hidden = !isRunning;
       if (this.leaderboardEl) this.leaderboardEl.hidden = !isRunning;
@@ -1340,9 +1366,9 @@ export class GameHud {
     const building = order.portId != null;
     const check = building ? sim.naval.getDefenseShipBuild(sim, PLAYER_ID, order.portId)
       : sim.naval.getDefenseShipDeployment(sim, PLAYER_ID, order.x, order.y);
-    this.defenseShipBtn.textContent = building ? `Zbuduj okręt (${formatGold(check.cost ?? DEFENSE_SHIP_COST)} zł)` : 'Rozstaw okręt';
+    this.defenseShipBtn.textContent = building ? `Zbuduj okręt (${formatGold(check.cost ?? DEFENSE_SHIP_COST)} zł)` : 'Wyznacz patrol';
     this.defenseShipBtn.disabled = !check.ok;
-    const summary = building ? `Okręty w tym Porcie: ${check.count}/${MAX_SHIPS_PER_PORT}` : `Utrzymanie: ${DEFENSE_SHIP_UPKEEP} zł/s`;
+    const summary = building ? `Okręty w tym Porcie: ${check.count}/${MAX_SHIPS_PER_PORT}` : `Patrol tego akwenu · utrzymanie ${DEFENSE_SHIP_UPKEEP} zł/s`;
     const status = check.ok ? (order.feedback ?? summary) : check.message;
     if (this.defenseShipStatusEl.textContent !== status) this.defenseShipStatusEl.textContent = status;
   }
@@ -1734,6 +1760,59 @@ export class GameHud {
     this.tooltipEl.style.top = `${Math.round(top)}px`;
   }
 
+  setReactionPanelOpen(open) {
+    try {
+      if (!this.reactionPanel || !this.reactionToggle) return;
+      this.reactionPanel.hidden = !open;
+      this.reactionToggle.setAttribute('aria-expanded', String(open));
+      if (this.reactionStatus) this.reactionStatus.hidden = true;
+      if (open) this.syncReactionPanel(this.lastSim);
+    } catch (error) {
+      console.error('Nie udało się przełączyć panelu reakcji.', error);
+    }
+  }
+
+  sendReaction(recipient, kind, target = null) {
+    try {
+      const result = this.callbacks.onQuickChat(recipient, kind, target);
+      if (!this.reactionStatus) return;
+      setHudText(this.reactionStatus, result?.message ?? (result?.ok ? 'Wysłano.' : 'Nie udało się wysłać.'));
+      this.reactionStatus.hidden = false;
+    } catch (error) {
+      console.error('Nie udało się wysłać reakcji.', error);
+    }
+  }
+
+  syncReactionPanel(sim) {
+    const select = this.reactionAlly;
+    if (!sim || !select || !this.reactionPanel || this.reactionPanel.hidden) return;
+    const allies = [];
+    for (const faction of sim.factions.values()) {
+      if (sim.canUseDiplomacyWith(faction.id) && sim.diplomacy.isAllied(PLAYER_ID, faction.id, sim.elapsedSeconds)) {
+        allies.push(faction);
+      }
+    }
+    const key = JSON.stringify(allies.map(({ id, name }) => [id, name]));
+    if (key !== this.reactionAlliesKey) {
+      const chosen = select.value;
+      select.replaceChildren(new Option(allies.length ? 'Wybierz sojusznika' : 'Brak sojuszników', ''));
+      for (const faction of allies) select.add(new Option(faction.name, String(faction.id)));
+      if (allies.some(({ id }) => String(id) === chosen)) select.value = chosen;
+      else if (allies.length === 1) select.value = String(allies[0].id);
+      select.disabled = !allies.length;
+      this.reactionAlliesKey = key;
+    }
+    const recipient = Number(select.value);
+    const enemy = recipient ? sim.findSuggestedCoopTarget(recipient) : null;
+    const remaining = (sim.getPlayerFaction()?.nextEmoteTick ?? 0) - sim.simTickCount;
+    for (const button of this.reactionEmotes) button.disabled = remaining > 0;
+    for (const button of this.reactionCommands) {
+      const attack = button.dataset.mapCommand === 'attack';
+      button.disabled = !recipient || (attack && !enemy);
+      if (attack) setHudText(button, enemy ? `Zaatakujmy ${enemy.name}` : 'Zaatakujmy…');
+    }
+  }
+
   openSiteCard(site, sim, attack, isCapital = false) {
     if (!this.siteCardEl) return;
     this.siteCard = { site, attack, isCapital };
@@ -1780,6 +1859,8 @@ export class GameHud {
   setSpectating(active) {
     this.spectating = active;
     this.gameHud?.classList.toggle('is-spectating', active);
+    if (this.reactionWrap) this.reactionWrap.hidden = active || document.body.dataset.state !== 'running';
+    if (active) this.setReactionPanelOpen(false);
     if (active && this.endgameModalEl) this.endgameModalEl.hidden = true;
   }
 
@@ -2268,6 +2349,7 @@ export class GameHud {
     this.syncExplosionSounds(sim);
 
     // 10. Otwarte panele (Drzewko Badań, Dyplomacja, Ulepszanie Miasta, Koniec meczu)
+    this.syncReactionPanel(sim);
     if (this.isTechModalOpen) {
       this.syncTechModal(sim);
     }

@@ -29,6 +29,8 @@ import {
   MILITARY_BASE_MIN_DIST,
   MILITARY_BASE_RADIUS,
   MINE_BLAST_RADIUS,
+  MAP_EMOTES,
+  MAP_REACTION_LABELS,
   PATROL_RADIUS,
   RADAR_RANGE,
   PLAYER_ID,
@@ -40,6 +42,33 @@ import {
 } from './simulation.js';
 import { DEFENSE_SHIP_RADIUS } from './naval.js';
 import { MIN_RAIL_DIST } from './railways.js';
+
+const TACTICAL_CELL = 26;
+const TACTICAL_FIELDS = [
+  ['cities', 'city'], ['grandCities', 'grandCity'], ['forts', 'fort'], ['factories', 'factory'],
+  ['farms', 'farm'], ['ports', 'port'], ['militaryBases', 'militaryBase'],
+  ['airbases', 'airbase'], ['radars', 'radar'], ['silos', 'silo'], ['samSites', 'sam'],
+];
+const TACTICAL_PRIORITIES = { capital: 5, silo: 4, sam: 4, airbase: 4, coal: 3, oil: 3, gold: 3, grandCity: 3 };
+const TACTICAL_SYMBOLS = {
+  city: 'M-4 0 L0 -4 L4 0 M-3 0 V4 H3 V0 M0 4 V1',
+  grandCity: 'M-4 4 V0 H-2 V-3 H2 V0 H4 V4 Z M0 1 V3',
+  capital: 'M-4 1 L0 -4 L4 1 M-3 1 V4 M0 1 V4 M3 1 V4 M-4 4 H4',
+  fort: 'M-4 -3 V-1 L0 4 L4 -1 V-3 Z M0 -2 V1',
+  factory: 'M-4 4 V-1 L-1 -3 V0 L2 -2 V0 H4 V4 Z M1 2 H2',
+  farm: 'M-4 3 L2 -3 M-1 4 L4 -1 M-4 0 L-1 -3',
+  port: 'M0 -4 V3 M-4 0 Q-4 4 0 4 Q4 4 4 0 M-2 -2 H2',
+  militaryBase: 'M-4 3 L0 -3 L4 3 M-2 3 L0 0 L2 3',
+  airbase: 'M0 -4 V4 M-4 1 L0 -1 L4 1 M-2 4 L0 3 L2 4',
+  radar: 'M-4 -1 A5 5 0 0 1 4 -1 M-2 1 A2 2 0 0 1 2 1 M0 3 V4',
+  silo: 'M-2 3 V0 L0 -4 L2 0 V3 Z M0 4 V5',
+  sam: 'M-4 0 H4 M0 -4 V4 M0 -3 A3 3 0 1 1 0 3 A3 3 0 1 1 0 -3',
+  coal: 'M-4 2 L-2 -3 L2 -4 L4 0 L2 4 H-2 Z M-1 1 L2 -1',
+  oil: 'M0 -4 Q4 0 3 2 Q0 6 -3 2 Q-4 0 0 -4 Z',
+  gold: 'M-4 3 L-2 -2 H2 L4 3 Z M-2 1 H2',
+  mine: 'M-3 -1 H3 V3 H-3 Z M0 -1 V-4',
+};
+const COOLDOWN_SITES = new Set(['sam', 'silo', 'airbase']);
 
 const MINIMAP_REFRESH_MS = 300;
 const MINIMAP_WIDTH = 160;
@@ -633,7 +662,8 @@ export class MapRenderer {
     }
 
     // 6. Warstwa historycznych lokacji mapy + stref ochronnych (w COUNTDOWN) + obiekty 2.5D
-    this.drawCapitalsLayer(
+    const tactical = Boolean(simulation?.active && detail < 2);
+    if (!tactical) this.drawCapitalsLayer(
       ctx,
       mapData,
       camera,
@@ -649,14 +679,24 @@ export class MapRenderer {
     let hoveredResource = null;
     // 7. Budynki wszystkich frakcji (Miasta, Duże Miasta, Forty, Fabryki, Porty, założone Stolice) + ostrzał obronny
     if (simulation && simulation.active) {
-      this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, buildingBounds, detail);
+      if (tactical) this.drawTacticalStructures(ctx, simulation, camera, buildingBounds);
+      else this.drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, buildingBounds, detail);
       if (detail === 2) this.drawCombatTracersLayer(ctx, simulation, camera, viewBounds);
       this.drawAlliedBadgesLayer(ctx, simulation, camera, viewBounds);
       this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
       const resourcePointer = options.placementMode && options.placementMode !== 'none' ? null : options.pointerScreen;
-      hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, detail ? buildingBounds : viewBounds, animTimeSec, resourcePointer, detail);
+      if (tactical && resourcePointer) {
+        const marker = this.getTacticalStructureAt(resourcePointer.x, resourcePointer.y, simulation, camera);
+        if (marker && RESOURCE_MODELS[marker.kind]) {
+          hoveredResource = { cx: marker.cx, cy: marker.cy, u: 1, type: marker.kind, deposit: marker.site,
+            model: RESOURCE_MODELS[marker.kind], color: marker.owner?.colorHex ?? NEUTRAL_RESOURCE_COLOR };
+        }
+      } else if (!tactical) {
+        hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, buildingBounds, animTimeSec, resourcePointer, detail);
+      }
+      this.drawMapReactions(ctx, simulation, camera, viewBounds);
       this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds, detail === 0);
-      if (detail > 0) this.drawMinesLayer(ctx, simulation, camera, viewBounds);
+      if (!tactical) this.drawMinesLayer(ctx, simulation, camera, viewBounds);
       this.drawMissilesLayer(ctx, simulation, camera, viewBounds);
       this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds, detail < 2);
       if (options.placementMode === 'missile' && options.missileAim) {
@@ -1708,6 +1748,166 @@ export class MapRenderer {
   /**
    * Renderuje wszystkie Miasta, Forty, Fabryki, założone Stolice Nacji (niehistoryczne) oraz Stolicę Gracza.
    */
+  getTacticalStructureAt(screenX, screenY, simulation, camera) {
+    if (this.getMapDetailLevel(camera) === 2 || this.tacticalSimulation !== simulation || !this.tacticalOrigin) return null;
+    const { x, y } = this.tacticalOrigin;
+    const origin = camera.worldToScreen(0, 0);
+    if (this.tacticalZoom !== camera.zoom || Math.abs(origin.x - x) > 1 || Math.abs(origin.y - y) > 1) return null;
+    const col = Math.floor((screenX - x) / TACTICAL_CELL);
+    const row = Math.floor((screenY - y) / TACTICAL_CELL);
+    const marker = this.tacticalCells.get(`${col},${row}`);
+    return marker && Math.abs(screenX - marker.cx) <= 11 && Math.abs(screenY - marker.cy) <= 11 ? marker : null;
+  }
+
+  drawTacticalStructures(ctx, simulation, camera, viewBounds) {
+    ctx.save();
+    try {
+      this.tacticalPaths ??= new Map(Object.entries(TACTICAL_SYMBOLS).map(([kind, svg]) => [kind, new Path2D(svg)]));
+      this.tacticalCells ??= new Map();
+      const cells = this.tacticalCells;
+      cells.clear();
+      this.tacticalSimulation = simulation;
+      const origin = camera.worldToScreen(0, 0);
+      this.tacticalOrigin = origin;
+      this.tacticalZoom = camera.zoom;
+      const capitalTiles = new Set();
+      const add = (site, kind, owner) => {
+        if (!site || !inViewport(viewBounds, site.x, site.y)) return;
+        const idx = site.y * simulation.width + site.x;
+        if (kind === 'capital' || kind === 'grandCity') {
+          if (capitalTiles.has(idx)) return;
+          capitalTiles.add(idx);
+        }
+        const pos = camera.worldToScreen(site.x + 0.5, site.y + 0.5);
+        const col = Math.floor((pos.x - origin.x) / TACTICAL_CELL);
+        const row = Math.floor((pos.y - origin.y) / TACTICAL_CELL);
+        const key = `${col},${row}`;
+        const old = cells.get(key);
+        const priority = TACTICAL_PRIORITIES[kind] ?? 1;
+        if (old && old.priority >= priority) {
+          old.count += 1;
+          return;
+        }
+        cells.set(key, { site, kind, owner, priority, count: (old?.count ?? 0) + 1,
+          cx: Math.round(origin.x + (col + 0.5) * TACTICAL_CELL),
+          cy: Math.round(origin.y + (row + 0.5) * TACTICAL_CELL) });
+      };
+
+      for (const faction of simulation.factions.values()) {
+        if (!faction.tileCount) continue;
+        add(faction.capital, 'capital', faction);
+        add(faction.historicalCap, 'capital', faction);
+        for (const [field, kind] of TACTICAL_FIELDS) {
+          for (const site of faction[field]) add(site, site.isGrandCity ? 'grandCity' : kind, faction);
+        }
+      }
+      for (const landmark of simulation.mapData.capitals ?? []) {
+        if (!simulation.destroyedLandmarkIds.has(landmark.id)) {
+          add(landmark, 'capital', simulation.getFactionAt(landmark.x, landmark.y));
+        }
+      }
+      for (const deposit of simulation.resourceDeposits) {
+        add(deposit, deposit.type, simulation.getFactionAt(deposit.x, deposit.y));
+      }
+      for (const [idx, ownerId] of simulation.mines) {
+        const x = idx % simulation.width;
+        const y = Math.floor(idx / simulation.width);
+        if (inViewport(viewBounds, x, y) && (ownerId === PLAYER_ID || simulation.isEnemyMineRevealed(PLAYER_ID, idx))) {
+          add({ x, y }, 'mine', simulation.factions.get(ownerId));
+        }
+      }
+
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.font = '700 8px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const { cx, cy, site, kind, owner, count } of cells.values()) {
+        ctx.beginPath();
+        ctx.roundRect(cx - 7, cy - 7, 14, 14, 3.5);
+        ctx.fillStyle = '#14232a';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = owner?.colorHex ?? '#a9bec6';
+        ctx.stroke();
+        const symbol = this.tacticalPaths.get(kind);
+        if (symbol) {
+          ctx.translate(cx, cy);
+          ctx.strokeStyle = '#f2f7f5';
+          ctx.lineWidth = 1.15;
+          ctx.stroke(symbol);
+          ctx.translate(-cx, -cy);
+        }
+        if (owner && COOLDOWN_SITES.has(kind)) this.drawStructureCooldown(ctx, simulation, owner, site, kind, cx, cy, 10.1);
+        if (count > 1) {
+          ctx.fillStyle = '#14232a';
+          ctx.fillRect(cx + 2, cy - 11, 12, 8);
+          ctx.fillStyle = '#fff4d8';
+          ctx.fillText(count > 9 ? '9+' : String(count), cx + 8, cy - 7);
+        }
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować ikon taktycznych.', error);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawStructureCooldown(ctx, simulation, faction, site, kind, x, y, radius) {
+    const { until, duration } = simulation.getStructureCooldown(faction, kind, site);
+    const wait = Math.max(0, until - simulation.elapsedSeconds);
+    const charge = 1 - Math.min(1, wait / duration);
+    const start = -Math.PI / 2;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = '#14232a';
+    ctx.stroke();
+    if (charge <= 0) return;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, start, start + charge * Math.PI * 2);
+    ctx.strokeStyle = wait > 0 ? '#fbbf67' : '#81eac1';
+    ctx.stroke();
+  }
+
+  drawMapReactions(ctx, simulation, camera, viewBounds) {
+    ctx.save();
+    try {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const faction of simulation.factions.values()) {
+        const signal = faction.mapReaction;
+        if (!signal || signal.expiresTick <= simulation.simTickCount || !faction.tileCount ||
+            (signal.recipientId !== null && signal.recipientId !== PLAYER_ID && faction.id !== PLAYER_ID)) continue;
+        const point = simulation.getFactionLabelPosition(faction);
+        if (!point || !inViewport(viewBounds, point.x, point.y)) continue;
+        const target = simulation.factions.get(signal.targetId);
+        const label = signal.kind === 'attack' ?
+          (target ? `Zaatakujmy ${this.playerNameOverrides?.get(target.id) ?? target.name}!` : 'Zaatakujmy!') :
+          MAP_EMOTES[signal.kind] ?? MAP_REACTION_LABELS[signal.kind];
+        if (!label) continue;
+        const { x, y } = camera.worldToScreen(point.x, point.y);
+        ctx.font = Object.hasOwn(MAP_EMOTES, signal.kind) ? '18px system-ui' : '700 11px Outfit, sans-serif';
+        const width = Math.min(158, ctx.measureText(label).width + 16);
+        const top = Math.max(2, y - 59);
+        ctx.globalAlpha = Math.min(1, (signal.expiresTick - simulation.simTickCount) / 12);
+        ctx.beginPath();
+        ctx.roundRect(x - width / 2, top, width, 25, 8);
+        ctx.fillStyle = '#122733';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = faction.colorHex ?? '#a9bec6';
+        ctx.stroke();
+        ctx.fillStyle = '#fff';
+        ctx.fillText(label, x, top + 13, width - 9);
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować reakcji na mapie.', error);
+    } finally {
+      ctx.restore();
+    }
+  }
+
   drawFactionBuildingsLayer(ctx, simulation, camera, animTimeSec, viewBounds, detail) {
     const unit = this.getCapitalPixelUnit(camera);
     const inView = (x, y) =>
@@ -1781,6 +1981,7 @@ export class MapRenderer {
         if (!inView(base.x, base.y)) continue;
         const pos = camera.worldToScreen(base.x, base.y);
         drawAirbase25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, faction.colorHex, animTimeSec);
+        this.drawStructureCooldown(ctx, simulation, faction, base, 'airbase', pos.x, pos.y, Math.max(11, unit * 7));
       }
 
       for (const radar of faction.radars) {
@@ -1793,6 +1994,7 @@ export class MapRenderer {
         if (!inView(site.x, site.y)) continue;
         const pos = camera.worldToScreen(site.x, site.y);
         drawStrategicSite25D(ctx, Math.round(pos.x), Math.round(pos.y), unit, site.type, faction.colorHex);
+        this.drawStructureCooldown(ctx, simulation, faction, site, site.type, pos.x, pos.y, Math.max(10, unit * 6));
       }
 
       for (const farm of faction.farms) {
@@ -1956,7 +2158,7 @@ export class MapRenderer {
         !isPlayer && (isNation || faction.type === 'player') && simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds);
       const isTraitor = simulation.diplomacy.isTraitor(faction.id, simulation.elapsedSeconds);
       const name = this.playerNameOverrides?.get(faction.id) ?? faction.name;
-      const nameText = isTraitor ? `⚠ ${name}` : name;
+      const nameText = isTraitor ? `☠ ${name}` : name;
       const troopText = formatTroops(faction.soldiers);
 
       // Lekkie, dynamiczne skalowanie czcionki z wielkością terytorium i przybliżeniem (bez ciężkich ramek)

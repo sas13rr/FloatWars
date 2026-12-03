@@ -9,6 +9,7 @@ import {
   getCapitalRange,
   getMapConfigById,
   LEGACY_LARGE_WORLD_SIZE,
+  RES_INCOME,
   TERRAIN,
 } from './mapsConfig.js';
 import { formatCapitalsCountPl } from './geoMath.js';
@@ -3733,6 +3734,10 @@ class FloatWarsApp {
   }
 
   findOwnRegularCityAtScreen(screenX, screenY) {
+    if (this.renderer.getMapDetailLevel(this.camera) < 2) {
+      const marker = this.renderer.getTacticalStructureAt(screenX, screenY, this.simulation, this.camera);
+      return marker?.kind === 'city' && marker.owner?.id === PLAYER_ID ? marker.site : null;
+    }
     const player = this.simulation.getPlayerFaction();
     if (!player || !player.cities || player.cities.length === 0) return null;
     const unit = this.renderer.getCapitalPixelUnit(this.camera);
@@ -3833,6 +3838,10 @@ class FloatWarsApp {
   }
 
   findOwnFarmAtScreen(screenX, screenY) {
+    if (this.renderer.getMapDetailLevel(this.camera) < 2) {
+      const marker = this.renderer.getTacticalStructureAt(screenX, screenY, this.simulation, this.camera);
+      return marker?.kind === 'farm' && marker.owner?.id === PLAYER_ID ? marker.site : null;
+    }
     const player = this.simulation.getPlayerFaction();
     if (!player?.farms.length) return null;
     const unit = this.renderer.getCapitalPixelUnit(this.camera);
@@ -3853,6 +3862,13 @@ class FloatWarsApp {
     const sim = this.simulation;
     const player = sim.getPlayerFaction();
     let silo = null;
+    if (this.renderer.getMapDetailLevel(this.camera) < 2) {
+      const marker = this.renderer.getTacticalStructureAt(screenX, screenY, sim, this.camera);
+      if (marker?.kind !== 'silo' || marker.owner?.id !== PLAYER_ID) return false;
+      const rect = this.canvas.getBoundingClientRect();
+      this.hud.openMissileOrders(marker.site.id, rect.left + screenX, rect.top + screenY, sim);
+      return true;
+    }
     let distanceSq = Math.max(12, this.renderer.getCapitalPixelUnit(this.camera) * 7) ** 2;
     for (const site of player?.silos ?? []) {
       if (sim.getFactionAt(site.x, site.y)?.id !== PLAYER_ID) continue;
@@ -3871,7 +3887,10 @@ class FloatWarsApp {
   openSiteAtScreen(screenX, screenY) {
     try {
       const sim = this.simulation;
-      let site = this.renderer.findResourceAtScreen(sim, this.camera, screenX, screenY);
+      const detail = this.renderer.getMapDetailLevel(this.camera);
+      const marker = this.renderer.getTacticalStructureAt(screenX, screenY, sim, this.camera);
+      let site = detail === 2 ? this.renderer.findResourceAtScreen(sim, this.camera, screenX, screenY)
+        : Object.hasOwn(RES_INCOME, marker?.kind) ? marker.site : null;
       let isCapital = false;
       if (!site) {
         let bestDistance = 18 * 18;
@@ -4047,6 +4066,14 @@ class FloatWarsApp {
   }
 
   findForeignCityAtScreen(screenX, screenY) {
+    if (this.renderer.getMapDetailLevel(this.camera) < 2) {
+      const marker = this.renderer.getTacticalStructureAt(screenX, screenY, this.simulation, this.camera);
+      if (marker?.owner?.id > 0 && marker.owner.id !== PLAYER_ID && ['city', 'grandCity', 'capital'].includes(marker.kind)) {
+        const { x, y, landmarkName, name } = marker.site;
+        return { x, y, faction: marker.owner, name: landmarkName ?? name };
+      }
+      return null;
+    }
     const unit = this.renderer.getCapitalPixelUnit(this.camera);
     const detail = this.renderer.getMapDetailLevel(this.camera);
     let distance = (detail === 0 ? 5 : Math.max(9, Math.min(18, unit * 6))) ** 2;
@@ -4082,7 +4109,8 @@ class FloatWarsApp {
     }
 
     const local = this.getCanvasLocalCoords(clientX, clientY);
-    const worldPos = this.camera.screenToWorld(local.x, local.y);
+    const marker = this.renderer.getTacticalStructureAt(local.x, local.y, this.simulation, this.camera);
+    const worldPos = marker?.site ?? this.camera.screenToWorld(local.x, local.y);
     const city = this.findForeignCityAtScreen(local.x, local.y);
     const faction = city?.faction ?? this.simulation.getFactionAt(worldPos.x, worldPos.y);
 
@@ -4952,6 +4980,8 @@ class FloatWarsApp {
         } else if (this.hud.isCityUpgradeOpen()) {
           e.preventDefault();
           this.hud.closeCityUpgradePopover();
+        } else if (this.hud.reactionPanel && !this.hud.reactionPanel.hidden) {
+          this.hud.setReactionPanelOpen(false);
         } else if (this.hud.isDiplomacyOpen()) {
           e.preventDefault();
           this.hud.closeDiplomacy();

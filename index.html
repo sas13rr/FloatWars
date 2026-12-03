@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.9.5</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.9.6</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -1010,6 +1010,24 @@
 
         <!-- Bottom-Right Minimap + Camera Controls (guaranteed non-clipping) -->
         <div class="hud-cluster hud-bottom-right">
+          <div id="hud-reactions" class="hud-reactions" hidden>
+            <button type="button" class="minimap-toggle-btn" id="hud-reaction-toggle" aria-label="Szybki czat i reakcje"
+              title="Szybki czat i reakcje" aria-expanded="false" aria-controls="hud-reaction-panel">💬</button>
+            <div id="hud-reaction-panel" class="hud-reaction-panel" role="dialog" aria-label="Szybki czat" hidden>
+              <div class="hud-emote-row" role="group" aria-label="Reakcje widoczne na mapie">
+                <button type="button" class="dip-qc-btn" data-map-emote="thumbs" aria-label="Kciuk w górę">👍</button>
+                <button type="button" class="dip-qc-btn" data-map-emote="cheer" aria-label="Świętowanie">🎉</button>
+                <button type="button" class="dip-qc-btn" data-map-emote="flag" aria-label="Chorągiew">🚩</button>
+                <button type="button" class="dip-qc-btn" data-map-emote="wave" aria-label="Machanie">👋</button>
+              </div>
+              <select id="hud-reaction-ally" aria-label="Odbiorca wiadomości"></select>
+              <div class="hud-reaction-commands" role="group" aria-label="Komendy dla sojusznika">
+                <button type="button" class="dip-qc-btn" data-map-command="help">Pomóż</button>
+                <button type="button" class="dip-qc-btn" data-map-command="attack">Zaatakujmy…</button>
+              </div>
+              <small id="hud-reaction-status" role="status" hidden></small>
+            </div>
+          </div>
           <div id="hud-minimap-wrap" class="hud-minimap-wrap" hidden>
             <button
               id="hud-minimap-toggle"
@@ -1351,10 +1369,11 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.5</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.5</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.6</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.6</span> — Co nowego?</h2>
         </div>
         <ul class="release-news-list">
+          <li><span class="release-news-icon" aria-hidden="true">🧭</span><div><strong>Widok taktyczny i patrole</strong><span>Przy oddaleniu zobaczysz ikony budynków, a na mapie pojawią się patrole okrętów, reakcje graczy, czaszka Zdrajcy i domykane kieszenie.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Celowanie rakietami i szybszy start</strong><span>PPM lub przytrzymanie otwiera rozkazy. Przed strzałem widać zasięg skażenia. Gracze startują z 2,5K wojska, a podboje i złoża dają więcej złota.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🛠</span><div><strong>Budynki i ulepszenia w osobnych zakładkach</strong><span>Gospodarstwo jest obok Miasta, a żołnierze graczy odnawiają się o 18% szybciej niż AI na poziomie Normalnym.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">💥</span><div><strong>Mocniejsze bomby i Gospodarstwa</strong><span>Wybuchy skalują się z mapą i zostawiają wypalony krater. Gospodarstwa szybciej odnawiają ludność i pokazują swój wkład w przyrost.</span></div></li>
@@ -1405,6 +1424,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.9.6</dt><dd>Ikony taktyczne, gotowość obiektów, patrole morskie, reakcje i domykanie okrążeń.</dd>
           <dt>Beta 1.9.5</dt><dd>Podgląd rakiet, pikselowe skażenie, przyspieszony start i wyższe nagrody za podboje.</dd>
           <dt>Beta 1.9.4</dt><dd>Wybuchy skalowane do mapy, Gospodarstwo obok Miasta, osobne karty budynków w Badaniach i +18% przyrostu żołnierzy graczy na poziomie Normalnym.</dd>
           <dt>Beta 1.9.3</dt><dd>Osobne głowice MIRV, automatyczna synchronizacja Online i +5% przyrostu żołnierzy graczy.</dd>
