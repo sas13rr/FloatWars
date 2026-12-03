@@ -2692,7 +2692,7 @@ body[data-state='running'] .hud-bottom-left {
 
 .tech-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   width: 100%;
   min-width: 0;
@@ -5353,3 +5353,7 @@ body.admin-page {
     grid-column: 2;
   }
 }
+
+#copy-lobby-link-btn { white-space: normal; }
+
+.room-code-box { flex-wrap: wrap; }

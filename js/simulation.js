@@ -29,7 +29,7 @@ import {
   normalizeGameSpeed,
   validateSpawnPoint,
 } from './lobbyManager.js';
-import { canUnlockTech, getTechModifiers } from './techTree.js';
+import { BUILDING_TECH, TECH_NODES_BY_ID, canUnlockTech, getTechModifiers } from './techTree.js';
 import { DiplomacyManager, isFactionTradeBlocked, TRAITOR_DURATION_SEC } from './diplomacy.js';
 import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
@@ -48,7 +48,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 181;
+export const ONLINE_SIMULATION_VERSION = 190;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -71,8 +71,8 @@ export const SIM_TICK_DT = 1 / SIM_TICK_RATE;
 const MATCH_PACE_MULT = 0.82;
 const ECONOMY_PACE_MULT = 0.88;
 const FARM_BASE_COST = 1600;
-const FARM_UPGRADE_COSTS = [2400, 3800];
-const FARM_TO_FACTORY_COST = 6500;
+const FARM_UPGRADE_COSTS = [3600, 5700];
+const FARM_TO_FACTORY_COST = 9800;
 const FARM_REGEN_BONUS = [0.04, 0.08, 0.14];
 const MINE_COST = 1500;
 const MINE_MAX_COST = 5000;
@@ -83,15 +83,16 @@ const RADAR_MAX_COST = 24000;
 const RADAR_LIMIT = 4;
 export const RADAR_RANGE = 60;
 const MAX_MINES_PER_FACTION = 20;
-export const MINE_BLAST_RADIUS = 3;
-const MINE_TROOP_LOSS_RATIO = 0.03;
-const MINE_FLASH_DURATION_SEC = 0.55;
+export const MINE_BLAST_RADIUS = 4;
+const MINE_TROOP_LOSS_RATIO = 0.12;
+const MINE_FLASH_DURATION_SEC = 0.85;
 const MILITARY_BASE_COST = 48000;
 const MILITARY_BASE_MAX_COST = 120000;
 const MILITARY_BASE_LIMIT = 3;
 export const MILITARY_BASE_MIN_DIST = 15;
 export const MILITARY_BASE_RADIUS = 40;
 const MILITARY_BASE_BONUS = 0.10;
+const MILITARY_BASE_REGEN_BONUS = 0.16;
 const MILITARY_BASE_MAX_STACK = 2;
 const AIRBASE_COST = 52000;
 const AIRBASE_MAX_COST = 120000;
@@ -109,8 +110,8 @@ export const PLANE_UPKEEP_PER_SEC = 10;
 const PLANE_SPEED = 55;
 const SILO_COST = 60000;
 const SILO_COOLDOWN_SEC = 10;
-const SAM_COST = 95000;
-const SAM_COST_CAP = 190000;
+const SAM_COST = 175000;
+const SAM_COST_CAP = 350000;
 export const SAM_RANGE = 70;
 const SAM_COOLDOWN_SEC = 10;
 const SAM_HIT_CHANCE = 0.80;
@@ -118,6 +119,18 @@ const SAM_MIRV_HIT_CHANCE = 0.50;
 export const NUKE_COSTS = Object.freeze({ atom: 85000, hydro: 290000, mirv: 950000 });
 const NUKE_RADIUS = { atom: 18, hydro: 45, mirv: 14 };
 export const NUKE_NAMES = { atom: 'Atomowa', hydro: 'Wodorowa', mirv: 'MIRV' };
+const FALLOUT_SECONDS = { atom: 32, hydro: 55, mirv: 40 };
+const FALLOUT_REFRESH_TICKS = 10;
+const FALLOUT_INCOME_PENALTY = 0.6;
+const FALLOUT_REGEN_PENALTY = 0.7;
+const FALLOUT_TROOP_LOSS_PER_SEC = 0.028;
+const MINE_FRONT_DELAY_SEC = 2.5;
+const BASE_ATTACK_BONUS = 0.015;
+const AIR_ASSAULT_SPEED = 145;
+const AIR_ASSAULT_COOLDOWN_SEC = 12;
+const AIR_SUPPORT_DAMAGE_CAP = 1400;
+const PORT_INCOME_PER_SEC = 7;
+
 const MISSILE_SPEED = 70;
 const INTERCEPT_FLIGHT_SEC = 0.45;
 const MISSILE_FLASH_SEC = 0.8;
@@ -211,7 +224,7 @@ const GOLD_FORMAT_UNITS = [
 export const CITY_POP_BONUS = 2400;
 export const GRAND_CITY_POP_MULT = 2.75;
 export const GRAND_CITY_PASSIVE_GOLD = 9.0;
-export const GRAND_CITY_UPGRADE_COST = 5500;
+export const GRAND_CITY_UPGRADE_COST = 8500;
 export const GRAND_CITY_LAND_PCT_STEP = 5.5;
 export const FORT_BASE_RADIUS = 22;
 export const FACTORY_GOLD_STEP = 0.05;
@@ -253,7 +266,7 @@ export const BUILDING_TILE_LIMIT_STEP = Object.freeze({
 });
 
 // Wysokie, wspólne wymagania na Stolicę dla Gracza i wszystkich Nacji AI (Cegła 5.5: 9000 zł)
-export const CAPITAL_REQ_GOLD = 9000;
+export const CAPITAL_REQ_GOLD = 15000;
 export const CAPITAL_REQ_MIN_CITIES = 2;
 export const CAPITAL_POP_MULT = 1.25;
 export const CAPITAL_GROWTH_MULT = 1.2;
@@ -453,12 +466,17 @@ export function simulateEconomyBalance(config, seed = 123) {
         claimed += 1;
       }
       if (second % 5 === 0) {
+        build('city', stage.cities);
+        for (const tech of ['eco_1', 'eco_2']) {
+          if (!player.techs.has(tech)) sim.unlockTechForFaction(player.id, tech);
+        }
         if (stage.military) {
-          if (!player.techs.has('militarization')) sim.unlockTechForFaction(player.id, 'militarization');
+          for (const tech of ['radar_network', 'militarization', 'aviation']) {
+            if (!player.techs.has(tech)) sim.unlockTechForFaction(player.id, tech);
+          }
           build('militaryBase', 1);
           if (player.militaryBases.length > 0) build('airbase', 1);
         }
-        build('city', stage.cities);
         if (sim.canFactionFoundCapital(player)) {
           const spot = sim.findInteriorSpotForFaction(player, 14, 'capital');
           if (spot) sim.foundCapitalForFaction(player.id, spot.x, spot.y);
@@ -647,6 +665,9 @@ export class GameSimulation {
     this.attacks = [];
     this.airPatrols = [];
     this.airTradeFlights = [];
+    this.airMissions = [];
+    this.falloutZones = [];
+    this.falloutExposure = new Map();
     this.missiles = [];
     this.missileFlashes = [];
     this.nextMissileId = 1;
@@ -823,6 +844,9 @@ export class GameSimulation {
     this.attacks = [];
     this.airPatrols = [];
     this.airTradeFlights = [];
+    this.airMissions = [];
+    this.falloutZones = [];
+    this.falloutExposure = new Map();
     this.missiles = [];
     this.missileFlashes = [];
     this.nextMissileId = 1;
@@ -2332,6 +2356,7 @@ export class GameSimulation {
   canFactionFoundCapital(faction) {
     if (!faction || faction.capital) return false;
     return (
+      faction.techs.has(BUILDING_TECH.capital) &&
       faction.tileCount >= this.capitalReqTiles &&
       faction.gold >= CAPITAL_REQ_GOLD &&
       faction.cities.length >= CAPITAL_REQ_MIN_CITIES
@@ -2345,11 +2370,7 @@ export class GameSimulation {
     const cities = player ? player.cities.length : 0;
     const founded = Boolean(player && player.capital);
     const reqTiles = this.capitalReqTiles;
-    const canFound =
-      !founded &&
-      tiles >= reqTiles &&
-      gold >= CAPITAL_REQ_GOLD &&
-      cities >= CAPITAL_REQ_MIN_CITIES;
+    const canFound = this.canFactionFoundCapital(player);
 
     return {
       founded,
@@ -2474,7 +2495,10 @@ export class GameSimulation {
     if (!faction || faction.tileCount <= 0) return { ok: false, reason: 'no-faction' };
     const city = faction.cities.find((c) => c.id === cityId);
     if (!city) return { ok: false, reason: 'not-found' };
+    if (this.isFalloutAt(city.x, city.y)) return { ok: false, reason: 'fallout', message: 'Teren skażony' };
     if (city.isGrandCity) return { ok: false, reason: 'already-upgraded' };
+    const techLock = this.getBuildingTechLock(faction, 'capital');
+    if (techLock) return { ok: false, reason: 'tech-locked', message: techLock };
 
     const used = this.countUpgradedGrandCities(faction);
     const limit = this.getUpgradedGrandCityLimit(faction);
@@ -2642,6 +2666,7 @@ export class GameSimulation {
 
     // Przy równym zapełnieniu obu grup ich przyrosty sumują się do tempa całej populacji.
     const season = this.season;
+    const falloutShare = Math.min(1, (this.falloutExposure.get(faction.id) ?? 0) / Math.max(1, faction.tileCount));
     faction.soldierGrowthPerSec = 0;
     faction.growthPerSec = 0;
     if (faction.soldiers + faction.workers < faction.maxPop) {
@@ -2650,7 +2675,7 @@ export class GameSimulation {
         if (this.ownerGrid[farm.y * this.width + farm.x] === faction.id) farmBonus += FARM_REGEN_BONUS[farm.level - 1];
       }
       const growthMult = MATCH_PACE_MULT * mods.regenMult * (1 + cityBonuses.regenPct) * aiGrowthMult *
-        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + farmBonus);
+        (season?.regen ?? 1) * (1 + this.getMilitaryBaseRegenBonus(faction)) * (1 + farmBonus) * (1 - falloutShare * FALLOUT_REGEN_PENALTY);
       const soldierGrowthMult = growthMult * (faction.type === 'player' ? HUMAN_SOLDIER_GROWTH_MULT : 1);
       faction.soldierGrowthPerSec = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, hasCap, soldierGrowthMult);
       faction.growthPerSec = faction.soldierGrowthPerSec +
@@ -2675,7 +2700,10 @@ export class GameSimulation {
           totalGrandCities,
           season
         );
-    faction.goldPerSec = (depositIncome * (season?.taxIncome ?? 1) + factionIncome) * ECONOMY_PACE_MULT;
+    let portIncome = 0;
+    for (const port of faction.ports) if (this.ownerGrid[port.y * this.width + port.x] === faction.id) portIncome += PORT_INCOME_PER_SEC;
+    faction.goldPerSec = (depositIncome * (season?.taxIncome ?? 1) + factionIncome + portIncome) *
+      ECONOMY_PACE_MULT * (1 - falloutShare * FALLOUT_INCOME_PENALTY);
     faction.troops = faction.soldiers;
   }
 
@@ -3000,22 +3028,36 @@ export class GameSimulation {
     }
   }
 
+  recordAllianceGift(sender, target, amount, unit) {
+    const relation = this.diplomacy.ensureRelation(sender.id, target.id);
+    const scale = unit === 'gold' ? 350 : 65;
+    const boost = Math.min(65, Math.round(7 + 4 * Math.sqrt(amount / scale) + 10 * amount / (amount + scale)));
+    relation.giftTrust = Math.min(48, (relation.giftTrust ?? 0) + Math.round(boost * 0.65));
+    relation.lastGiftAt = this.elapsedSeconds;
+    this.diplomacy.adjustAttitude(sender.id, target.id, boost);
+    if (relation.status === 'war' && relation.attitude >= 15) relation.status = 'neutral';
+    return boost;
+  }
+
+  getTroopGiftAmount(sender, target, fraction) {
+    if (!sender || !target || !Number.isFinite(fraction) || fraction <= 0) return 0;
+    const requested = Math.floor(sender.soldiers * Math.max(0.1, Math.min(1, fraction)));
+    return Math.max(0, Math.min(requested, Math.floor(target.maxSoldiers * 1.15 - target.soldiers)));
+  }
+
   sendTroopsToNation(targetId, percent) {
     const player = this.getPlayerFaction();
     const target = this.factions.get(targetId);
     if (!this.canUseDiplomacyWith(targetId)) {
       return { ok: false, message: 'Nieprawidłowy odbiorca' };
     }
-    const pct = Math.max(0.1, Math.min(1.0, Number(percent) || 0.25));
-    const requested = Math.floor(player.soldiers * pct);
-    const amount = target.type === 'player'
-      ? Math.min(requested, Math.floor(target.maxSoldiers * 1.15 - target.soldiers)) : requested;
+    const amount = this.getTroopGiftAmount(player, target, percent);
     if (amount < 25) {
-      return { ok: false, message: 'Za mało żołnierzy do wysłania' };
+      return { ok: false, message: 'Za mało żołnierzy lub brak miejsca w armii odbiorcy' };
     }
 
     player.soldiers = Math.max(0, player.soldiers - amount);
-    target.soldiers = Math.min(target.maxSoldiers * 1.15, target.soldiers + amount);
+    target.soldiers += amount;
     this.recomputeFactionStats(player);
     this.recomputeFactionStats(target);
 
@@ -3024,12 +3066,7 @@ export class GameSimulation {
       return { ok: true, amount };
     }
 
-    const attitudeBoost = Math.round(10 + pct * 22);
-    this.diplomacy.adjustAttitude(PLAYER_ID, targetId, attitudeBoost);
-    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
-    if (rel.status === 'war' && rel.attitude >= 15) {
-      rel.status = 'neutral';
-    }
+    const attitudeBoost = this.recordAllianceGift(player, target, amount, 'troops');
 
     this.pushEvent(
       `Wysłano ${formatTroops(amount)} żołnierzy do ${target.name} (+${attitudeBoost} relacji).`,
@@ -3044,6 +3081,7 @@ export class GameSimulation {
     if (!this.canUseDiplomacyWith(targetId)) {
       return { ok: false, message: 'Nieprawidłowy odbiorca' };
     }
+    if (!Number.isFinite(percent) || percent <= 0) return { ok: false, message: 'Wybierz kwotę do wysłania' };
     const pct = Math.max(0.1, Math.min(1.0, Number(percent) || 0.25));
     const amount = Math.floor(player.gold * pct);
     if (amount < 20) {
@@ -3058,12 +3096,7 @@ export class GameSimulation {
       return { ok: true, amount };
     }
 
-    const attitudeBoost = Math.round(14 + pct * 30);
-    this.diplomacy.adjustAttitude(PLAYER_ID, targetId, attitudeBoost);
-    const rel = this.diplomacy.getRelation(PLAYER_ID, targetId);
-    if (rel.status === 'war' && rel.attitude >= 10) {
-      rel.status = 'neutral';
-    }
+    const attitudeBoost = this.recordAllianceGift(player, target, amount, 'gold');
 
     this.pushEvent(
       `Przekazano ${formatGold(amount)} złota do ${target.name} (+${attitudeBoost} relacji).`,
@@ -3201,7 +3234,8 @@ export class GameSimulation {
 
         const atkMods = getTechModifiers(attacker.techs);
         const incMods = getTechModifiers(targetFaction?.techs);
-        const powerRatio = atkMods.attackPowerMult / Math.max(0.5, incMods.attackPowerMult);
+        const powerRatio = (atkMods.attackPowerMult * this.getMilitaryBaseAttackMultiplier(attacker)) /
+          Math.max(0.5, incMods.attackPowerMult * this.getMilitaryBaseAttackMultiplier(targetFaction));
 
         const dmgToIncoming = Math.min(incoming.troopsRemaining, troopsToSend * powerRatio);
         const costToAttacker = Math.min(troopsToSend, incoming.troopsRemaining / powerRatio);
@@ -3276,6 +3310,7 @@ export class GameSimulation {
         }
 
         if (targetFaction) this.stopHostileTrade();
+        this.launchAirSupport(attacker, targetFaction, gx, gy);
 
         if (attackerId === PLAYER_ID) {
           this.stats.attacksLaunched = (this.stats.attacksLaunched || 0) + 1;
@@ -3331,6 +3366,7 @@ export class GameSimulation {
         }
       }
 
+      this.launchAirSupport(attacker, targetFaction, gx, gy);
       return { ok: true, clashed, incomingWiped, reinforced: true, attack: existingAttack };
     }
 
@@ -3393,6 +3429,7 @@ export class GameSimulation {
 
     this.attacks.push(attack);
     if (targetFaction) this.stopHostileTrade();
+    this.launchAirSupport(attacker, targetFaction, gx, gy);
     return { ok: true, clashed, incomingWiped, reinforced: false, attack };
   }
 
@@ -3644,7 +3681,7 @@ export class GameSimulation {
             const defDensity = def.soldiers / Math.max(40, def.tileCount);
             pixelCost = Math.max(
               2.5,
-              ((3.2 + defDensity * 1.1) * fortMult * traitorMult) / atkMods.attackPowerMult
+              ((3.2 + defDensity * 1.1) * fortMult * traitorMult) / (atkMods.attackPowerMult * this.getMilitaryBaseAttackMultiplier(attacker))
             );
             const defLoss = Math.min(def.soldiers, Math.max(1.2, defDensity * 0.85));
             def.soldiers = Math.max(0, def.soldiers - defLoss);
@@ -3676,7 +3713,7 @@ export class GameSimulation {
     }
 
     if (attacker.id === PLAYER_ID && beachheadClaimed > 0) {
-      this.pushEvent(`⚓ Desant wylądował — utworzono przyczółek (${transport.targetLabel})!`, 'city');
+      this.pushEvent(`${transport.airborne ? '✈ Desant powietrzny' : '⚓ Desant morski'} wylądował — utworzono przyczółek (${transport.targetLabel})!`, 'city');
     }
 
     // 2. Przekształć pozostałe wojska transportu w aktywną falę ataku lądowego od przyczółka
@@ -3778,15 +3815,21 @@ export class GameSimulation {
 
   getMilitaryBaseUnlocks(faction) {
     const hasBase = this.getActiveMilitaryBases(faction).length > 0;
-    return { canBuildAirfield: hasBase, canBuildDefenseShips: hasBase };
+    return { canBuildAirfield: hasBase && !this.getBuildingTechLock(faction, 'airbase'), canBuildDefenseShips: hasBase && faction.techs.has('militarization') };
+  }
+
+  getBuildingTechLock(faction, type) {
+    const tech = Object.hasOwn(BUILDING_TECH, type) ? BUILDING_TECH[type] : null;
+    return tech && !faction.techs.has(tech) ? `Zbadaj „${TECH_NODES_BY_ID[tech].name}” [T]` : null;
   }
 
   getStrategicBuildingLock(faction, type) {
-    if (this.getActiveMilitaryBases(faction).length === 0) return 'Wymagana Baza wojskowa';
-    const mods = getTechModifiers(faction.techs);
-    if (type === 'silo' && !mods.canBuildSilo) return 'Wymagany „Program rakietowy”';
-    if (type === 'sam' && !mods.canBuildSam) return 'Wymagana „Obrona przeciwlotnicza”';
-    return null;
+    return this.getBuildingTechLock(faction, type) ??
+      (this.getActiveMilitaryBases(faction).length === 0 ? 'Wymagana Baza wojskowa' : null);
+  }
+
+  getMilitaryBaseAttackMultiplier(faction) {
+    return faction?.militaryBases.length ? 1 + this.getActiveMilitaryBases(faction).length * BASE_ATTACK_BONUS : 1;
   }
 
   getMissileLaunchInfo(factionId, siloId, type) {
@@ -3794,6 +3837,7 @@ export class GameSimulation {
       return { ok: false, message: 'Nie można odpalić rakiety' };
     }
     const faction = this.factions.get(factionId);
+    if (!faction?.techs.has('missile_silos')) return { ok: false, message: 'Zbadaj „Program rakietowy” [T]' };
     const silo = faction?.silos.find((site) => site.id === siloId);
     if (!silo || this.getFactionAt(silo.x, silo.y)?.id !== factionId) return { ok: false, message: 'Brak aktywnego Silosu' };
     const cooldown = Math.max(0, Math.ceil(silo.readyAt - this.elapsedSeconds));
@@ -3871,6 +3915,8 @@ export class GameSimulation {
       for (const faction of this.factions.values()) {
         if (faction.id === missile.ownerId || faction.tileCount <= 0 || !faction.samSites.length ||
             this.diplomacy.isAllied(missile.ownerId, faction.id, now)) continue;
+        if (faction.id !== missile.targetOwnerId && !this.diplomacy.isAllied(faction.id, missile.targetOwnerId, now) &&
+            this.diplomacy.getRelation(faction.id, missile.ownerId).status !== 'war') continue;
         for (const site of faction.samSites) {
           if (now < site.readyAt || (position.x - site.x) ** 2 + (position.y - site.y) ** 2 > SAM_RANGE ** 2 ||
               this.getFactionAt(site.x, site.y)?.id !== faction.id ||
@@ -3886,6 +3932,9 @@ export class GameSimulation {
 
   resolveMissileImpact(missile) {
     const radius = NUKE_RADIUS[missile.type];
+    this.falloutZones.push({ x: missile.x, y: missile.y, radius,
+      expiresTick: this.simTickCount + FALLOUT_SECONDS[missile.type] * SIM_TICK_RATE });
+    this.refreshFalloutExposure();
     const inside = (x, y) => (x - missile.x) ** 2 + (y - missile.y) ** 2 <= radius ** 2;
     const hostile = new Set();
     for (const faction of this.factions.values()) {
@@ -3927,6 +3976,131 @@ export class GameSimulation {
     this.airPatrols = this.airPatrols.filter((plane) => !hostile.has(plane.ownerId) || !inside(plane.x, plane.y));
     if (missile.ownerId === PLAYER_ID || missile.targetOwnerId === PLAYER_ID || hitTiles.has(PLAYER_ID)) {
       this.pushEvent(`Uderzenie rakiety · ${NUKE_NAMES[missile.type]}.`, 'warning');
+    }
+  }
+
+  isFalloutAt(x, y) {
+    return this.falloutZones.some((zone) => this.simTickCount < zone.expiresTick &&
+      (zone.x - x) ** 2 + (zone.y - y) ** 2 <= zone.radius ** 2);
+  }
+
+  refreshFalloutExposure() {
+    this.falloutExposure.clear();
+    if (!this.falloutZones.length) return;
+    const visited = new Set();
+    for (const zone of this.falloutZones) {
+      for (let y = Math.max(0, zone.y - zone.radius); y <= Math.min(this.height - 1, zone.y + zone.radius); y += 1) {
+        for (let x = Math.max(0, zone.x - zone.radius); x <= Math.min(this.width - 1, zone.x + zone.radius); x += 1) {
+          if ((x - zone.x) ** 2 + (y - zone.y) ** 2 > zone.radius ** 2) continue;
+          const idx = y * this.width + x;
+          const owner = this.ownerGrid[idx];
+          if (!owner || visited.has(idx)) continue;
+          visited.add(idx);
+          this.falloutExposure.set(owner, (this.falloutExposure.get(owner) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  stepFallout(tickDt) {
+    if (!this.falloutZones.length) return;
+    let expired = false;
+    for (let i = this.falloutZones.length - 1; i >= 0; i -= 1) {
+      if (this.falloutZones[i].expiresTick > this.simTickCount) continue;
+      this.falloutZones.splice(i, 1);
+      expired = true;
+    }
+    if (expired || this.simTickCount % FALLOUT_REFRESH_TICKS === 0) this.refreshFalloutExposure();
+    for (const [id, count] of this.falloutExposure) {
+      const faction = this.factions.get(id);
+      if (!faction?.tileCount) continue;
+      const share = Math.min(1, count / faction.tileCount);
+      faction.soldiers *= Math.max(0, 1 - share * FALLOUT_TROOP_LOSS_PER_SEC * tickDt);
+    }
+    for (const attack of this.attacks) {
+      const center = this.getAttackFrontCenter(attack);
+      if (this.isFalloutAt(center.x, center.y)) attack.troopsRemaining *= 1 - FALLOUT_TROOP_LOSS_PER_SEC * tickDt;
+    }
+  }
+
+  getAirAssaultBase(faction, x, y) {
+    let best = null;
+    let bestDistance = Infinity;
+    for (const base of faction.airbases) {
+      if ((base.nextMissionAt ?? 0) > this.elapsedSeconds || this.getFactionAt(base.x, base.y)?.id !== faction.id ||
+          this.airMissions.some((mission) => mission.airbaseId === base.id)) continue;
+      const distance = (base.x - x) ** 2 + (base.y - y) ** 2;
+      if (distance < bestDistance) {
+        best = base;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  launchAirAssault(factionId, gridX, gridY, kind, fraction = 0) {
+    try {
+      const faction = this.factions.get(factionId);
+      const x = Math.floor(gridX);
+      const y = Math.floor(gridY);
+      if (!this.active || this.hasMatchEnded() || !faction?.tileCount || !Number.isInteger(x) || !Number.isInteger(y) ||
+          x < 0 || y < 0 || x >= this.width || y >= this.height || !['drop', 'support'].includes(kind) ||
+          this.mapData.grid[y * this.width + x] === TERRAIN.WATER) return { ok: false, message: 'Wskaż cel na lądzie' };
+      const target = this.getFactionAt(x, y);
+      if ((target && this.diplomacy.isAllied(factionId, target.id, this.elapsedSeconds)) || (kind === 'support' && !target)) {
+        return { ok: false, message: 'Wskaż wolny ląd lub wrogie terytorium' };
+      }
+      const base = this.getAirAssaultBase(faction, x, y);
+      if (!base) return { ok: false, message: 'Brak gotowego Lotniska' };
+      const troops = kind === 'drop' ? Math.floor(faction.soldiers * Math.max(0.1, Math.min(1, fraction || 0.35))) : 0;
+      if (kind === 'drop' && troops < 25) return { ok: false, message: 'Desant wymaga co najmniej 25 żołnierzy' };
+      if (kind === 'drop' && target && target.type !== 'resource_guard' &&
+          this.diplomacy.getRelation(factionId, target.id).status !== 'war') {
+        this.diplomacy.markWar(factionId, target.id, this.elapsedSeconds);
+      }
+      faction.soldiers -= troops;
+      faction.troops = faction.soldiers;
+      base.nextMissionAt = this.elapsedSeconds + AIR_ASSAULT_COOLDOWN_SEC * (faction.techs.has('guidance') ? 0.8 : 1);
+      this.airMissions.push({
+        ownerId: factionId, airbaseId: base.id, kind, troops, targetOwnerId: target?.id ?? 0,
+        x: base.x, y: base.y, targetX: x, targetY: y, angle: Math.atan2(y - base.y, x - base.x),
+      });
+      return { ok: true };
+    } catch (error) {
+      console.error('Nie udało się wysłać samolotu.', error);
+      return { ok: false, message: 'Nie udało się wysłać samolotu.' };
+    }
+  }
+
+  launchAirSupport(faction, target, x, y) {
+    if (target && faction.airbases.length) this.launchAirAssault(faction.id, x, y, 'support');
+  }
+
+  stepAirMissions(tickDt) {
+    for (let i = this.airMissions.length - 1; i >= 0; i -= 1) {
+      const plane = this.airMissions[i];
+      if (!this.moveAirPatrolToward(plane, plane.targetX, plane.targetY, AIR_ASSAULT_SPEED * tickDt)) continue;
+      this.airMissions.splice(i, 1);
+      const source = this.factions.get(plane.ownerId);
+      if (!source?.tileCount) continue;
+      const target = this.getFactionAt(plane.targetX, plane.targetY);
+      if (plane.kind === 'drop') {
+        if (target?.id === source.id) {
+          source.soldiers += plane.troops;
+          source.troops = source.soldiers;
+          continue;
+        }
+        this.executeNavalBeachhead({ ...plane, airborne: true, targetLandX: plane.targetX, targetLandY: plane.targetY,
+          targetLabel: target?.name ?? 'Wolny ląd' });
+      } else if (target?.id === plane.targetOwnerId && !this.diplomacy.isAllied(source.id, target.id, this.elapsedSeconds)) {
+        const lost = Math.min(AIR_SUPPORT_DAMAGE_CAP, Math.floor(target.soldiers * 0.1));
+        target.soldiers -= lost;
+        target.troops = target.soldiers;
+        this.pushFloatingText(plane.x, plane.y, `✈ −${formatTroops(lost)}`, '#fcd34d');
+        if (source.type === 'player' || target.type === 'player') {
+          this.pushEvent(`Nalot wsparcia na ${target.name} · −${formatTroops(lost)} żołnierzy.`, 'warning', [source.id, target.id]);
+        }
+      }
     }
   }
 
@@ -4217,7 +4391,7 @@ export class GameSimulation {
         }
       }
     }
-    return MILITARY_BASE_BONUS * coveredTiles / faction.tileCount;
+    return MILITARY_BASE_REGEN_BONUS * coveredTiles / faction.tileCount;
   }
 
   isSpotClearOfFactionBuildings(faction, gx, gy, buildingType = 'city', relaxed = false) {
@@ -4354,6 +4528,8 @@ export class GameSimulation {
       if (!faction) return { ok: false, message: 'Nieznana frakcja' };
 
       const type = rawType;
+      const techLock = this.getBuildingTechLock(faction, type);
+      if (techLock) return { ok: false, reason: 'tech-locked', message: techLock };
       if (type === 'mine') {
         if (faction.type !== 'player') return { ok: false, message: 'Miny może stawiać tylko gracz' };
         const x = Math.floor(gridX);
@@ -4363,6 +4539,7 @@ export class GameSimulation {
             this.ownerGrid[idx] !== factionId || this.mapData.grid[idx] === TERRAIN.WATER) {
           return { ok: false, reason: 'territory', message: 'Poza terytorium' };
         }
+        if (this.isFalloutAt(x, y)) return { ok: false, reason: 'fallout', message: 'Teren skażony — budowa zablokowana' };
         if (this.mines.has(idx)) return { ok: false, reason: 'occupied', message: 'Tu już jest mina' };
         if (this.getBuildingCountForFaction(faction, type) >= MAX_MINES_PER_FACTION) {
           return { ok: false, reason: 'limit', message: 'Limit min' };
@@ -4382,18 +4559,8 @@ export class GameSimulation {
         const message = this.getStrategicBuildingLock(faction, type);
         if (message) return { ok: false, reason: 'tech-locked', message };
       }
-      if (isMilitaryBase && !getTechModifiers(faction.techs).canBuildMilitaryBase) {
-        return { ok: false, reason: 'tech-locked', message: 'Odblokuj „Militaryzację” w Badaniach [T]' };
-      }
       if (isAirbase && !this.getMilitaryBaseUnlocks(faction).canBuildAirfield) {
         return { ok: false, reason: 'requires-military-base', message: 'Lotnisko wymaga Bazy wojskowej' };
-      }
-      if (type === 'port' && !faction.techs.has('naval_ports')) {
-        return {
-          ok: false,
-          reason: 'tech-locked',
-          message: 'Odblokuj w Badaniach [T] („Żegluga i Porty”) lub podbij startowy port szarego bota',
-        };
       }
       const atLimit = isCapital
         ? Boolean(faction.capital)
@@ -4419,6 +4586,14 @@ export class GameSimulation {
         if (type === 'port' && !isCoastalLandCell(this.mapData.grid, width, height, x, y)) {
           return { ok: false, reason: 'requires-coast', message: 'Port wymaga wybrzeża' };
         }
+        if (this.isFalloutAt(x, y)) return { ok: false, reason: 'fallout', message: 'Teren skażony — budowa zablokowana' };
+        if (type === 'radar') {
+          const occupied = (site) => site?.x === x && site.y === y;
+          if (occupied(faction.capital) || MISSILE_BUILDING_GROUPS.some((group) => faction[group].some(occupied))) {
+            return { ok: false, reason: 'spacing', message: 'Na tym polu stoi już budynek' };
+          }
+          return { ok: true, x, y, cost, relaxed };
+        }
         const spacing = this.isSpotClearOfFactionBuildings(faction, x, y, type, relaxed);
         return spacing.ok
           ? { ok: true, x, y, cost, relaxed }
@@ -4426,7 +4601,7 @@ export class GameSimulation {
       };
 
       const exact = checkSpot(gx, gy, false);
-      if (exact.ok || !snap || !Number.isFinite(gx) || !Number.isFinite(gy)) return exact;
+      if (exact.ok || exact.reason === 'fallout' || !snap || !Number.isFinite(gx) || !Number.isFinite(gy)) return exact;
       for (const offset of BUILD_SNAP_OFFSETS) {
         const candidate = checkSpot(gx + offset.x, gy + offset.y, false);
         if (candidate.ok) return candidate;
@@ -4503,10 +4678,10 @@ export class GameSimulation {
       faction.airbases.push(record);
       if (factionId === PLAYER_ID) {
         this.stats.buildingsBuilt += 1;
-        this.pushEvent('Zbudowano Lotnisko. Wybierz „Patrol tutaj” na własnym terenie.', 'city');
+        this.pushEvent('Zbudowano Lotnisko. Otwórz rozkazy lotnicze PPM na własnym terenie.', 'city');
       }
     } else if (type === 'silo' || type === 'sam') {
-      record.name = type === 'silo' ? 'Silos rakietowy' : 'SAM';
+      record.name = type === 'silo' ? 'Silos rakietowy' : 'Baza Antyrakietowa';
       record.readyAt = 0;
       (type === 'silo' ? faction.silos : faction.samSites).push(record);
       if (factionId === PLAYER_ID) {
@@ -4584,6 +4759,9 @@ export class GameSimulation {
     const converting = farm.level === FARM_REGEN_BONUS.length;
     const cost = converting ? FARM_TO_FACTORY_COST : FARM_UPGRADE_COSTS[farm.level - 1];
     const info = { farm, cost, converting, regenBonus: FARM_REGEN_BONUS[farm.level - 1] };
+    if (this.isFalloutAt(farm.x, farm.y)) return { ...info, ok: false, message: 'Teren skażony' };
+    const techLock = converting && this.getBuildingTechLock(faction, 'factory');
+    if (techLock) return { ...info, ok: false, message: techLock };
     if (converting && this.getBuildingCountForFaction(faction, 'factory') >= this.getBuildingLimitForFaction(faction, 'factory')) {
       return { ...info, ok: false, message: 'Osiągnięto limit Fabryk' };
     }
@@ -4696,7 +4874,7 @@ export class GameSimulation {
       const gy = Math.round(centroid.y + (this.rng() - 0.5) * spread * 2);
       if (gx < 2 || gx >= this.width - 2 || gy < 2 || gy >= this.height - 2) continue;
       if (this.ownerGrid[gy * this.width + gx] !== faction.id) continue;
-      if (this.isSpotClearOfFactionBuildings(faction, gx, gy, buildingType).ok) {
+      if (!this.isFalloutAt(gx, gy) && this.isSpotClearOfFactionBuildings(faction, gx, gy, buildingType).ok) {
         return { x: gx, y: gy };
       }
     }
@@ -5169,6 +5347,7 @@ export class GameSimulation {
           case 'attack:cancelTransport':
             return this.naval.transports.some((transport) => transport.id === args[0] && transport.ownerId === playerId)
               ? this.cancelNavalTransport(args[0]) : rejected();
+          case 'attack:airdrop': return this.launchAirAssault(playerId, args[0], args[1], 'drop', args[2]);
           case 'attack:patrol': return this.launchAirPatrol(playerId, ...args);
           case 'attack:deployShip': return this.naval.deployDefenseShip(this, playerId, ...args);
           case 'build:place': return this.buildStructureForFaction(playerId, ...args, { snap: true });
@@ -5248,6 +5427,9 @@ export class GameSimulation {
       missiles: this.missiles,
       airPatrols: this.airPatrols,
       airTradeFlights: this.airTradeFlights,
+      airMissions: this.airMissions,
+      falloutZones: this.falloutZones,
+      falloutExposure: this.falloutExposure,
       diplomacy: this.diplomacy.exportState(),
       naval: this.naval,
       railways: this.railways,
@@ -5308,6 +5490,8 @@ export class GameSimulation {
     this.checkMatchResult();
     if (this.hasMatchEnded()) return;
     if (this.missiles.length || this.missileFlashes.length) this.runTickSubsystem('Rakiety', () => this.stepMissiles());
+    if (this.falloutZones.length) this.runTickSubsystem('Skażenie terenu', () => this.stepFallout(tickDt));
+    if (this.airMissions.length) this.runTickSubsystem('Operacje lotnicze', () => this.stepAirMissions(tickDt));
     this.runTickSubsystem('Patrole lotnicze', () => this.stepAirPatrols(tickDt));
     this.runTickSubsystem('Handel lotniczy', () => this.stepAirTrade(tickDt));
     this.runTickSubsystem('Okręty obronne', () => this.naval.stepDefenseShips(this, tickDt, PLAYER_ID));
@@ -5453,9 +5637,10 @@ export class GameSimulation {
         continue;
       }
 
+      if ((attack.mineDelayUntil ?? 0) > this.elapsedSeconds) continue;
       const atkMods = getTechModifiers(attacker.techs);
       const atkCityBonuses = this.getFactionCityBonuses(attacker, false);
-      const atkPowerMult = atkMods.attackPowerMult * (1 + atkCityBonuses.attackPct) * (season?.attackPower ?? 1);
+      const atkPowerMult = atkMods.attackPowerMult * this.getMilitaryBaseAttackMultiplier(attacker) * (1 + atkCityBonuses.attackPct) * (season?.attackPower ?? 1);
       const isGarrisonAttacker = attacker.type === 'garrison';
 
       // Dynamiczne, płynne tempo marszu pikseli frontu (Cegła 5.5: +20% ekspansji na pustym lądzie)
@@ -5524,7 +5709,8 @@ export class GameSimulation {
 
         if (this.detonateMineAt(idx, attack.attackerId)) {
           attack.troopsRemaining *= 1 - MINE_TROOP_LOSS_RATIO;
-          budget %= 1;
+          attack.mineDelayUntil = this.elapsedSeconds + MINE_FRONT_DELAY_SEC;
+          budget = 0;
           break;
         }
 
@@ -5992,10 +6178,13 @@ export class GameSimulation {
         originY: a.originY,
         troopsRemaining: Math.round(a.troopsRemaining),
         initialTroops: Math.round(a.initialTroops),
+        mineDelayUntil: a.mineDelayUntil ?? 0,
       })),
       diplomacy: this.diplomacy.exportState(),
       airPatrols: this.airPatrols.map((plane) => ({ ...plane })),
       airTradeFlights: this.airTradeFlights.map((flight) => ({ ...flight })),
+      airMissions: this.airMissions.map((plane) => ({ ...plane })),
+      falloutZones: this.falloutZones.map((zone) => ({ ...zone })),
       nextMissileId: this.nextMissileId,
       missiles: this.missiles.map((missile) => ({ ...missile, intercepts: missile.intercepts.map((shot) => ({ ...shot })) })),
       railways: this.railways.exportState(),
@@ -6304,6 +6493,17 @@ export class GameSimulation {
       flight.gold > 0 && flight.gold <= AIR_TRADE_MAX_GOLD &&
       this.factions.has(flight.ownerId) && this.factions.has(flight.partnerId) && flight.ownerId !== flight.partnerId
     ).map((flight) => ({ ...flight })) : [];
+    this.falloutZones = (Array.isArray(payload.falloutZones) ? payload.falloutZones : []).filter((zone) =>
+      zone && [zone.x, zone.y, zone.radius, zone.expiresTick].every(Number.isSafeInteger) &&
+      zone.x >= 0 && zone.y >= 0 && zone.x < this.width && zone.y < this.height &&
+      zone.radius > 0 && zone.radius <= NUKE_RADIUS.hydro && zone.expiresTick > this.simTickCount
+    ).map((zone) => ({ ...zone }));
+    this.refreshFalloutExposure();
+    this.airMissions = (Array.isArray(payload.airMissions) ? payload.airMissions : []).filter((plane) =>
+      plane && ['drop', 'support'].includes(plane.kind) && this.factions.has(plane.ownerId) &&
+      [plane.x, plane.y, plane.targetX, plane.targetY, plane.angle, plane.troops].every(Number.isFinite) &&
+      plane.targetX >= 0 && plane.targetY >= 0 && plane.targetX < this.width && plane.targetY < this.height && plane.troops >= 0
+    ).map((plane) => ({ ...plane }));
     this.importMissileState(payload);
     for (const transport of this.naval.transports) this.naval.returnTransportIfAllied(this, transport);
 
@@ -6330,6 +6530,7 @@ export class GameSimulation {
           originY: rawA.originY,
           troopsRemaining: rawA.troopsRemaining,
           initialTroops: rawA.initialTroops || rawA.troopsRemaining,
+          mineDelayUntil: Number(rawA.mineDelayUntil) || 0,
           frontier: new FrontierMinHeap(),
           inFrontier: new Set(),
           frontPixels: new Set(),

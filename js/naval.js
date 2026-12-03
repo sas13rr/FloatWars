@@ -488,7 +488,7 @@ export function computeTradeShipGold({
   hasOwnCapital = false,
   routeLength = 120,
 }) {
-  const base = 37;
+  const base = 54;
   const distFactor = 0.85 + Math.min(0.65, (Math.max(40, routeLength) / 260) * 0.65);
   const tradeMult = isInternational ? (isAllied ? 1.55 : 1.32) : 1.0;
   const workerFactor = 0.78 + Math.min(1.4, (Math.max(0, workers) / 2100) * 0.62);

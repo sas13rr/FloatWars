@@ -1,5 +1,5 @@
 import { TERRAIN } from './mapsConfig.js';
-import { PLAYER_ID, deterministicCos, deterministicSin } from './simulation.js';
+import { NUKE_COSTS, PLAYER_ID, deterministicCos, deterministicSin } from './simulation.js';
 
 /**
  * Kontroler AI FloatWars z optymalizacją time-slicing (kolejka rotacyjna):
@@ -9,6 +9,9 @@ import { PLAYER_ID, deterministicCos, deterministicSin } from './simulation.js';
  * - Dyplomacja: oferty sojuszu do gracza wysyłają WYŁĄCZNIE graniczące Nacje (z długimi cooldownami),
  *   a Nacje o osobowościach `aggressive`/`expansionist` prowadzą realne wojny między sobą.
  */
+
+const AI_STRATEGIC_RESEARCH = ['radar_network', 'militarization', 'aviation', 'guidance', 'missile_silos'];
+const AI_DEFENSE_RESEARCH = ['def_1', 'def_2', 'def_3', 'sappers', 'sam_defense'];
 
 const AI_BATCH_SIZE = 36;
 export const AI_TRIGGER_MIN = 0.50;
@@ -462,8 +465,61 @@ export class AIController {
     return gold >= cost * mult;
   }
 
+  considerNationWeapons(sim, nation) {
+    if (!nation.silos.length) return;
+    let enemy = null;
+    let priority = 0;
+    for (const other of sim.factions.values()) {
+      if ((other.type !== 'player' && other.type !== 'nation') || other.tileCount < 350 ||
+          other.id === nation.id || sim.diplomacy.isAllied(nation.id, other.id, sim.elapsedSeconds) ||
+          sim.missiles.some((missile) => missile.ownerId === nation.id && missile.targetOwnerId === other.id)) continue;
+      const atWar = sim.diplomacy.getRelation(nation.id, other.id).status === 'war';
+      if (!atWar && (other.type !== 'player' || other.tileCount < nation.tileCount * 1.25)) continue;
+      const score = other.tileCount + other.soldiers * 0.3 + (atWar ? 10000 : 0);
+      if (score > priority) {
+        enemy = other;
+        priority = score;
+      }
+    }
+    if (!enemy) return;
+    const silo = nation.silos.find((site) => (site.readyAt ?? 0) <= sim.elapsedSeconds);
+    if (!silo || nation.gold < NUKE_COSTS.atom) return;
+    if (silo.readyAt > 0 && !nation.samSites.length &&
+        nation.gold < NUKE_COSTS.atom + sim.getBuildingCostForFaction(nation, 'sam')) return;
+    const kind = nation.gold >= NUKE_COSTS.mirv * 1.25 && enemy.samSites.length ? 'mirv'
+      : nation.gold >= NUKE_COSTS.hydro * 1.25 && enemy.tileCount >= 1600 ? 'hydro' : 'atom';
+    const center = sim.getStrategicCentroid(enemy);
+    const idx = enemy.borderList.length ? enemy.borderList[Math.floor(sim.rng() * enemy.borderList.length)] : -1;
+    const point = [enemy.capital, center, idx >= 0 ? { x: idx % sim.width, y: Math.floor(idx / sim.width) } : null]
+      .find((target) => target && sim.getFactionAt(target.x, target.y)?.id === enemy.id);
+    if (point) sim.launchMissile(nation.id, silo.id, kind, point.x, point.y);
+  }
+
+  researchNationBuildings(sim, nation) {
+    if (!nation.cities.length) return false;
+    const basic = ['eco_1', 'eco_2', 'def_1'];
+    const nextBasic = basic.find((id) => !nation.techs.has(id));
+    if (nextBasic && sim.unlockTechForFaction(nation.id, nextBasic).ok) return true;
+    if (!nation.capital || nation.tileCount < 420) return false;
+
+    const strategic = !nation.silos.length ? AI_STRATEGIC_RESEARCH : AI_DEFENSE_RESEARCH;
+    const next = strategic.find((id) => !nation.techs.has(id));
+    if (next && sim.unlockTechForFaction(nation.id, next).ok) return true;
+
+    for (const [type, field] of [['militaryBase', 'militaryBases'], ['silo', 'silos'], ['sam', 'samSites']]) {
+      if (nation[field].length || sim.getBuildingTechLock(nation, type) ||
+          nation.gold < sim.getBuildingCostForFaction(nation, type)) continue;
+      const spot = sim.findInteriorSpotForFaction(nation, 14, type);
+      if (spot && sim.buildStructureForFaction(nation.id, type, spot.x, spot.y).ok) return true;
+    }
+    // Silna Nacja zachowuje budżet na głowicę i utrzymuje armię w polu.
+    return Boolean(nation.silos.length && !nation.samSites.length && nation.gold >= NUKE_COSTS.atom * 0.6);
+  }
+
   considerNationBuildings(sim, nation) {
-    // 0. Jeśli Nacja spełniła pełne wymagania (terytorium + 2 Miasta + 9000 złota), zakłada Stolicę!
+    this.considerNationWeapons(sim, nation);
+    if (this.researchNationBuildings(sim, nation)) return;
+    // Nacja zakłada Stolicę po spełnieniu wymagań terytorium, złota i Badań.
     if (sim.canFactionFoundCapital(nation)) {
       let spot = null;
       if (
@@ -502,7 +558,7 @@ export class AIController {
     const factoryLimit = sim.getBuildingLimitForFaction(nation, 'factory');
     const factoryCost = sim.getBuildingCostForFaction(nation, 'factory');
     if (
-      nation.cities.length >= 1 &&
+      nation.cities.length >= 1 && !sim.getBuildingTechLock(nation, 'factory') &&
       nation.factories.length < factoryLimit &&
       this.canNationAffordBuilding(nation.gold, factoryCost, nation.factories.length)
     ) {
@@ -547,7 +603,7 @@ export class AIController {
     const fortLimit = sim.getBuildingLimitForFaction(nation, 'fort');
     const fortCost = sim.getBuildingCostForFaction(nation, 'fort');
     if (
-      nation.forts.length < fortLimit &&
+      !sim.getBuildingTechLock(nation, 'fort') && nation.forts.length < fortLimit &&
       nation.tileCount >= 380 &&
       this.canNationAffordBuilding(nation.gold, fortCost, nation.forts.length)
     ) {

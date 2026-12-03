@@ -23,6 +23,7 @@ const ACTION_ARGS = {
   'attack:launch': ['n', 'n', 'fraction'],
   'attack:cancel': ['id'],
   'attack:cancelTransport': ['id'],
+  'attack:airdrop': ['n', 'n', 'fraction'],
   'attack:patrol': ['n', 'n'],
   'attack:deployShip': ['n', 'n'],
   'build:place': ['s', 'n', 'n'],

@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.8.1</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.9</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -205,6 +205,7 @@
                 <button id="copy-code-btn" type="button" class="code-action-btn">
                   Kopiuj kod
                 </button>
+                <button id="copy-lobby-link-btn" type="button" class="code-action-btn" hidden>🔗 Kopiuj link</button>
                 <button id="reroll-code-btn" type="button" class="code-action-btn">
                   Losuj nowy kod
                 </button>
@@ -890,7 +891,7 @@
                   type="button"
                   class="fw-tile-btn fw-capital-btn"
                   disabled
-                  title="Załóż Stolicę [4] (wymaga 3.5–4% mapy, 9K zł i min. 2 Miasta; odblokowuje główne Badania 3×3)"
+                  title="Załóż Stolicę [4] po zbadaniu Administracji, zbudowaniu 2 Miast i zebraniu 15K zł"
                 >
                   <span class="fw-tile-head">
                     <kbd class="fw-kbd">4</kbd>
@@ -933,7 +934,7 @@
                   <span id="hud-build-silo-meta" class="hud-action-meta">🔒 Badania</span>
                 </button>
                 <button id="hud-build-sam-btn" type="button" class="fw-tile-btn" disabled>
-                  <span class="fw-tile-head"><span class="hud-action-title">SAM</span></span>
+                  <span class="fw-tile-head"><span class="hud-action-title">Baza Antyrakietowa</span></span>
                   <span id="hud-build-sam-meta" class="hud-action-meta">🔒 Badania</span>
                 </button>
               </div>
@@ -943,13 +944,13 @@
                 type="button"
                 class="fw-tile-btn fw-tech-btn"
                 aria-expanded="false"
-                title="Otwórz Drzewko Badań [T] (Żegluga i Porty od 1 Miasta; główne 3×3 od Stolicy)"
+                title="Otwórz Drzewko Badań [T]"
               >
                 <span class="fw-tile-head">
                   <kbd class="fw-kbd">T</kbd>
                   <span class="hud-action-title">Badania</span>
                 </span>
-                <span id="hud-tech-meta" class="hud-action-meta">Porty / 3×3</span>
+                <span id="hud-tech-meta" class="hud-action-meta">Badania Poz. 1–5</span>
                 <span id="hud-tech-dot" class="tech-avail-dot" hidden aria-hidden="true"></span>
               </button>
             </div>
@@ -1078,7 +1079,7 @@
           <header class="tech-modal-header">
             <div class="tech-modal-head-left">
               <h2 id="tech-modal-title" class="tech-modal-title">Drzewko Badań</h2>
-              <span class="tech-modal-sub">Żegluga i Porty od 1 Miasta · Główne gałęzie 3×3 wymagają Stolicy</span>
+              <span class="tech-modal-sub">Pięć gałęzi badań · Poz. 4–5 wymagają Stolicy</span>
             </div>
             <div class="tech-modal-head-right">
               <span class="tech-gold-pill">
@@ -1096,7 +1097,7 @@
           </header>
           <div id="tech-early-container" class="tech-early-container"></div>
           <div id="tech-capital-lock" class="tech-capital-lock" role="status">
-            <strong>Główne gałęzie 3×3 wymagają Stolicy</strong> — rozbuduj imperium, postaw min. 2 Miasta i załóż Stolicę [4], aby odblokować badania Armii, Obrony i Ekonomii.
+            <strong>Badania do Poz. 3 są dostępne po zbudowaniu Miasta.</strong> Zbadaj „Administrację i stolicę” i załóż Stolicę, aby rozwinąć gałęzie do Poz. 4–5.
           </div>
           <div id="tech-grid" class="tech-grid"></div>
         </div>
@@ -1152,6 +1153,7 @@
       <aside id="air-patrol-popover" class="diplomacy-popover air-patrol-popover" role="dialog" aria-label="Lotnictwo" hidden>
         <button id="air-patrol-btn" type="button" class="primary-cta" aria-describedby="air-patrol-status">Patrol tutaj</button>
         <small id="air-patrol-status"></small>
+        <button id="airdrop-btn" type="button" class="primary-cta" hidden>✈ Desant powietrzny</button>
         <button id="defense-ship-btn" type="button" class="primary-cta" aria-describedby="defense-ship-status" hidden>Rozstaw okręt</button>
         <small id="defense-ship-status" aria-live="polite" hidden></small>
         <button type="button" class="primary-cta" data-missile-type="atom" hidden>Atomowa</button>
@@ -1335,14 +1337,15 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.8.1</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.8.1</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9</span> — Co nowego?</h2>
         </div>
-        <p class="release-news-summary">Mecz trwa dalej po eliminacji gracza. Pokonani mogą obserwować rozgrywkę.</p>
+        <p class="release-news-summary">Rozwijaj państwo w pięciu gałęziach Badań i zapraszaj znajomych linkiem do Lobby.</p>
         <ul class="release-news-list">
-          <li><span class="release-news-icon" aria-hidden="true">🏆</span><div><strong>Poprawka zwycięstwa online</strong><span>Wygrywa frakcja kontrolująca 85% lądu lub ostatnia żywa frakcja na mapie.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">🤝</span><div><strong>Dyplomacja między graczami</strong><span>Składaj oferty sojuszu, nakładaj embargo, przekazuj wojsko i złoto oraz wysyłaj szybkie wiadomości.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">⚡</span><div><strong>Lżejsza rozgrywka</strong><span>Mniej rysowania poza ekranem i rzadsze sprawdzanie sieci handlowych.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🔬</span><div><strong>Pięć poziomów Badań</strong><span>Miasto i Gospodarstwo są dostępne od początku. Kolejne budynki odblokujesz w Drzewku Badań.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Skażenie i obrona SAM</strong><span>Rakiety pozostawiają skażony teren. Nacje inwestują w Silosy i Bazy Antyrakietowe.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">✈</span><div><strong>Nowe rozkazy Lotniska</strong><span>Wybierz cel desantu lub wyślij falę ataku wspieraną nalotem.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">🤝</span><div><strong>Handel i dyplomacja</strong><span>Mocniejsze Porty, limity dostaw z Kopalni i Ropy oraz większe zaufanie Nacji po dużych darowiznach.</span></div></li>
         </ul>
         <p class="release-news-summary"><strong>W poprzednich wersjach</strong><br>
           Stałe położenie stolic i 205 zabytków 2.5D, dynamiczny podbój, góry oraz Multiplayer Online.
@@ -1376,6 +1379,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.9</dt><dd>Drzewko Badań, skażenie, desant lotniczy, obrona SAM, dyplomacja i linki do Lobby.</dd>
           <dt>Beta 1.8.1</dt><dd>Tryb obserwacji, dyplomacja graczy i sprawniejsza rozgrywka na dużych mapach.</dd>
           <dt>Beta 1.8</dt><dd>Lądowanie i głosowania w Multiplayer, większe mapy, losowane stolice i domykanie enklaw.</dd>
           <dt>Beta 1.7.3</dt><dd>Lżejszy widok mobilny, klikalne złoża i integracja zdobyczy.</dd>

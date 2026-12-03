@@ -9,195 +9,71 @@
 /**
  * Wczesna technologia odblokowująca budowę własnych Portów (wymaga min. 1 zwykłego Miasta, bez Stolicy).
  */
+const LEVEL_COSTS = [5200, 13000, 19500, 42000, 82000];
+const LEVEL_POP_COSTS = [0.08, 0.1, 0.12, 0.15, 0.18];
+
+function branch(id, title, accent, levels) {
+  return {
+    id, title, accent,
+    nodes: levels.map(([techId, name, summary], index) => ({
+      id: techId, branch: id, tier: index + 1, roman: `Poz. ${index + 1}`,
+      name, summary, cost: LEVEL_COSTS[index], popCostPct: LEVEL_POP_COSTS[index],
+      requires: levels[index - 1]?.[0] ?? null, requiresCapital: index >= 3, requiresCity: 1,
+    })),
+  };
+}
+
 export const PORT_TECH_NODE = Object.freeze({
-  id: 'naval_ports',
-  branch: 'naval',
-  tier: 0,
-  roman: '⚓',
-  name: 'Żegluga i Porty',
-  cost: 3500,
-  popCostPct: 0.12,
-  requires: null,
-  requiresCapital: false,
-  requiresCity: 1,
-  summary: 'Odblokowuje budowę własnych Portów, handel morski i szybsze desanty (+35%)',
+  id: 'naval_ports', branch: 'naval', tier: 0, roman: '⚓',
+  name: 'Żegluga i Porty', summary: 'Odblokowuje Porty i handel morski.',
+  cost: 4800, popCostPct: 0.1, requires: null, requiresCapital: false, requiresCity: 1,
 });
 
 export const EARLY_TECH_NODES = Object.freeze([PORT_TECH_NODE]);
-
-export const TECH_POP_COST_BY_TIER = Object.freeze({
-  1: 0.1,
-  2: 0.18,
-  3: 0.25,
-});
+export const TECH_POP_COST_BY_TIER = Object.freeze(Object.fromEntries(LEVEL_POP_COSTS.map((cost, i) => [i + 1, cost])));
 
 export const TECH_BRANCHES = Object.freeze([
-  {
-    id: 'attack',
-    title: 'Atak (Ofensywa)',
-    accent: '#ef4444',
-    nodes: [
-      {
-        id: 'atk_1',
-        branch: 'attack',
-        tier: 1,
-        roman: 'I',
-        name: 'Doktryna Szturmu',
-        cost: 4500,
-        popCostPct: 0.1,
-        requires: null,
-        requiresCapital: true,
-        summary: '+12% siły ataku na wszystkich frontach',
-      },
-      {
-        id: 'atk_2',
-        branch: 'attack',
-        tier: 2,
-        roman: 'II',
-        name: 'Szybkie Kolumny',
-        cost: 8800,
-        popCostPct: 0.18,
-        requires: 'atk_1',
-        requiresCapital: true,
-        summary: '+15% szybkości przesuwania linii frontu',
-      },
-      {
-        id: 'atk_3',
-        branch: 'attack',
-        tier: 3,
-        roman: 'III',
-        name: 'Strzelcy Górscy',
-        cost: 15500,
-        popCostPct: 0.25,
-        requires: 'atk_2',
-        requiresCapital: true,
-        summary: '+25% siły ataku i -35% strat na wyżynach',
-      },
-      {
-        id: 'missile_silos', branch: 'attack', tier: 4, roman: 'IV',
-        name: 'Program rakietowy', cost: 30000, popCostPct: 0.1,
-        requires: null, requiresCapital: true,
-        summary: 'Pozwala zbudować Silos rakietowy, jeśli masz Bazę wojskową.',
-      },
-    ],
-  },
-  {
-    id: 'defense',
-    title: 'Obrona (Fortyfikacje)',
-    accent: '#38bdf8',
-    nodes: [
-      {
-        id: 'def_1',
-        branch: 'defense',
-        tier: 1,
-        roman: 'I',
-        name: 'Umocnione Granice',
-        cost: 4200,
-        popCostPct: 0.1,
-        requires: null,
-        requiresCapital: true,
-        summary: '+15% obrony własnych granic przed wrogiem',
-      },
-      {
-        id: 'def_2',
-        branch: 'defense',
-        tier: 2,
-        roman: 'II',
-        name: 'Ciężka Artyleria Fortów',
-        cost: 8400,
-        popCostPct: 0.18,
-        requires: 'def_1',
-        requiresCapital: true,
-        summary: '+35% zasięgu Fortów, silniejsze spowolnienie i 3.0× straty wroga w ich polu',
-      },
-      {
-        id: 'def_3',
-        branch: 'defense',
-        tier: 3,
-        roman: 'III',
-        name: 'Bastion Narodowy',
-        cost: 14500,
-        popCostPct: 0.25,
-        requires: 'def_2',
-        requiresCapital: true,
-        summary: '+25% obrony granic i +15% regeneracji populacji',
-      },
-      {
-        id: 'militarization',
-        branch: 'defense',
-        tier: 4,
-        roman: 'IV',
-        name: 'Militaryzacja',
-        cost: 12000,
-        popCostPct: 0.1,
-        requires: null,
-        requiresCapital: true,
-        summary: 'Odblokowuje Bazę wojskową',
-      },
-      {
-        id: 'sappers',
-        branch: 'defense',
-        tier: 5,
-        roman: 'V',
-        name: 'Saperzy',
-        cost: 3000,
-        popCostPct: 0.1,
-        requires: null,
-        requiresCapital: true,
-        summary: 'Ujawnia wrogie miny do 20 px od własnej granicy. Kliknij wykrytą minę, aby rozbroić ją za 150 zł.',
-      },
-      {
-        id: 'sam_defense', branch: 'defense', tier: 6, roman: 'VI',
-        name: 'Obrona przeciwlotnicza', cost: 35000, popCostPct: 0.1,
-        requires: null, requiresCapital: true,
-        summary: 'Pozwala zbudować SAM, jeśli masz Bazę wojskową.',
-      },
-    ],
-  },
-  {
-    id: 'economy',
-    title: 'Gospodarka (Logistyka)',
-    accent: '#f0b443',
-    nodes: [
-      {
-        id: 'eco_1',
-        branch: 'economy',
-        tier: 1,
-        roman: 'I',
-        name: 'Gildie Rzemieślników',
-        cost: 4000,
-        popCostPct: 0.1,
-        requires: null,
-        requiresCapital: true,
-        summary: '+25% złota generowanego przez Pracowników i kolej',
-      },
-      {
-        id: 'eco_2',
-        branch: 'economy',
-        tier: 2,
-        roman: 'II',
-        name: 'Spichlerze Krajowe',
-        cost: 8000,
-        popCostPct: 0.18,
-        requires: 'eco_1',
-        requiresCapital: true,
-        summary: '+15% do ogólnego limitu populacji (maxPop)',
-      },
-      {
-        id: 'eco_3',
-        branch: 'economy',
-        tier: 3,
-        roman: 'III',
-        name: 'Wielka Logistyka',
-        cost: 14000,
-        popCostPct: 0.25,
-        requires: 'eco_2',
-        requiresCapital: true,
-        summary: '+40% złota od Pracowników i -15% kosztów budynków',
-      },
-    ],
-  },
+  branch('attack', 'Lepsza Armia', '#fb923c', [
+    ['atk_1', 'Szkolenie', '+12% siły ataku.'],
+    ['atk_2', 'Manewry', '+15% tempa frontu.'],
+    ['atk_3', 'Natarcie', '+25% siły ataku i niższe straty na wyżynach.'],
+    ['atk_4', 'Ofensywa', '+12% siły ataku.'],
+    ['atk_5', 'Dowodzenie', '+18% siły ataku.'],
+  ]),
+  branch('defense', 'Obrona', '#60a5fa', [
+    ['def_1', 'Umocnienia', '+15% obrony. Odblokowuje Fort.'],
+    ['def_2', 'Inżynieria', 'Wzmacnia Forty. Odblokowuje Miny.'],
+    ['def_3', 'Linie obronne', '+25% obrony i +15% regeneracji.'],
+    ['sappers', 'Saperzy', 'Ujawnia i pozwala rozbrajać wrogie miny.'],
+    ['sam_defense', 'Obrona przeciwrakietowa', 'Odblokowuje Bazę Antyrakietową (SAM) po zbudowaniu Bazy wojskowej.'],
+  ]),
+  branch('economy', 'Ekonomia i podatki', '#facc15', [
+    ['eco_1', 'Przemysł', '+25% dochodu pracowników. Odblokowuje Fabrykę.'],
+    ['eco_2', 'Administracja i stolica', '+15% limitu populacji. Odblokowuje Stolicę i ulepszanie Miast.'],
+    ['eco_3', 'Podatki', '+40% dochodu pracowników i niższe ceny budynków.'],
+    ['eco_4', 'Bankowość', '+18% dochodu pracowników.'],
+    ['eco_5', 'Rynek krajowy', '+25% dochodu pracowników.'],
+  ]),
+  branch('logistics', 'Logistyka i przyrost', '#4ade80', [
+    ['log_1', 'Zaopatrzenie', '+8% regeneracji jednostek.'],
+    ['log_2', 'Rezerwy', '+8% regeneracji jednostek.'],
+    ['log_3', 'Transport', '+10% regeneracji jednostek.'],
+    ['log_4', 'Mobilizacja', '+12% regeneracji jednostek.'],
+    ['log_5', 'Logistyka strategiczna', '+15% regeneracji jednostek.'],
+  ]),
+  branch('technology', 'Technologia', '#c084fc', [
+    ['radar_network', 'Radiolokacja', 'Odblokowuje Radar.'],
+    ['militarization', 'Militaryzacja', 'Odblokowuje Bazę wojskową.'],
+    ['aviation', 'Lotnictwo', 'Odblokowuje Lotnisko po zbudowaniu Bazy wojskowej.'],
+    ['guidance', 'Naprowadzanie', 'Skraca czas odnowienia misji lotniczych o 20%.'],
+    ['missile_silos', 'Program rakietowy', 'Odblokowuje Silos i głowice po zbudowaniu Bazy wojskowej.'],
+  ]),
 ]);
+
+export const BUILDING_TECH = Object.freeze({
+  fort: 'def_1', mine: 'def_2', factory: 'eco_1', capital: 'eco_2', port: 'naval_ports',
+  radar: 'radar_network', militaryBase: 'militarization', airbase: 'aviation', silo: 'missile_silos', sam: 'sam_defense',
+});
 
 export const TECH_NODES_BY_ID = Object.freeze(
   Object.fromEntries(
@@ -221,6 +97,8 @@ function calculateTechModifiers(unlockedSet) {
   let attackPowerMult = 1.0;
   if (has('atk_1')) attackPowerMult += 0.12;
   if (has('atk_3')) attackPowerMult += 0.25;
+  if (has('atk_4')) attackPowerMult += 0.12;
+  if (has('atk_5')) attackPowerMult += 0.18;
 
   const frontSpeedMult = has('atk_2') ? 1.15 : 1.0;
   const highlandLossMult = has('atk_3') ? 0.65 : 1.0;
@@ -232,11 +110,14 @@ function calculateTechModifiers(unlockedSet) {
   const fortRangeMult = has('def_2') ? 1.35 : 1.0;
   const fortDamageMult = has('def_2') ? 3.0 : 2.3;
   const fortSlowMult = has('def_2') ? 2.25 : 2.0;
-  const regenMult = has('def_3') ? 1.15 : 1.0;
+  const regenMult = (has('def_3') ? 1.15 : 1) + (has('log_1') ? 0.08 : 0) +
+    (has('log_2') ? 0.08 : 0) + (has('log_3') ? 0.10 : 0) + (has('log_4') ? 0.12 : 0) + (has('log_5') ? 0.15 : 0);
 
   let workerGoldMult = 1.0;
   if (has('eco_1')) workerGoldMult += 0.25;
   if (has('eco_3')) workerGoldMult += 0.4;
+  if (has('eco_4')) workerGoldMult += 0.18;
+  if (has('eco_5')) workerGoldMult += 0.25;
 
   const maxPopMult = has('eco_2') ? 1.15 : 1.0;
   const buildingCostMult = has('eco_3') ? 0.85 : 1.0;
@@ -329,7 +210,6 @@ export function hasAffordableTech(
       return true;
     }
   }
-  if (!hasCapital) return false;
   for (const branch of TECH_BRANCHES) {
     for (const node of branch.nodes) {
       if (canUnlockTech(node.id, unlockedSet, gold, hasCapital, totalPop, cityCount).ok) {

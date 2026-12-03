@@ -44,7 +44,6 @@ import { GameHud, MOBILE_BP } from './hud.js';
 import { DEFAULT_PLAYER_FLAG, FLAG_PALETTE, bindFlagPhotoClipboard, makePhotoFlag, normalizePlayerFlag, playerFlagImageSource } from './playerFlag.js';
 import { APP_VERSION, CHANGELOG_SEEN_KEY, NEWS_SEEN_KEY, SoundManager, readSoundPreference, writeSoundPreference } from './soundManager.js';
 import { AI_DIFFICULTIES, MAX_BOT_COUNT, getMapParticipantLimits, getMinBotCountForMap } from './aiConfig.js';
-import { canBuildPort } from './techTree.js';
 import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
 import { AccountManager, CLOUD_PASSWORD_MIN_LENGTH } from './accountManager.js';
 import { OnlineClient, ONLINE_RULES_VERSION, RECONNECT_TIMEOUT_MS, subscribeToLiveProfiles } from './onlineClient.js';
@@ -117,6 +116,7 @@ class FloatWarsApp {
     this.copyCodeBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('copy-code-btn')
     );
+    this.copyLobbyLinkBtn = document.getElementById('copy-lobby-link-btn');
     this.rerollCodeBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('reroll-code-btn')
     );
@@ -311,6 +311,7 @@ class FloatWarsApp {
         this.pendingMissileStrike = { siloId, type };
         this.setPlacementMode('missile');
       },
+      onAimAirDrop: () => this.setPlacementMode('airdrop'),
       onDispatchAirPatrol: (x, y) => {
         const result = this.runPlayerCommand('attack', 'patrol', [x, y],
           () => this.simulation.launchAirPatrol(PLAYER_ID, x, y));
@@ -410,7 +411,7 @@ class FloatWarsApp {
     /** @type {'menu' | 'searching' | 'lobby' | 'countdown' | 'running'} */
     this.state = 'menu';
     this.matchState = 'MENU';
-    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile'} */
+    /** @type {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'airdrop' | 'missile'} */
     this.placementMode = 'none';
     this.pendingMissileStrike = null;
     this.isEscapeModalOpen = false;
@@ -730,7 +731,7 @@ class FloatWarsApp {
     }
   }
 
-  bindReleaseNews() {
+  bindReleaseNews(showOnOpen = true) {
     try {
       const dialog = document.getElementById('release-news-modal');
       const button = document.getElementById('btn-open-release-news');
@@ -760,20 +761,22 @@ class FloatWarsApp {
       });
 
       unreadDot.hidden = readSoundPreference(NEWS_SEEN_KEY) === APP_VERSION;
-      if (!unreadDot.hidden) open();
+      if (showOnOpen && !unreadDot.hidden) open();
     } catch (error) {
       console.warn('Nie udało się uruchomić newsów.', error);
     }
   }
 
   async init() {
+    const params = new URLSearchParams(window.location.search);
+    const invitedRoom = params.get('lobby') ?? params.get('room');
     this.guestNick = this.lobbyManager.getSavedGuestNickname() ?? this.rollGuestNickname();
     this.lobbyManager.setNickname(this.guestNick);
     this.guestFlag = this.lobbyManager.profile.flag;
     this.bindPlayerFlagEditor();
     this.applyProfileSession();
     this.bindSoundAndChangelog();
-    this.bindReleaseNews();
+    this.bindReleaseNews(invitedRoom === null);
     if (this.saveManager.isCloudMode()) {
       window.setInterval(() => this.pollCloudSaveLobby(), SAVE_LOBBY_POLL_MS);
     }
@@ -787,7 +790,6 @@ class FloatWarsApp {
       /** @type {any} */ (window).__floatWars = this;
     }
 
-    const params = new URLSearchParams(window.location.search);
     const requestedMap = params.get('map');
     if (requestedMap && MAPS_CONFIG.some((m) => m.id === requestedMap)) {
       this.selectedMapId = requestedMap;
@@ -805,7 +807,7 @@ class FloatWarsApp {
     const autostart = params.get('autostart') === '1';
     const skipCountdown = params.get('skip') === '1';
 
-    if (autostart) {
+    if (autostart && invitedRoom === null) {
       this.lobbyManager.openLobby({ mode: 'solo', mapId: this.selectedMapId });
       this.renderLobbyState();
       await this.loadMap(this.selectedMapId, true);
@@ -818,7 +820,8 @@ class FloatWarsApp {
       await this.loadMap(this.selectedMapId, true);
       if (this.state === 'menu') {
         this.applyAmbientCameraPose(true);
-        void this.restoreOnlineRoom();
+        if (invitedRoom === null) void this.restoreOnlineRoom();
+        else void this.joinLobbyFromLink(invitedRoom);
       }
     }
   }
@@ -924,7 +927,7 @@ class FloatWarsApp {
   }
 
   /**
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile'} mode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'airdrop' | 'missile'} mode
    */
   setPlacementMode(mode) {
     this.placementMode = mode;
@@ -971,12 +974,11 @@ class FloatWarsApp {
       targetMode === 'radar' || targetMode === 'silo' || targetMode === 'sam'
     ) {
       const normMode = targetMode;
-      if (normMode === 'port' && !canBuildPort(player.techs)) {
-        this.showSpawnError(
-          'Odblokuj badanie «Żegluga i Porty» [T] (wymaga 1 Miasta) lub podbij port szarego bota',
-          window.innerWidth * 0.5,
-          window.innerHeight - 150
-        );
+      const lock = normMode === 'silo' || normMode === 'sam'
+        ? this.simulation.getStrategicBuildingLock(player, normMode)
+        : this.simulation.getBuildingTechLock(player, normMode);
+      if (lock) {
+        this.showSpawnError(lock, window.innerWidth * 0.5, window.innerHeight - 150);
         return;
       }
       const count = this.simulation.getBuildingCountForFaction(player, normMode);
@@ -1218,6 +1220,7 @@ class FloatWarsApp {
     if (!lobby) return;
 
     const isSolo = lobby.mode === 'solo';
+    if (this.copyLobbyLinkBtn) this.copyLobbyLinkBtn.hidden = isSolo || !this.saveManager.isCloudMode();
     const isSaved = Boolean(lobby.isSavedLobby);
     const isCloudGuest = isCloudConfigured() && lobby.mode !== 'solo' && !lobby.isHost;
     const settingsLocked = isSaved || isCloudGuest;
@@ -1507,19 +1510,71 @@ class FloatWarsApp {
     }, 1800);
   }
 
-  fallbackCopyText(text) {
+  async copyLobbyLink() {
     try {
-      const area = document.createElement('textarea');
+      const code = this.lobbyManager.getActiveLobby()?.code;
+      if (!isValidRoomCode(code)) return;
+      const link = new URL(location.pathname, location.origin);
+      link.searchParams.set('lobby', code);
+      try {
+        await navigator.clipboard.writeText(link.href);
+      } catch {
+        if (!this.fallbackCopyText(link.href)) throw new Error('Nie udało się skopiować linku do pokoju.');
+      }
+      this.showOnlineProblem('Skopiowano link do pokoju');
+    } catch (error) {
+      this.showOnlineProblem(error.message || 'Nie udało się skopiować linku do pokoju.');
+    }
+  }
+
+  async joinLobbyFromLink(invitedRoom) {
+    try {
+      const url = new URL(location.href);
+      url.searchParams.delete('lobby');
+      url.searchParams.delete('room');
+      history.replaceState(history.state, '', url.href);
+      const code = invitedRoom.trim().toUpperCase();
+      if (!isValidRoomCode(code)) throw new Error('Link zawiera nieprawidłowy kod pokoju.');
+      if (!isCloudConfigured()) throw new Error('Dołączenie z linku wymaga trybu online.');
+      await this.joinOnlineLobbyByCode(code, { waitingOnly: true });
+    } catch (error) {
+      this.showOnlineProblem(error.message || 'Nie udało się dołączyć z linku do pokoju.');
+    }
+  }
+
+  async joinOnlineLobbyByCode(code, { waitingOnly = false } = {}) {
+    if (!(await this.prepareOnlineLobbyIdentity())) throw new Error('Nie udało się potwierdzić sesji Lobby.');
+    let result = await this.saveManager.joinLobby(code);
+    const joinedAsHost = () => result.ok &&
+      (result.data.host_id ?? result.data.hostClientId) === this.accountManager.getLobbyClientId();
+    if (joinedAsHost() && !this.accountManager.getSession()?.userId) {
+      this.accountManager.storeLobbyGuestSession(null);
+      if (!(await this.prepareOnlineLobbyIdentity())) throw new Error('Nie udało się utworzyć osobnej sesji Gościa.');
+      result = await this.saveManager.joinLobby(code);
+    }
+    if (joinedAsHost()) throw new Error('Ten pokój należy do tego konta. Aby dołączyć jako Gracz, użyj Gościa.');
+    if (!result.ok) throw new Error(result.error || 'Pokój nie istnieje lub mecz już się rozpoczął.');
+    if (waitingOnly && result.data.status !== 'waiting') throw new Error('Mecz w tym pokoju już się rozpoczął.');
+    this.enterLobby({
+      mode: 'join', code, visibility: 'private', cloudStatus: result.data,
+      mapId: result.data.settings?.mapId,
+    });
+  }
+
+  fallbackCopyText(text) {
+    const area = document.createElement('textarea');
+    try {
       area.value = text;
       area.setAttribute('readonly', 'true');
       area.style.position = 'fixed';
       area.style.opacity = '0';
       document.body.appendChild(area);
       area.select();
-      document.execCommand('copy');
-      document.body.removeChild(area);
+      return document.execCommand('copy');
     } catch {
-      // Ignoruj
+      return false;
+    } finally {
+      area.remove();
     }
   }
 
@@ -3481,6 +3536,10 @@ class FloatWarsApp {
         this.readoutPrimary.textContent = '👁 Obserwujesz mecz';
         return;
       }
+      if (this.placementMode === 'airdrop') {
+        this.readoutPrimary.textContent = '✈ Wskaż wolny ląd lub wrogie terytorium do desantu.';
+        return;
+      }
       if (this.placementMode === 'missile') {
         this.readoutPrimary.textContent = 'Wskaż cel rakiety na wrogim terytorium';
       } else if (this.placementMode !== 'none') {
@@ -3495,7 +3554,7 @@ class FloatWarsApp {
           airbase: 'Lotnisko',
           radar: 'Radar',
           silo: 'Silos rakietowy',
-          sam: 'SAM',
+          sam: 'Baza Antyrakietowa',
           capital: 'Stolicę',
         };
         this.readoutPrimary.textContent = `Budowa (${names[this.placementMode]}): kliknij swój teren`;
@@ -3758,6 +3817,16 @@ class FloatWarsApp {
     }
 
     const worldPos = this.camera.screenToWorld(screenX, screenY);
+
+    if (this.placementMode === 'airdrop') {
+      const sim = this.simulation;
+      const { x, y } = worldPos;
+      const result = this.runPlayerCommand('attack', 'airdrop', [x, y, sim.sendPercent],
+        () => sim.launchAirAssault(PLAYER_ID, x, y, 'drop', sim.sendPercent));
+      if (result.ok) this.setPlacementMode('none');
+      else this.showSpawnError(result.message, screenX, screenY);
+      return;
+    }
 
     if (this.placementMode === 'missile') {
       const order = this.pendingMissileStrike;
@@ -4134,29 +4203,7 @@ class FloatWarsApp {
       const submit = this.joinCodeForm.querySelector('button[type="submit"]');
       try {
         if (submit) submit.disabled = true;
-        if (!(await this.prepareOnlineLobbyIdentity())) {
-          throw new Error('Nie udało się potwierdzić sesji Lobby.');
-        }
-        let result = await this.saveManager.joinLobby(code);
-        const joinedAsHost = () => result.ok &&
-          (result.data.host_id ?? result.data.hostClientId) === this.accountManager.getLobbyClientId();
-        if (joinedAsHost() && !this.accountManager.getSession()?.userId) {
-          this.accountManager.storeLobbyGuestSession(null);
-          if (!(await this.prepareOnlineLobbyIdentity())) throw new Error('Nie udało się utworzyć osobnej sesji Gościa.');
-          result = await this.saveManager.joinLobby(code);
-        }
-        if (joinedAsHost()) throw new Error('Ten pokój należy do tego konta. Aby dołączyć jako Gracz, użyj Gościa.');
-        if (!result.ok) {
-          if (this.joinCodeError) {
-            this.joinCodeError.textContent = result.error;
-            this.joinCodeError.hidden = false;
-          }
-          return;
-        }
-        this.enterLobby({
-          mode: 'join', code, visibility: 'private', cloudStatus: result.data,
-          mapId: result.data.settings?.mapId,
-        });
+        await this.joinOnlineLobbyByCode(code);
       } catch (error) {
         if (this.joinCodeError) {
           this.joinCodeError.textContent = error.message || 'Nie udało się dołączyć do pokoju.';
@@ -4181,6 +4228,8 @@ class FloatWarsApp {
       this.lobbyManager.setVisibility('public');
       this.renderLobbyState();
     });
+
+    this.copyLobbyLinkBtn?.addEventListener('click', () => this.copyLobbyLink());
 
     this.copyCodeBtn?.addEventListener('click', () => {
       this.copyRoomCodeToClipboard();

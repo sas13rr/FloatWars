@@ -248,7 +248,7 @@ export class DiplomacyManager {
     if (rel.status === 'war' && rel.attitude < 15) {
       return { accepted: false, reason: 'at-war' };
     }
-    if (nowSec - rel.lastProposalAt < 18) {
+    if (nowSec - rel.lastProposalAt < 18 && rel.lastGiftAt <= rel.lastProposalAt) {
       return { accepted: false, reason: 'cooldown' };
     }
 
@@ -268,7 +268,7 @@ export class DiplomacyManager {
       (difficultyAggression - 1.0) * 18;
 
     return {
-      accepted: score >= 24,
+      accepted: score >= 24 - Math.min(18, (rel.giftTrust ?? 0) * 0.45),
       score,
     };
   }

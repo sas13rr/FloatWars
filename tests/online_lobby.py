@@ -112,7 +112,7 @@ class LobbyBackend:
             assert [(p["id"], p["clientId"]) for p in body["players"]] == [(p, p) for p in roster]
             self.room["status"] = "running"
             self.manifest = body
-            assert body["landing"] is True and body["rulesVersion"] == 18 and body["simulationVersion"] == 181
+            assert body["landing"] is True and body["rulesVersion"] == 18 and body["simulationVersion"] == 190
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
             return {"status": "running"}
@@ -205,9 +205,9 @@ class LobbyBackend:
         socket.on_message(receive)
 
 
-def new_client(browser, backend, user, errors):
+def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.8.1')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9')")
     nick = "Gość482" if user == HOST else "Gość483"
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -217,7 +217,7 @@ def new_client(browser, backend, user, errors):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("console", lambda message: errors.append(message.text)
             if message.type == "error" and message.text.startswith(("Nie udało", "Desynchronizacja")) else None)
-    page.goto(ORIGIN, wait_until="domcontentloaded")
+    page.goto(ORIGIN + path, wait_until="domcontentloaded")
     page.wait_for_function("window.__floatWars?.baseMapData")
     return page
 
@@ -395,13 +395,23 @@ def test_online_lobby(browser, eliminated_id=2):
     errors = []
     backend = LobbyBackend()
     host = new_client(browser, backend, HOST, errors)
-    player = new_client(browser, backend, GUEST, errors)
     host.locator("#mode-create-btn").click()
     host.wait_for_function("__floatWars.online?.lobbyOptionsKey")
     expect(host.locator("#btn-lobby-start")).to_be_enabled()
     assert_copied_host_tab_stays_out_of_lobby(host)
-    player.locator("#join-code-input").fill(backend.room["code"])
-    player.locator("#join-code-btn").click()
+    host.evaluate("""() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: async (value) => { window.copiedLobbyLink = value; }
+      } });
+    }""")
+    host.locator("#copy-lobby-link-btn").click()
+    expect(host.locator("#online-menu-toast")).to_have_text("Skopiowano link do pokoju")
+    code = backend.room["code"]
+    assert host.evaluate("window.copiedLobbyLink").endswith(f"?lobby={code}")
+    param = "room" if eliminated_id == 1 else "lobby"
+    player = new_client(browser, backend, GUEST, errors, f"/?{param}={code}&map=world-small")
+    player.wait_for_function("__floatWars.state === 'lobby'")
+    assert player.evaluate("location.search") == "?map=world-small"
     ready = player.locator("#btn-lobby-ready")
     start = host.locator("#btn-lobby-start")
     expect(ready).to_be_enabled()

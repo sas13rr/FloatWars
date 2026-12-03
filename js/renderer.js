@@ -1,3 +1,4 @@
+import { RESOURCE_FACTORY_LIMIT } from './railways.js';
 import { playerFlagImageSource } from './playerFlag.js';
 import { nationalFlagSource } from './nationalFlags.js';
 import {
@@ -585,6 +586,8 @@ export class MapRenderer {
           ctx.drawImage(this.territoryCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
         }
 
+        this.drawFalloutLayer(ctx, simulation, camera, viewBounds);
+
         // Jedno szybkie drawImage dla całej statycznej sieci torów kolejowych (cache offscreen)
         this.syncRailwaysCache(simulation, viewBounds);
         if (this.railCanvas && simulation.railways && simulation.railways.tracks.length > 0) {
@@ -645,7 +648,7 @@ export class MapRenderer {
 
     // 9. Podgląd kursora w trybie budowy (Miasto / Fort / Fabryka z zasięgiem torów / Port / Stolica)
     //    lub podgląd zasięgu kolejowego po najechaniu na istniejącą Fabrykę
-    if (simulation && simulation.active && options.pointerScreen && options.placementMode !== 'missile') {
+    if (simulation && simulation.active && options.pointerScreen && options.placementMode !== 'missile' && options.placementMode !== 'airdrop') {
       if (options.placementMode && options.placementMode !== 'none') {
         this.drawPlacementCursorRing(
           ctx,
@@ -1638,7 +1641,9 @@ export class MapRenderer {
       const titleFont = '700 13px Outfit, system-ui, sans-serif';
       const detailFont = '500 11px Outfit, system-ui, sans-serif';
       const seconds = simulation.getIntegrationSeconds(deposit);
-      const detail = seconds ? `Integracja z państwem: ${seconds}s` : `${model.label} · +${RES_INCOME[type]} złota/s`;
+      const capacity = RESOURCE_FACTORY_LIMIT[type];
+      const detail = seconds ? `Integracja z państwem: ${seconds}s`
+        : `+${RES_INCOME[type]} złota/s${capacity ? ` · Fabryki: ${simulation.railways.getResourceConnectionCount(deposit.x, deposit.y, type)}/${capacity}` : ''}`;
       ctx.font = titleFont;
       const nameWidth = ctx.measureText(model.name).width;
       ctx.font = detailFont;
@@ -2173,7 +2178,7 @@ export class MapRenderer {
   }
 
   drawAirPatrolsAndShipContacts(ctx, simulation, camera, viewBounds) {
-    if (simulation.airPatrols.length === 0 && simulation.airTradeFlights.length === 0 && !simulation.getPlayerFaction()?.radars.length) return;
+    if (simulation.airPatrols.length === 0 && simulation.airTradeFlights.length === 0 && simulation.airMissions.length === 0 && !simulation.getPlayerFaction()?.radars.length) return;
     ctx.save();
     try {
       const margin = 25 / camera.zoom;
@@ -2192,22 +2197,25 @@ export class MapRenderer {
 
       const patrols = simulation.airPatrols;
       const flights = simulation.airTradeFlights;
-      for (let i = 0; i < patrols.length + flights.length; i += 1) {
-        const plane = i < patrols.length ? patrols[i] : flights[i - patrols.length];
+      const missions = simulation.airMissions;
+      const civilianCount = patrols.length + flights.length;
+      for (let i = 0; i < civilianCount + missions.length; i += 1) {
+        const plane = i < patrols.length ? patrols[i]
+          : i < civilianCount ? flights[i - patrols.length] : missions[i - civilianCount];
         if (!inViewport(viewBounds, plane.x, plane.y, margin)) continue;
         const pos = camera.worldToScreen(plane.x, plane.y);
         ctx.save();
         ctx.translate(pos.x, pos.y);
         ctx.rotate(plane.angle);
         const cargo = plane.partnerId !== undefined;
-        if (cargo) {
-          ctx.strokeStyle = '#d1f6f88c';
+        if (cargo || plane.kind) {
+          ctx.strokeStyle = plane.kind === 'support' ? '#fbbf24' : plane.kind === 'drop' ? '#67e8f9' : '#d1f6f88c';
           ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.moveTo(-7, 0);
           ctx.lineTo(-23, 0);
           ctx.stroke();
-          ctx.scale(0.75, 0.75);
+          if (cargo) ctx.scale(0.75, 0.75);
         }
         ctx.beginPath();
         ctx.moveTo(9, 0);
@@ -2222,7 +2230,7 @@ export class MapRenderer {
         ctx.lineTo(-4, 8);
         ctx.lineTo(1, 2);
         ctx.closePath();
-        ctx.fillStyle = cargo ? '#ffe4a0' : (plane.ownerId === PLAYER_ID ? '#e0f2fe' : simulation.factions.get(plane.ownerId)?.colorHex ?? '#e0f2fe');
+        ctx.fillStyle = plane.kind === 'support' ? '#fbbf24' : plane.kind === 'drop' ? '#67e8f9' : cargo ? '#ffe4a0' : (plane.ownerId === PLAYER_ID ? '#e0f2fe' : simulation.factions.get(plane.ownerId)?.colorHex ?? '#e0f2fe');
         ctx.strokeStyle = '#172c42';
         ctx.fill();
         ctx.stroke();
@@ -2248,6 +2256,51 @@ export class MapRenderer {
       }
     } catch (error) {
       console.error('Nie udało się narysować patroli lub wykrytych statków.', error);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawFalloutLayer(ctx, simulation, camera, viewBounds) {
+    if (!simulation.falloutZones.length) return;
+    ctx.save();
+    try {
+      const spacing = Math.max(8, 3 * camera.zoom);
+      for (const zone of simulation.falloutZones) {
+        if (!inViewport(viewBounds, zone.x, zone.y, zone.radius)) continue;
+        const { x, y } = camera.worldToScreen(zone.x, zone.y);
+        const radius = zone.radius * camera.zoom;
+        const alpha = Math.min(1, (zone.expiresTick - simulation.simTickCount) / 100);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(144, 255, 91, .23)';
+        ctx.strokeStyle = '#b7fc7c';
+        ctx.lineWidth = 1.4;
+        ctx.fill();
+        ctx.stroke();
+        ctx.clip();
+        ctx.beginPath();
+        const top = Math.max(0, y - radius);
+        const bottom = Math.min(this.viewHeight, y + radius);
+        for (let at = x - radius; at < x + radius * 2; at += spacing) {
+          ctx.moveTo(at, top);
+          ctx.lineTo(at - (bottom - top), bottom);
+        }
+        ctx.strokeStyle = 'rgba(210, 255, 131, .36)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (radius > 22) {
+          ctx.font = '700 12px Outfit, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#dbffa4';
+          ctx.fillText('☢ Skażenie', x, y);
+        }
+        ctx.restore();
+      }
+    } catch (error) {
+      console.error('Nie udało się narysować stref skażenia.', error);
     } finally {
       ctx.restore();
     }

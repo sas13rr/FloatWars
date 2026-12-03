@@ -1,3 +1,4 @@
+import { RESOURCE_FACTORY_LIMIT } from './railways.js';
 import { RES_INCOME } from './mapsConfig.js';
 import { nationalFlagSource } from './nationalFlags.js';
 import {
@@ -248,6 +249,7 @@ export class GameHud {
     // Panel Dyplomacji pod PPM
     this.dipPopoverEl = document.getElementById('diplomacy-popover');
     this.airPatrolPopoverEl = document.getElementById('air-patrol-popover');
+    this.airDropBtn = document.getElementById('airdrop-btn');
     this.airPatrolBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('air-patrol-btn'));
     this.airPatrolStatusEl = document.getElementById('air-patrol-status');
     this.airPatrolPoint = null;
@@ -610,6 +612,15 @@ export class GameHud {
         }
       });
     }
+
+    this.airDropBtn?.addEventListener('click', () => {
+      try {
+        this.closeDiplomacy();
+        this.callbacks.onAimAirDrop();
+      } catch (error) {
+        console.error('Nie udało się wskazać celu desantu powietrznego.', error);
+      }
+    });
 
     this.airPatrolBtn?.addEventListener('click', (e) => {
       try {
@@ -1299,6 +1310,7 @@ export class GameHud {
 
   syncAirPatrolPopover(sim) {
     if (!this.airPatrolBtn || !this.airPatrolStatusEl) return;
+    if (this.airDropBtn) this.airDropBtn.hidden = !this.airPatrolPoint || !sim.getPlayerFaction()?.airbases.length;
     this.airPatrolBtn.hidden = !this.airPatrolPoint;
     this.airPatrolStatusEl.hidden = !this.airPatrolPoint;
     if (!this.airPatrolPoint) return;
@@ -1396,7 +1408,8 @@ export class GameHud {
 
     if (this.dipTroopsSlider && this.dipTroopsPreview) {
       const pct = (Number(this.dipTroopsSlider.value) || 25) / 100;
-      const amt = Math.floor(player.soldiers * pct);
+      const target = sim.factions.get(this.openDiplomacyNationId);
+      const amt = sim.getTroopGiftAmount(player, target, pct);
       this.dipTroopsPreview.textContent = `${Math.round(pct * 100)}% (${formatTroops(amt)})`;
       if (this.dipSendTroopsBtn) this.dipSendTroopsBtn.disabled = amt < 25;
     }
@@ -1701,8 +1714,10 @@ export class GameHud {
     const name = isCapital ? site.name ?? 'Stolica' : site.type === 'oil' ? 'Ropa'
       : site.type === 'gold' ? 'Kopalnia złota' : 'Kopalnia węgla';
     setHudText(this.siteCardTitle, name);
+    const capacity = RESOURCE_FACTORY_LIMIT[site.type];
+    const supply = capacity ? ` · Fabryki z dostawą ${sim.railways.getResourceConnectionCount(site.x, site.y, site.type)}/${capacity}` : '';
     setHudText(this.siteCardBonus, isCapital ? (site.cityBonusLabel || 'Premia Dużego Miasta')
-      : `+${RES_INCOME[site.type]} złota/s${site.type === 'coal' ? ' · dostawy węgla do Fabryk' : ''}`);
+      : `+${RES_INCOME[site.type]} złota/s${supply}`);
     setHudText(this.siteCardDefense, defense ? `Minimalna fala: ${Math.max(25, defense)} żołnierzy · koszt dojścia zależy od frontu` : '');
     setHudText(this.siteCardStatus, seconds ? `Integracja z państwem: ${seconds}s` : own ? 'Premia aktywna' : '');
     this.siteCardAttack.hidden = own;
@@ -1805,7 +1820,7 @@ export class GameHud {
   /**
    * Synchronizuje cały HUD ze stanem symulacji (throttling ~5 Hz = 200 ms, lub natychmiast przy `force = true`).
    * @param {import('./simulation.js').GameSimulation} sim
-   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile'} placementMode
+   * @param {'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'airdrop' | 'missile'} placementMode
    * @param {boolean} [force=false]
    */
   sync(sim, placementMode = 'none', force = false) {
@@ -1947,28 +1962,31 @@ export class GameHud {
 
     const fortCost = sim.getNextBuildingCost('fort');
     const fortLimit = sim.getBuildingLimitForFaction(player, 'fort');
-    const canFort = player.gold >= fortCost && player.forts.length < fortLimit;
+    const fortLock = sim.getBuildingTechLock(player, 'fort');
+    const canFort = !fortLock && player.gold >= fortCost && player.forts.length < fortLimit;
     if (this.buildFortBtn) {
       this.buildFortBtn.classList.toggle('is-affordable', canFort);
       this.buildFortBtn.classList.toggle('is-active-mode', placementMode === 'fort');
       this.buildFortBtn.disabled = !canFort && placementMode !== 'fort';
     }
     if (this.buildFortMetaEl) {
-      setHudText(this.buildFortMetaEl, `${formatGold(fortCost)} zł · ${player.forts.length}/${fortLimit}`);
+      setHudText(this.buildFortMetaEl, fortLock ?? `${formatGold(fortCost)} zł · ${player.forts.length}/${fortLimit}`);
     }
 
     const factoryCost = sim.getNextBuildingCost('factory');
     const factoryLimit = sim.getBuildingLimitForFaction(player, 'factory');
     const factoryCount = (player.factories || []).length;
-    const canFactory = player.gold >= factoryCost && factoryCount < factoryLimit;
+    const factoryLock = sim.getBuildingTechLock(player, 'factory');
+    const canFactory = !factoryLock && player.gold >= factoryCost && factoryCount < factoryLimit;
     const isFactoryMode = placementMode === 'factory';
     if (this.buildFactoryBtn) {
       this.buildFactoryBtn.classList.toggle('is-affordable', canFactory);
       this.buildFactoryBtn.classList.toggle('is-active-mode', isFactoryMode);
       this.buildFactoryBtn.disabled = !canFactory && !isFactoryMode;
+      this.buildFactoryBtn.title = factoryLock ?? 'Dostawy kolejowe: do 1 Fabryki z Kopalni węgla i do 2 Fabryk ze złoża Ropy.';
     }
     if (this.buildFactoryMetaEl) {
-      setHudText(this.buildFactoryMetaEl, `${formatGold(factoryCost)} zł · ${factoryCount}/${factoryLimit}`);
+      setHudText(this.buildFactoryMetaEl, factoryLock ?? `${formatGold(factoryCost)} zł · ${factoryCount}/${factoryLimit}`);
     }
 
     const capProg = sim.getCapitalProgress();
@@ -1986,9 +2004,9 @@ export class GameHud {
         this.foundCapitalBtn.classList.toggle('is-active-mode', placementMode === 'capital');
         this.foundCapitalBtn.disabled = !capProg.canFound && placementMode !== 'capital';
         if (titleEl) titleEl.textContent = capProg.canFound ? 'Załóż Stolicę!' : 'Stolica';
-        setHudText(this.foundCapitalMetaEl, capProg.canFound
+        setHudText(this.foundCapitalMetaEl, sim.getBuildingTechLock(player, 'capital') ?? (capProg.canFound
           ? 'Gotowe — kliknij'
-          : `${capProg.cities}/${capProg.reqCities}M · ${formatTroops(Math.min(capProg.tiles, capProg.reqTiles))}/${formatTroops(capProg.reqTiles)}`);
+          : `${capProg.cities}/${capProg.reqCities}M · ${formatTroops(Math.min(capProg.tiles, capProg.reqTiles))}/${formatTroops(capProg.reqTiles)} · ${formatGold(capProg.reqGold)} zł`));
       }
     }
 
@@ -2017,12 +2035,14 @@ export class GameHud {
       const cost = sim.getBuildingCostForFaction(player, 'mine');
       const limit = sim.getBuildingLimitForFaction(player, 'mine');
       const count = sim.getBuildingCountForFaction(player, 'mine');
-      const canBuild = player.gold >= cost && count < limit;
+      const lock = sim.getBuildingTechLock(player, 'mine');
+      const canBuild = !lock && player.gold >= cost && count < limit;
       const isActive = placementMode === 'mine';
       this.buildMineBtn.classList.toggle('is-affordable', canBuild);
       this.buildMineBtn.classList.toggle('is-active-mode', isActive);
+      this.buildMineBtn.title = lock ?? 'Wybuch zabiera 12% siły fali i spowalnia natarcie o 2,5 s.';
       this.buildMineBtn.disabled = !canBuild && !isActive;
-      setHudText(this.buildMineMetaEl, `${formatGold(cost)} zł · ${count}/${limit}`);
+      setHudText(this.buildMineMetaEl, lock ?? `${formatGold(cost)} zł · ${count}/${limit}`);
     }
 
     if (this.buildMilitaryBaseBtn && this.buildMilitaryBaseMetaEl) {
@@ -2033,14 +2053,11 @@ export class GameHud {
       const hasTech = canBuildMilitaryBase(player.techs);
       const canBuild = hasTech && player.gold >= cost && count < limit;
       const isActive = placementMode === type;
-      const unlocks = sim.getMilitaryBaseUnlocks(player);
       this.buildMilitaryBaseBtn.classList.toggle('is-affordable', canBuild);
       this.buildMilitaryBaseBtn.classList.toggle('is-active-mode', isActive);
       this.buildMilitaryBaseBtn.disabled = !canBuild && !isActive;
       this.buildMilitaryBaseBtn.title = !hasTech ? 'Odblokuj „Militaryzację” w Badaniach [T]'
-        : unlocks.canBuildAirfield && unlocks.canBuildDefenseShips
-          ? '+10% regeneracji i tempa ataku w promieniu 40 px. Spełniono warunek Lotniska i okrętów obronnych.'
-          : '+10% regeneracji i tempa ataku w promieniu 40 px. Baza jest wymagana do odblokowania Lotniska i okrętów obronnych.';
+        : 'Każda aktywna baza daje +1,5% siły ataku i +16% regeneracji na polach w promieniu 40 px.';
       setHudText(this.buildMilitaryBaseMetaEl, hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Militaryzacja');
     }
 
@@ -2055,19 +2072,21 @@ export class GameHud {
       this.buildAirbaseBtn.classList.toggle('is-affordable', canBuild);
       this.buildAirbaseBtn.classList.toggle('is-active-mode', isActive);
       this.buildAirbaseBtn.disabled = !canBuild && !isActive;
-      this.buildAirbaseBtn.title = unlocked ? 'Do 3 patroli o zasięgu 38 px i automatyczny handel lotniczy.' : 'Wymaga Bazy wojskowej';
-      setHudText(this.buildAirbaseMetaEl, unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Baza wojskowa');
+      const lock = sim.getBuildingTechLock(player, type) ?? 'Wymaga Bazy wojskowej';
+      this.buildAirbaseBtn.title = unlocked ? 'Desant powietrzny, naloty wsparcia, patrole i handel w czasie pokoju.' : lock;
+      setHudText(this.buildAirbaseMetaEl, unlocked ? `${formatGold(cost)} zł · ${count}/${limit}` : lock);
     }
     if (this.buildRadarBtn && this.buildRadarMetaEl) {
       const cost = sim.getBuildingCostForFaction(player, 'radar');
       const limit = sim.getBuildingLimitForFaction(player, 'radar');
       const count = sim.getBuildingCountForFaction(player, 'radar');
-      const canBuild = player.gold >= cost && count < limit;
+      const lock = sim.getBuildingTechLock(player, 'radar');
+      const canBuild = !lock && player.gold >= cost && count < limit;
       const isActive = placementMode === 'radar';
       this.buildRadarBtn.classList.toggle('is-affordable', canBuild);
       this.buildRadarBtn.classList.toggle('is-active-mode', isActive);
       this.buildRadarBtn.disabled = !canBuild && !isActive;
-      setHudText(this.buildRadarMetaEl, `${formatGold(cost)} zł · ${count}/${limit}`);
+      setHudText(this.buildRadarMetaEl, lock ?? `${formatGold(cost)} zł · ${count}/${limit}`);
     }
     if (this.buildFarmBtn && this.buildFarmMetaEl) {
       const cost = sim.getBuildingCostForFaction(player, 'farm');
@@ -2099,7 +2118,7 @@ export class GameHud {
       meta.textContent = lock ? '🔒 Baza i badanie' : `${formatGold(cost)} zł · ${count}/${limit}`;
     }
 
-    // 5. Przycisk [T] Badania — Żegluga i Porty od 1 Miasta, główne 3×3 od Stolicy
+    // 5. Badania na pięciu poziomach.
     const hasCapital = Boolean(player.capital);
     const totalPop = player.soldiers + player.workers;
     const cityCount = player.cities.length;
@@ -2110,13 +2129,7 @@ export class GameHud {
       this.techBtn.setAttribute('aria-expanded', this.isTechModalOpen ? 'true' : 'false');
     }
     if (this.techMetaEl) {
-      setHudText(this.techMetaEl, hasCapital
-        ? '3×3 ulepsz.'
-        : hasPortTech
-          ? 'Wymaga Stolicy'
-          : cityCount > 0
-            ? 'Porty gotowe!'
-            : 'Porty (1M)');
+      setHudText(this.techMetaEl, hasCapital ? 'Badania Poz. 1–5' : cityCount > 0 ? 'Badania Poz. 1–3' : 'Wymaga Miasta');
     }
     if (this.techDotEl) {
       this.techDotEl.hidden = !techAvailable;
@@ -2149,10 +2162,11 @@ export class GameHud {
         port: 'Port — kliknij własne wybrzeże',
         mine: 'Mina — kliknij własne pole',
         militaryBase: 'Baza wojskowa — wskaż miejsce na swoim terenie',
-        airbase: 'Lotnisko — patrole i automatyczny handel lotniczy. Wskaż własne pole.',
+        airbase: 'Lotnisko — desant, naloty, patrole i handel. Wskaż własne pole.',
         radar: 'Radar — wskaż miejsce na swoim terenie',
         silo: 'Silos rakietowy — wskaż miejsce na swoim terenie',
-        sam: 'SAM — wskaż miejsce na swoim terenie',
+        sam: 'Baza Antyrakietowa — wskaż miejsce na swoim terenie',
+        airdrop: 'Desant powietrzny — wskaż cel na lądzie',
         missile: 'Wskaż wrogie terytorium, aby odpalić rakietę',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
