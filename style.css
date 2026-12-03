@@ -5383,3 +5383,27 @@ body.admin-page {
   font-size: 0.83rem;
   pointer-events: none;
 }
+
+.missile-confirm-btn {
+  border-color: #db8d54;
+  background: linear-gradient(#9d4228, #70301f);
+  color: #fff4e3;
+}
+
+.missile-confirm-btn[hidden] {
+  display: none;
+}
+
+.missile-confirm-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+#map-target-name {
+  overflow-wrap: anywhere;
+}
+
+.air-patrol-popover {
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+}

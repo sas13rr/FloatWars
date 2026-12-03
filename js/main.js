@@ -305,12 +305,13 @@ class FloatWarsApp {
       onSpeedBadgeClick: () => this.openEscapeModal(),
       onStepSoloSpeed: (delta, wrap = false) => this.stepSoloSpeed(delta, wrap),
       onTogglePlacement: (mode) => this.togglePlacementMode(mode),
-      onAimMissile: (siloId, type) => {
+      onAimMissile: (siloId, type, target) => {
         const check = this.simulation.getMissileLaunchInfo(PLAYER_ID, siloId, type);
         if (!check.ok) return;
-        this.pendingMissileStrike = { siloId, type };
+        this.pendingMissileStrike = { siloId, type, target };
         this.setPlacementMode('missile');
       },
+      onConfirmMissile: () => this.confirmMissileStrike(),
       onAimAirDrop: () => this.setPlacementMode('airdrop'),
       onDispatchAirPatrol: (x, y) => {
         const result = this.runPlayerCommand('attack', 'patrol', [x, y],
@@ -947,6 +948,7 @@ class FloatWarsApp {
       if (this.simulation.active) {
         this.hud.sync(this.simulation, this.placementMode, true);
       }
+      this.hud.syncMissileAim(this.pendingMissileStrike);
     } catch (error) {
       console.error('Nie udało się zaktualizować trybu budowy.', error);
     }
@@ -3645,7 +3647,7 @@ class FloatWarsApp {
         return;
       }
       if (this.placementMode === 'missile') {
-        this.readoutPrimary.textContent = 'Wskaż cel rakiety na wrogim terytorium';
+        this.readoutPrimary.textContent = 'Wybierz cel rakiety i naciśnij „Wystrzel”';
       } else if (this.placementMode !== 'none') {
         const names = {
           city: 'Miasto',
@@ -3665,7 +3667,7 @@ class FloatWarsApp {
       } else if (this.simulation.paused) {
         this.readoutPrimary.textContent = 'Pauza (P wznawia)';
       } else {
-        this.readoutPrimary.textContent = 'LPM: Atak · PPM: Dyplomacja';
+        this.readoutPrimary.textContent = 'LPM: Atak · PPM: Rozkazy i Dyplomacja';
       }
     }
   }
@@ -3912,8 +3914,9 @@ class FloatWarsApp {
 
     // Jeśli otwarty jest panel Dyplomacji lub Ulepszania Miasta, kliknięcie na mapie go zamyka
     if (this.hud.isDiplomacyOpen()) {
+      const targetMenu = this.hud.missileTarget !== null;
       this.hud.closeDiplomacy();
-      return;
+      if (!targetMenu) return;
     }
     if (this.hud.isCityUpgradeOpen()) {
       this.hud.closeCityUpgradePopover();
@@ -3938,14 +3941,19 @@ class FloatWarsApp {
         this.setPlacementMode('none');
         return;
       }
-      const result = this.runPlayerCommand('missile', 'launch', [order.siloId, order.type, worldPos.x, worldPos.y],
-          () => this.simulation.launchMissile(PLAYER_ID, order.siloId, order.type, worldPos.x, worldPos.y));
-      if (result.ok) {
-        this.hideSpawnError();
-        this.setPlacementMode('none');
-      } else {
-        this.showSpawnError(result.message, screenX, screenY);
+      const city = this.findForeignCityAtScreen(screenX, screenY);
+      const x = Math.floor(city?.x ?? worldPos.x);
+      const y = Math.floor(city?.y ?? worldPos.y);
+      const target = this.simulation.getFactionAt(x, y);
+      if (!target || target.id === PLAYER_ID ||
+          this.simulation.diplomacy.isAllied(PLAYER_ID, target.id, this.simulation.elapsedSeconds)) {
+        this.showSpawnError('Wskaż wrogie terytorium', screenX, screenY);
+        return;
       }
+      order.target = { x, y };
+      this.hideSpawnError();
+      this.hud.syncMissileAim(order);
+      this.needsRender = true;
       return;
     }
 
@@ -3969,16 +3977,18 @@ class FloatWarsApp {
       return;
     }
 
-    const repeatingOrder = this.simulation.getAttackAtOrderPoint(PLAYER_ID, Math.floor(worldPos.x), Math.floor(worldPos.y));
-    if (!repeatingOrder && this.openSiteAtScreen(screenX, screenY)) return;
+    const foreignCity = this.findForeignCityAtScreen(screenX, screenY);
+    const attackPoint = foreignCity ? { x: foreignCity.x + 0.5, y: foreignCity.y + 0.5 } : worldPos;
+    const repeatingOrder = this.simulation.getAttackAtOrderPoint(PLAYER_ID, Math.floor(attackPoint.x), Math.floor(attackPoint.y));
+    if (!foreignCity && !repeatingOrder && this.openSiteAtScreen(screenX, screenY)) return;
     if (this.hud.siteCard) {
       this.hud.closeSiteCard();
-      if (!repeatingOrder) return;
+      if (!repeatingOrder && !foreignCity) return;
     }
-    if (!repeatingOrder && (this.tryDisarmMineAtScreen(screenX, screenY) || this.openSiloAtScreen(screenX, screenY))) return;
+    if (!foreignCity && !repeatingOrder && this.tryDisarmMineAtScreen(screenX, screenY)) return;
 
     // Kliknięcie na własne zwykłe Miasto otwiera panel ulepszenia do Dużego Miasta
-    const clickedCity = !repeatingOrder && this.findOwnRegularCityAtScreen(screenX, screenY);
+    const clickedCity = !foreignCity && !repeatingOrder && this.findOwnRegularCityAtScreen(screenX, screenY);
     if (clickedCity) {
       const rect = this.canvas.getBoundingClientRect();
       this.hud.openCityUpgradePopover(
@@ -3990,7 +4000,7 @@ class FloatWarsApp {
       return;
     }
 
-    const clickedFarm = !repeatingOrder && this.findOwnFarmAtScreen(screenX, screenY);
+    const clickedFarm = !foreignCity && !repeatingOrder && this.findOwnFarmAtScreen(screenX, screenY);
     if (clickedFarm) {
       try {
         const rect = this.canvas.getBoundingClientRect();
@@ -4002,8 +4012,8 @@ class FloatWarsApp {
     }
 
     // Domyślnie: atak / ekspansja / Reinforce / Kontratak
-    const res = this.runPlayerCommand('attack', 'launch', [worldPos.x, worldPos.y, this.simulation.sendPercent],
-          () => this.simulation.launchExpansionAttack(worldPos.x, worldPos.y));
+    const res = this.runPlayerCommand('attack', 'launch', [attackPoint.x, attackPoint.y, this.simulation.sendPercent],
+          () => this.simulation.launchExpansionAttack(attackPoint.x, attackPoint.y));
     if (!res.ok) {
       if (res.message) {
         this.showSpawnError(res.message, screenX, screenY);
@@ -4017,6 +4027,51 @@ class FloatWarsApp {
     this.needsRender = true;
   }
 
+  confirmMissileStrike() {
+    try {
+      const order = this.pendingMissileStrike;
+      if (this.state !== 'running' || this.placementMode !== 'missile' || !order?.target || this.hud.spectating) return;
+      const { x, y } = order.target;
+      const result = this.runPlayerCommand('missile', 'launch', [order.siloId, order.type, x, y],
+        () => this.simulation.launchMissile(PLAYER_ID, order.siloId, order.type, x, y));
+      if (result.ok) {
+        this.hideSpawnError();
+        this.setPlacementMode('none');
+      } else {
+        const point = this.camera.worldToScreen(x, y);
+        this.showSpawnError(result.message, point.x, point.y);
+      }
+    } catch (error) {
+      console.error('Nie udało się potwierdzić wystrzelenia rakiety.', error);
+    }
+  }
+
+  findForeignCityAtScreen(screenX, screenY) {
+    const unit = this.renderer.getCapitalPixelUnit(this.camera);
+    const detail = this.renderer.getMapDetailLevel(this.camera);
+    let distance = (detail === 0 ? 5 : Math.max(9, Math.min(18, unit * 6))) ** 2;
+    let closest = null;
+    const check = (site, faction, modelHeight) => {
+      if (!site || this.simulation.getFactionAt(site.x, site.y)?.id !== faction.id) return;
+      const point = this.camera.worldToScreen(site.x, site.y);
+      const dy = screenY - point.y;
+      const roof = -unit * modelHeight;
+      const verticalDistance = dy < roof ? roof - dy : Math.max(0, dy);
+      const hit = (screenX - point.x) ** 2 + verticalDistance ** 2;
+      if (hit > distance) return;
+      distance = hit;
+      closest = { x: Math.floor(site.x), y: Math.floor(site.y), faction, name: site.landmarkName ?? site.name };
+    };
+    for (const faction of this.simulation.factions.values()) {
+      if (faction.id === PLAYER_ID || !faction.tileCount) continue;
+      check(faction.capital, faction, 4);
+      check(faction.historicalCap, faction, 4);
+      for (const site of faction.grandCities) check(site, faction, 4);
+      if (detail > 0) for (const site of faction.cities) check(site, faction, 3);
+    }
+    return closest;
+  }
+
   handleRunningRightClick(clientX, clientY) {
     if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
       return;
@@ -4028,12 +4083,17 @@ class FloatWarsApp {
 
     const local = this.getCanvasLocalCoords(clientX, clientY);
     const worldPos = this.camera.screenToWorld(local.x, local.y);
-    const faction = this.simulation.getFactionAt(worldPos.x, worldPos.y);
+    const city = this.findForeignCityAtScreen(local.x, local.y);
+    const faction = city?.faction ?? this.simulation.getFactionAt(worldPos.x, worldPos.y);
 
     if (faction?.id === PLAYER_ID) {
       if (this.openSiloAtScreen(local.x, local.y)) return;
       const port = faction.ports.find(({ x, y }) => Math.hypot(x - worldPos.x, y - worldPos.y) <= 3);
       this.hud.openAirPatrol(worldPos, clientX, clientY, this.simulation, port?.id);
+    } else if (faction && !this.simulation.diplomacy.isAllied(PLAYER_ID, faction.id, this.simulation.elapsedSeconds)) {
+      const x = city?.x ?? Math.floor(worldPos.x);
+      const y = city?.y ?? Math.floor(worldPos.y);
+      this.hud.openTargetOrders({ x, y, id: faction.id, name: city?.name ?? faction.name }, clientX, clientY, this.simulation);
     } else if (this.simulation.canUseDiplomacyWith(faction?.id)) {
       this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation);
     } else if (this.simulation.naval.isDefenseShipStation(
@@ -5130,6 +5190,7 @@ class FloatWarsApp {
         animTimeSec: this.animTimeSec,
         reducedMotion: this.reducedMotion,
         placementMode: this.placementMode,
+        missileAim: this.pendingMissileStrike,
         pointerScreen: { x: this.pointerScreenX, y: this.pointerScreenY },
       });
 

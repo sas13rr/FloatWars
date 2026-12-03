@@ -52,7 +52,8 @@ export class GameHud {
    *   onPauseToggle: () => void,
    *   onOpenMenu: () => void,
    *   onTogglePlacement: (mode: 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam') => void,
-   *   onAimMissile: (siloId: string, type: string) => void,
+   *   onAimMissile: (siloId: string, type: string, target?: {x: number, y: number} | null) => void,
+   *   onConfirmMissile: () => void,
    *   onDispatchAirPatrol: (x: number, y: number) => { ok: boolean, message?: string },
    *   onUpgradeFarm: (farmId: string) => { ok: boolean, message?: string, building?: { type: string } },
    *   onBuildDefenseShip: (portId: string) => { ok: boolean, message?: string },
@@ -139,6 +140,7 @@ export class GameHud {
     this.placementBannerEl = document.getElementById('hud-placement-banner');
     this.placementTextEl = document.getElementById('hud-placement-text');
     this.placementCancelBtn = document.getElementById('hud-placement-cancel');
+    this.missileConfirmBtn = document.getElementById('hud-missile-confirm');
     this.navalAlertsEl = document.getElementById('hud-naval-alerts');
 
     this.goldValueEl = document.getElementById('hud-gold-value');
@@ -264,6 +266,9 @@ export class GameHud {
     this.defenseShipStatusEl = document.getElementById('defense-ship-status');
     this.defenseShipOrder = null;
     this.missileSiloId = null;
+    this.missileTarget = null;
+    this.mapTargetNameEl = document.getElementById('map-target-name');
+    this.mapTargetDiplomacyBtn = document.getElementById('map-target-diplomacy');
     this.missileOrderButtons = Array.from(this.airPatrolPopoverEl?.querySelectorAll('[data-missile-type]') ?? []);
     this.missileOrderStatusEl = document.getElementById('missile-order-status');
     this.dipFlagEl = document.getElementById('dip-flag');
@@ -586,12 +591,28 @@ export class GameHud {
       btn.addEventListener('click', (e) => {
         try {
           e.stopPropagation();
-          if (this.missileSiloId !== null) this.callbacks.onAimMissile(this.missileSiloId, btn.dataset.missileType);
+          const type = btn.dataset.missileType;
+          const silo = this.getMissileOrder(this.lastSim, type).silo;
+          if (silo) this.callbacks.onAimMissile(silo.id, type, this.missileTarget);
         } catch (error) {
           console.error('Nie udało się wybrać ładunku.', error);
         }
       });
     }
+
+    this.mapTargetDiplomacyBtn?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (!this.missileTarget || !this.lastSim) return;
+      try {
+        this.openDiplomacy(this.missileTarget.id, this.mapTargetClientX, this.mapTargetClientY, this.lastSim);
+      } catch (error) {
+        console.error('Nie udało się otworzyć Dyplomacji.', error);
+      }
+    });
+    this.missileConfirmBtn?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onConfirmMissile();
+    });
 
     this.airDropBtn?.addEventListener('click', () => {
       try {
@@ -1257,7 +1278,11 @@ export class GameHud {
     this.openMapOrders(null, null, clientX, clientY, sim, siloId);
   }
 
-  openMapOrders(point, order, clientX, clientY, sim, siloId = null) {
+  openTargetOrders(target, clientX, clientY, sim) {
+    this.openMapOrders(null, null, clientX, clientY, sim, null, target);
+  }
+
+  openMapOrders(point, order, clientX, clientY, sim, siloId = null, target = null) {
     if (!this.airPatrolPopoverEl) return;
     try {
       this.closeDiplomacy();
@@ -1267,7 +1292,16 @@ export class GameHud {
       this.airPatrolPoint = point;
       this.defenseShipOrder = order;
       this.missileSiloId = siloId;
-      const label = siloId !== null ? 'Silos rakietowy' : order?.portId != null ? 'Lotnictwo i Port' : point ? 'Lotnictwo' : 'Obrona wybrzeża';
+      this.missileTarget = target;
+      this.lastSim = sim;
+      this.mapTargetClientX = clientX;
+      this.mapTargetClientY = clientY;
+      if (this.mapTargetNameEl) {
+        this.mapTargetNameEl.hidden = !target;
+        setHudText(this.mapTargetNameEl, target?.name ?? '');
+      }
+      if (this.mapTargetDiplomacyBtn) this.mapTargetDiplomacyBtn.hidden = !target || !sim.canUseDiplomacyWith(target.id);
+      const label = target ? `Rozkazy · ${target.name}` : siloId !== null ? 'Silos rakietowy' : order?.portId != null ? 'Lotnictwo i Port' : point ? 'Lotnictwo' : 'Obrona wybrzeża';
       this.airPatrolPopoverEl.setAttribute('aria-label', label);
       this.syncAirPatrolPopover(sim);
       this.syncDefenseShipOrder(sim);
@@ -1275,7 +1309,7 @@ export class GameHud {
       this.airPatrolPopoverEl.hidden = false;
       const { offsetWidth, offsetHeight } = this.airPatrolPopoverEl;
       const left = Math.max(10, Math.min(clientX + 12, window.innerWidth - offsetWidth - 10));
-      const top = Math.max(10, Math.min(clientY - 24, window.innerHeight - offsetHeight - 132));
+      const top = Math.max(10, Math.min(clientY + 10, window.innerHeight - offsetHeight - 10));
       this.airPatrolPopoverEl.style.left = `${left}px`;
       this.airPatrolPopoverEl.style.top = `${top}px`;
     } catch (error) {
@@ -1313,21 +1347,56 @@ export class GameHud {
     if (this.defenseShipStatusEl.textContent !== status) this.defenseShipStatusEl.textContent = status;
   }
 
+  getMissileOrder(sim, type) {
+    if (!sim) return { ok: false };
+    if (this.missileSiloId !== null) return sim.getMissileLaunchInfo(PLAYER_ID, this.missileSiloId, type);
+    const target = this.missileTarget;
+    if (!target) return { ok: false };
+    if (sim.getFactionAt(target.x, target.y)?.id !== target.id ||
+        sim.diplomacy.isAllied(PLAYER_ID, target.id, sim.elapsedSeconds)) {
+      return { ok: false, message: 'Cel przestał być wrogim terytorium.' };
+    }
+    let best = null;
+    let distance = Infinity;
+    let message = 'Zbuduj Silos rakietowy.';
+    for (const silo of sim.getPlayerFaction()?.silos ?? []) {
+      const check = sim.getMissileLaunchInfo(PLAYER_ID, silo.id, type);
+      if (!check.ok) {
+        message = check.message;
+        continue;
+      }
+      const next = (silo.x - target.x) ** 2 + (silo.y - target.y) ** 2;
+      if (next < distance) {
+        best = check;
+        distance = next;
+      }
+    }
+    return best ?? { ok: false, message };
+  }
+
   syncMissileOrders(sim) {
-    const open = this.missileSiloId !== null;
+    const open = this.missileSiloId !== null || this.missileTarget !== null;
     for (const btn of this.missileOrderButtons) btn.hidden = !open;
     if (this.missileOrderStatusEl) this.missileOrderStatusEl.hidden = !open;
     if (!open) return;
-    let message = '';
+    let available = false;
+    let blockage = '';
     for (const btn of this.missileOrderButtons) {
       const type = btn.dataset.missileType;
-      const check = sim.getMissileLaunchInfo(PLAYER_ID, this.missileSiloId, type);
-      btn.textContent = `${NUKE_NAMES[type]} (${formatGold(NUKE_COSTS[type])} zł)`;
+      const check = this.getMissileOrder(sim, type);
+      setHudText(btn, `${NUKE_NAMES[type]} (${formatGold(NUKE_COSTS[type])} zł)`);
       btn.disabled = !check.ok;
       btn.title = check.message ?? '';
-      if (!message) message = check.message ?? 'Wybierz ładunek, a potem wskaż cel na mapie.';
+      available ||= check.ok;
+      if (!blockage) blockage = check.message ?? '';
     }
-    if (this.missileOrderStatusEl) this.missileOrderStatusEl.textContent = message;
+    setHudText(this.missileOrderStatusEl, available ? 'Wybierz ładunek, a potem potwierdź strzał.' : blockage);
+  }
+
+  syncMissileAim(order) {
+    if (!this.missileConfirmBtn) return;
+    this.missileConfirmBtn.hidden = !order;
+    this.missileConfirmBtn.disabled = !order?.target;
   }
 
   closeDiplomacy() {
@@ -1335,6 +1404,7 @@ export class GameHud {
     this.airPatrolPoint = null;
     this.defenseShipOrder = null;
     this.missileSiloId = null;
+    this.missileTarget = null;
     if (this.airPatrolPopoverEl) this.airPatrolPopoverEl.hidden = true;
     if (this.dipPopoverEl) {
       this.dipPopoverEl.hidden = true;
@@ -1342,7 +1412,7 @@ export class GameHud {
   }
 
   isDiplomacyOpen() {
-    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null || this.defenseShipOrder !== null || this.missileSiloId !== null;
+    return this.openDiplomacyNationId !== null || this.airPatrolPoint !== null || this.defenseShipOrder !== null || this.missileSiloId !== null || this.missileTarget !== null;
   }
 
   setDiplomacyFeedback(msg, tone = 'ok') {
@@ -2090,7 +2160,7 @@ export class GameHud {
       btn.classList.toggle('is-affordable', affordable);
       btn.classList.toggle('is-active-mode', active);
       btn.disabled = !affordable && !active;
-      btn.title = lock ?? (type === 'silo' ? 'Kliknij własny Silos, by wybrać ładunek' : 'Automatycznie przechwytuje wrogie rakiety');
+      btn.title = lock ?? (type === 'silo' ? 'Kliknij PPM na Silos lub cel, by wybrać ładunek' : 'Automatycznie przechwytuje wrogie rakiety');
       meta.textContent = lock ? '🔒 Baza i badanie' : `${formatGold(cost)} zł · ${count}/${limit}`;
     }
 
@@ -2143,7 +2213,7 @@ export class GameHud {
         silo: 'Silos rakietowy — wskaż miejsce na swoim terenie',
         sam: 'Baza Antyrakietowa — wskaż miejsce na swoim terenie',
         airdrop: 'Desant powietrzny — wskaż cel na lądzie',
-        missile: 'Wskaż wrogie terytorium, aby odpalić rakietę',
+        missile: 'Wybierz cel i potwierdź strzał',
         capital: 'Stolica — wskaż miejsce na swoim terenie',
       };
       if (placementMode !== 'none' && modeTexts[placementMode]) {

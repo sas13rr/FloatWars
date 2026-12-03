@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { TERRAIN, getMapConfigById } from '../js/mapsConfig.js';
+import { RES_INCOME, TERRAIN, getMapConfigById } from '../js/mapsConfig.js';
 import { BUILDING_TECH } from '../js/techTree.js';
-import { GameSimulation, SIM_TICK_DT, formatRate, getBombRadii } from '../js/simulation.js';
+import { GameSimulation, SIM_TICK_DT, SIM_TICK_RATE, formatRate, getBombRadii } from '../js/simulation.js';
 import { serializeMatchState } from '../js/saveManager.js';
 
 function setup(width, height, id = 'world-small') {
@@ -67,7 +67,7 @@ function measureBlast(mapId, saveCheck = false) {
   assert.equal(sim.mapData.grid[y * width + x], TERRAIN.LAND);
   assert.equal(sim.totalLandPixels, land);
   assert.deepEqual(defender.cities, [station]);
-  assert.deepEqual(defender.forts, [outerFort]);
+  assert.equal(defender.forts.length, 0);
   for (const group of ['farms', 'factories', 'ports', 'militaryBases', 'airbases', 'radars', 'silos', 'samSites']) {
     assert.equal(defender[group].length, 0, group);
   }
@@ -76,9 +76,20 @@ function measureBlast(mapId, saveCheck = false) {
   assert.equal(sim.mines.size, 0);
   assert.equal(sim.factions.get(3).soldiers, 0);
   assert.equal(attacker.gold, 500);
-  assert(sim.isFalloutAt(x + fallout, y));
+  assert(sim.isFalloutAt(x + core, y));
   assert(!sim.isFalloutAt(x + fallout + 1, y));
   assert.equal(sim.falloutZones[0].coreRadius, core);
+  assert(sim.falloutZones[0].expiresTick >= 240 * SIM_TICK_RATE);
+  let fringeSpots = 0;
+  let fringeGaps = 0;
+  for (let dy = -fallout; dy <= fallout; dy += 1) {
+    for (let dx = -fallout; dx <= fallout; dx += 1) {
+      if (dx ** 2 + dy ** 2 <= core ** 2 || dx ** 2 + dy ** 2 > fallout ** 2) continue;
+      if (sim.isFalloutAt(x + dx, y + dy)) fringeSpots += 1;
+      else fringeGaps += 1;
+    }
+  }
+  assert(fringeSpots > 100 && fringeGaps > 100);
   assert(sim.missileFlashes[0].impactType === 'hydro');
   const loss = initialTroops - defender.soldiers;
   assert(loss > initialTroops * 0.6 && loss <= initialTroops);
@@ -87,7 +98,7 @@ function measureBlast(mapId, saveCheck = false) {
     const save = serializeMatchState(sim).payload;
     const saved = new GameSimulation();
     assert(saved.loadFromSnapshot(save, sim.mapData));
-    assert(saved.isFalloutAt(x + fallout, y));
+    assert(saved.isFalloutAt(x + core, y));
     assert.equal(saved.falloutZones[0].coreRadius, core);
     assert(saved.destroyedLandmarkIds.has('history'));
     const resynced = sim.restoreOnlineRecovery(JSON.parse(JSON.stringify(sim.exportOnlineRecovery())), 1);
@@ -106,7 +117,8 @@ for (const { width, height } of ['europe-west', 'world-large'].map(getMapConfigB
   const atom = getBombRadii('atom', width, height);
   const hydrogen = getBombRadii('hydro', width, height);
   const mirv = getBombRadii('mirv', width, height);
-  for (const key of ['core', 'outer', 'fallout']) assert(mirv[key] < atom[key] && atom[key] < hydrogen[key]);
+  assert.equal(mirv.core, atom.core);
+  for (const key of ['outer', 'fallout']) assert(mirv[key] < atom[key] && atom[key] < hydrogen[key]);
 }
 console.log('PASS: regionalna i światowa bomba wodorowa.', { regional, world });
 
@@ -182,3 +194,42 @@ limited.recomputeFactionStats(invader);
 assert.equal(invader.farms[0], oneFarm.building);
 assert.equal(invader.farmRegenBonus, 0.08);
 console.log('PASS: Gospodarstwo od 0 s, koszty, kolizje, limit, 100 ticków Solo/Online, dostawa, ulepszenia i przejęcie.');
+
+{
+  const { mapData } = setup(240, 180);
+  const sim = new GameSimulation();
+  sim.startMatch(mapData, { spawnPoint: { x: 120, y: 90 }, botCount: 6, nationCount: 0, seed: 782,
+    seasonsEnabled: false, randomizeGarrisons: false });
+  const player = sim.getPlayerFaction();
+  assert.equal(player.soldiers, 2500);
+  assert(player.maxSoldiers >= 2500);
+  const bots = [...sim.factions.values()].filter((faction) => faction.type === 'bot');
+  assert(bots.length > 0 && bots.every((bot) => bot.soldiers === 350));
+  const baseline = player.goldPerSec;
+  sim.resourceDeposits = [
+    { type: 'coal', x: 120, y: 90 },
+    { type: 'oil', x: 121, y: 90 },
+  ];
+  assert(sim.getDepositIncomeByOwner().get(player.id) === RES_INCOME.coal + RES_INCOME.oil);
+  sim.recomputeFactionStats(player);
+  assert(player.goldPerSec > baseline + 25);
+  const noCity = player.goldPerSec;
+  player.grandCities.push({ id: 'hist', x: 120, y: 90, isHistorical: true });
+  sim.recomputeFactionStats(player);
+  assert(player.goldPerSec > noCity + 20);
+
+  const nation = sim.createFactionRecord({ id: 850, name: 'Testowa Nacja', type: 'nation', rgb: [220, 30, 30], borderRgb: [110, 30, 30] });
+  nation.peakTiles = 250;
+  sim.factions.set(nation.id, nation);
+  const bot = bots[0];
+  const botGold = player.gold;
+  sim.clearFactionPixels(bot.id);
+  sim.onFactionEliminated(player, bot, 120, 90);
+  assert(player.gold >= botGold + 2400);
+  const nationGold = player.gold;
+  sim.onFactionEliminated(player, nation, 120, 90);
+  assert(player.gold >= nationGold + 10000);
+  assert.equal(sim.floatingTexts.at(-1)?.recipientId, player.id);
+  assert.match(sim.floatingTexts.at(-1)?.text, /^\+12\.5K zł$/);
+  console.log('PASS: start 2500/350, mocniejszy przychód ze złóż i metropolii, nagrody za Boty i Nacje.');
+}

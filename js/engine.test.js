@@ -2536,7 +2536,7 @@ test('Złoża mają własną obronę, odraczają premię i resetują integrację
   sim.simTickCount = coal.integrationUntilTick - 1;
   assert.equal(sim.getDepositIncomeByOwner().get(player.id) ?? 0, 0);
   sim.simTickCount += 1;
-  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 3);
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 12);
   assert.equal(sim.railways.getCoalOwnerId(sim, coal.x, coal.y), player.id);
   sim.claimPixel(oilIndex, 0);
   sim.claimPixel(oilIndex, player.id);
@@ -2548,7 +2548,7 @@ test('Złoża mają własną obronę, odraczają premię i resetują integrację
   assert.ok(loaded.loadFromSnapshot(saved, map));
   assert.equal(loaded.getIntegrationSeconds(loaded.getResourceDepositAt(oil.x, oil.y)), 30);
   sim.simTickCount = oil.integrationUntilTick - 1;
-  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 3);
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 12);
   sim.simTickCount += 1;
-  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 10);
+  assert.equal(sim.getDepositIncomeByOwner().get(player.id), 34);
 });

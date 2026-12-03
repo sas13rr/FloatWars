@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.9.4</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.9.5</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -614,6 +614,9 @@
           hidden
         >
           <span id="hud-placement-text" class="placement-text">Budowa: kliknij swój teren</span>
+          <button id="hud-missile-confirm" type="button" class="placement-cancel-btn missile-confirm-btn" hidden>
+            Wystrzel
+          </button>
           <button id="hud-placement-cancel" type="button" class="placement-cancel-btn">
             Anuluj
           </button>
@@ -1165,8 +1168,10 @@
         <button id="airdrop-btn" type="button" class="primary-cta" hidden>✈ Desant powietrzny</button>
         <button id="defense-ship-btn" type="button" class="primary-cta" aria-describedby="defense-ship-status" hidden>Rozstaw okręt</button>
         <small id="defense-ship-status" aria-live="polite" hidden></small>
-        <button type="button" class="primary-cta" data-missile-type="atom" hidden>Atomowa</button>
-        <button type="button" class="primary-cta" data-missile-type="hydro" hidden>Wodorowa</button>
+        <strong id="map-target-name" hidden></strong>
+        <button id="map-target-diplomacy" type="button" class="primary-cta" hidden>Dyplomacja</button>
+        <button type="button" class="primary-cta" data-missile-type="atom" hidden>Atomówka</button>
+        <button type="button" class="primary-cta" data-missile-type="hydro" hidden>Wodorówka</button>
         <button type="button" class="primary-cta" data-missile-type="mirv" hidden>MIRV</button>
         <small id="missile-order-status" hidden></small>
       </aside>
@@ -1346,10 +1351,11 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.4</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.4</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.5</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.5</span> — Co nowego?</h2>
         </div>
         <ul class="release-news-list">
+          <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Celowanie rakietami i szybszy start</strong><span>PPM lub przytrzymanie otwiera rozkazy. Przed strzałem widać zasięg skażenia. Gracze startują z 2,5K wojska, a podboje i złoża dają więcej złota.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🛠</span><div><strong>Budynki i ulepszenia w osobnych zakładkach</strong><span>Gospodarstwo jest obok Miasta, a żołnierze graczy odnawiają się o 18% szybciej niż AI na poziomie Normalnym.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">💥</span><div><strong>Mocniejsze bomby i Gospodarstwa</strong><span>Wybuchy skalują się z mapą i zostawiają wypalony krater. Gospodarstwa szybciej odnawiają ludność i pokazują swój wkład w przyrost.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Salwa MIRV i stabilniejszy Online</strong><span>Rakieta wypuszcza 6–10 głowic, a gra w razie rozbieżności automatycznie odzyskuje stan Hosta.</span></div></li>
@@ -1399,6 +1405,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
+          <dt>Beta 1.9.5</dt><dd>Podgląd rakiet, pikselowe skażenie, przyspieszony start i wyższe nagrody za podboje.</dd>
           <dt>Beta 1.9.4</dt><dd>Wybuchy skalowane do mapy, Gospodarstwo obok Miasta, osobne karty budynków w Badaniach i +18% przyrostu żołnierzy graczy na poziomie Normalnym.</dd>
           <dt>Beta 1.9.3</dt><dd>Osobne głowice MIRV, automatyczna synchronizacja Online i +5% przyrostu żołnierzy graczy.</dd>
           <dt>Beta 1.9.2</dt><dd>Szybsze natarcie dużych armii, odświeżanie frontu i poprawione posiłki.</dd>

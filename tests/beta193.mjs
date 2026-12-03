@@ -81,6 +81,9 @@ function claimBox(sim, id, x0, y0, x1, y1) {
   assert(launch.ok);
   assert.equal(sim.missiles.length, 1);
   assert.equal(launch.missile.phase, 'carrier');
+  assert(launch.missile.targets.length >= 6);
+  const midFlight = sim.restoreOnlineRecovery(JSON.parse(JSON.stringify(sim.exportOnlineRecovery())), 2);
+  assert.deepEqual(midFlight.missiles[0].targets, launch.missile.targets);
   assert.equal(human.gold, 50_000);
 
   const step = (model) => {
@@ -100,17 +103,16 @@ function claimBox(sim, id, x0, y0, x1, y1) {
   const restored = sim.restoreOnlineRecovery(JSON.parse(JSON.stringify(sim.exportOnlineRecovery())), 2);
   assert.equal(sim.getOnlineStateHash(), restored.getOnlineStateHash());
   const sam = target.samSites[0];
-  const next = sim.rng;
-  sim.rng = Object.assign(() => { next(); return 0; }, { getState: next.getState });
   step(sim);
   const shots = sim.missiles.flatMap(({ intercepts }) => intercepts);
   assert.equal(shots.length, 1);
-  assert(shots[0].hit && sam.readyAt > sim.elapsedSeconds + 9);
+  assert(shots[0].hit && sam.readyAt === sim.elapsedSeconds + 9);
   while (sim.missiles.length) step(sim);
   assert.equal(sim.falloutZones.length, warheads - 1);
   assert(target.soldiers < 50_000);
   while (restored.missiles.length) step(restored);
-  assert(restored.falloutZones.length >= warheads - 1);
+  assert.equal(restored.falloutZones.length, warheads - 1);
+  assert.equal(restored.getOnlineStateHash(), sim.getOnlineStateHash());
   console.log(`PASS: MIRV rozdziela się na ${warheads} głowic, jeden SAM przechwytuje jedną, pozostałe zostawiają skażenie.`);
 }
 

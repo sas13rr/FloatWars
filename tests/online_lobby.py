@@ -152,8 +152,8 @@ class LobbyBackend:
             for p in self.manifest["players"]:
                 p["nick"] = p["username"] = self.nicks[p["id"]]
                 p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 195
-            assert body["appVersion"] == "Beta 1.9.4" and body["config"] == body["settings"]
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 196
+            assert body["appVersion"] == "Beta 1.9.5" and body["config"] == body["settings"]
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -260,7 +260,7 @@ class LobbyBackend:
 
 def new_client(browser, backend, user, errors, path=""):
     context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.4')")
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.5')")
     nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -385,11 +385,16 @@ def assert_player_diplomacy(host, player):
         host.evaluate("""() => {
           const app = __floatWars;
           const guest = app.simulation.factions.get(2);
-          const idx = app.simulation.ownerGrid.findIndex(owner => owner === guest.id);
-          const pos = app.camera.worldToScreen(idx % app.simulation.width + 0.5, Math.floor(idx / app.simulation.width) + 0.5);
+          const point = app.simulation.getFactionLabelPosition(guest);
+          app.camera.zoom = app.camera.targetZoom = 4;
+          app.camera.centerOn(point.x, point.y, true);
+          const pos = app.camera.worldToScreen(point.x + 0.5, point.y + 0.5);
           const rect = app.canvas.getBoundingClientRect();
           app.handleRunningRightClick(pos.x + rect.left, pos.y + rect.top);
         }""")
+        diplomacy = host.locator("#map-target-diplomacy")
+        if diplomacy.is_visible():
+            diplomacy.click()
     expect(host.locator("#diplomacy-popover")).to_be_visible()
     bounds = host.locator("#diplomacy-popover").bounding_box()
     assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 360
@@ -449,7 +454,7 @@ def test_online_lobby(browser, eliminated_id=2):
     backend = LobbyBackend()
     host = new_client(browser, backend, HOST, errors)
     host.locator("#mode-create-btn").click()
-    host.wait_for_function("__floatWars.online?.lobbyOptionsKey")
+    host.wait_for_function("window.__floatWars?.online?.lobbyOptionsKey")
     expect(host.locator("#btn-lobby-start")).to_be_enabled()
     assert_copied_host_tab_stays_out_of_lobby(host)
     host.evaluate("""() => {
@@ -569,7 +574,7 @@ def test_six_players_and_reconnect(browser):
     backend.nicks.update({user: f"Gracz testowy {i}" for i, user in enumerate(ids, 1)})
     host = new_client(browser, backend, HOST, errors)
     host.locator("#mode-create-btn").click()
-    host.wait_for_function("__floatWars.online?.lobbyOptionsKey")
+    host.wait_for_function("window.__floatWars?.online?.lobbyOptionsKey")
     guest_image = set_photo(host, guest_nick="Łucja Gość")
     assert backend.flags[HOST]["image"] == guest_image
     code = backend.room["code"]

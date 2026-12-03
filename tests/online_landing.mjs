@@ -40,6 +40,7 @@ const hashes = [1, 2].map((localPlayerId) => {
     botCount: 0, nationCount: 0, seed: 777,
   }, localPlayerId);
   assert.equal(sim.ownerGrid[picks.host.y * width + picks.host.x], 1);
+  assert([...sim.factions.values()].filter((faction) => faction.isHuman).every((faction) => faction.soldiers === 2500));
   for (let tick = 0; tick < 30; tick += 1) sim.stepOnline([]);
   return sim.getOnlineStateHash();
 });

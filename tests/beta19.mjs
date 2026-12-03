@@ -98,7 +98,10 @@ function fixture() {
   sim.stepMissiles();
   assert(sim.isFalloutAt(104, 49));
   assert.equal(sim.ownerGrid[49 * width + 104], 0);
-  assert.equal(sim.canBuildStructure(enemy.id, 'farm', 118, 49, { snap: true }).reason, 'fallout');
+  const contaminated = sim.ownerGrid.findIndex((id, idx) =>
+    id === enemy.id && sim.isFalloutAt(idx % width, Math.floor(idx / width)));
+  assert(contaminated >= 0);
+  assert.equal(sim.canBuildStructure(enemy.id, 'farm', contaminated % width, Math.floor(contaminated / width)).reason, 'fallout');
   const remaining = enemy.soldiers;
   sim.stepFallout(1);
   assert(enemy.soldiers < remaining);
@@ -120,7 +123,7 @@ function fixture() {
   enemy.samSites.push({ id: 331, x: 93, y: 49, readyAt: 0 });
   const launched = sim.launchMissile(player.id, 330, 'atom', 93, 49);
   assert(launched.ok);
-  sim.elapsedSeconds += 2;
+  sim.elapsedSeconds = launched.missile.impactAt - 0.3;
   sim.stepMissiles();
   assert(launched.missile.intercepts[0]?.hit);
   assert(enemy.samSites[0].readyAt > sim.elapsedSeconds);

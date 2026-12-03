@@ -192,8 +192,9 @@ export const BOT_FACTION_CONFIG = Object.freeze({
   maxPopMultiplier: 0.62,
   growthMultiplier: 0.68,
   canBuild: false,
-  goldBountyMin: 380,
-  goldBountyMax: 760,
+  goldBountyMin: 2400,
+  goldBountyMax: 8500,
+  goldBountyPerTile: 12,
 });
 
 export const NATION_FACTION_CONFIG = Object.freeze({
@@ -205,6 +206,9 @@ export const NATION_FACTION_CONFIG = Object.freeze({
   canBuild: true,
   canAlly: true,
   capitalBounty: 2400,
+  goldBountyMin: 10000,
+  goldBountyMax: 32000,
+  goldBountyPerTile: 10,
 });
 
 export const GARRISON_FACTION_CONFIG = Object.freeze({
@@ -222,7 +226,8 @@ export const GARRISON_FACTION_CONFIG = Object.freeze({
   regenMultiplier: 1.55,
   canBuild: false,
   canAlly: false,
-  captureBounty: 1850,
+  captureBounty: 5200,
+  passiveGold: 18,
 });
 
 /**

@@ -21,7 +21,7 @@ export const TERRAIN = Object.freeze({
 });
 
 const RES_MIN_DIST = 45;
-export const RES_INCOME = Object.freeze({ coal: 3, oil: 7, gold: 9 });
+export const RES_INCOME = Object.freeze({ coal: 12, oil: 22, gold: 18 });
 const RES_FACTORS = Object.freeze({ coal: 0.35, oil: 0.14, gold: 0.12 });
 const RES_LIMITS = Object.freeze({ coal: [3, 18], oil: [1, 7], gold: [1, 6] });
 

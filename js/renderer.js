@@ -31,8 +31,11 @@ import {
   MINE_BLAST_RADIUS,
   PATROL_RADIUS,
   RADAR_RANGE,
-  SAM_RANGE,
   PLAYER_ID,
+  getBombRadii,
+  getFalloutTileTier,
+  getMirvScatterRadius,
+  getSamRange,
   formatTroops,
 } from './simulation.js';
 import { DEFENSE_SHIP_RADIUS } from './naval.js';
@@ -515,6 +518,7 @@ export class MapRenderer {
    *   animTimeSec?: number,
    *   reducedMotion?: boolean,
    *   placementMode?: 'none' | 'city' | 'fort' | 'factory' | 'farm' | 'port' | 'capital' | 'mine' | 'militaryBase' | 'airbase' | 'radar' | 'silo' | 'sam' | 'missile',
+   *   missileAim?: { type: string, target?: { x: number, y: number } | null } | null,
    *   pointerScreen?: { x: number, y: number } | null,
    * }} [options]
    */
@@ -651,12 +655,13 @@ export class MapRenderer {
       this.drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds);
       const resourcePointer = options.placementMode && options.placementMode !== 'none' ? null : options.pointerScreen;
       hoveredResource = this.drawResourceDepositsLayer(ctx, simulation, camera, detail ? buildingBounds : viewBounds, animTimeSec, resourcePointer, detail);
-      if (detail > 0) {
-        this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds);
-        this.drawMinesLayer(ctx, simulation, camera, viewBounds);
-      }
+      this.drawAttackFrontLabels(ctx, simulation, camera, animTimeSec, viewBounds, detail === 0);
+      if (detail > 0) this.drawMinesLayer(ctx, simulation, camera, viewBounds);
       this.drawMissilesLayer(ctx, simulation, camera, viewBounds);
-      if (detail === 2) this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds);
+      this.drawFloatingTextsLayer(ctx, simulation, camera, viewBounds, detail < 2);
+      if (options.placementMode === 'missile' && options.missileAim) {
+        this.drawMissileAim(ctx, simulation, camera, viewBounds, options.missileAim, options.pointerScreen);
+      }
     }
 
     // 8. Pulsujący radar punktu startowego (faza COUNTDOWN)
@@ -1467,7 +1472,7 @@ export class MapRenderer {
       const isRadar = mode === 'radar';
       const isSam = mode === 'sam';
       if ((isMilitaryBase || isRadar || isSam) && placement.ok) {
-        const range = isSam ? SAM_RANGE : isRadar ? RADAR_RANGE : MILITARY_BASE_RADIUS;
+        const range = isSam ? getSamRange(simulation.width, simulation.height) : isRadar ? RADAR_RANGE : MILITARY_BASE_RADIUS;
         ctx.beginPath();
         ctx.arc(screenX, screenY, range * camera.zoom, 0, Math.PI * 2);
         ctx.fillStyle = isRadar ? 'rgba(103, 232, 249, 0.10)' : 'rgba(163, 230, 53, 0.10)';
@@ -1890,7 +1895,7 @@ export class MapRenderer {
    * Rysuje etykiety na środku terytoriów z cullingiem viewportu i unikaniem nakładania.
    */
   drawTerritoryLabelsLayer(ctx, simulation, camera, viewBounds) {
-    const leaderId = simulation.getLeaderFactionId();
+    const leaderId = simulation.getLeaderFactionId(true);
     const unit = this.getCapitalPixelUnit(camera);
     const baseZoom = camera.getFitZoom();
     const relativeZoom = camera.zoom / Math.max(0.15, baseZoom);
@@ -1899,13 +1904,13 @@ export class MapRenderer {
     const factions = this.labelFactions;
     factions.length = 0;
     for (const faction of simulation.factions.values()) {
-      if (faction.tileCount < 16 || (viewBounds &&
+      if ((faction.tileCount < 16 && faction.id !== leaderId) || (viewBounds &&
           (faction.bboxMaxX < viewBounds.minX - labelMargin || faction.bboxMinX > viewBounds.maxX + labelMargin ||
             faction.bboxMaxY < viewBounds.minY - labelMargin || faction.bboxMinY > viewBounds.maxY + labelMargin))) continue;
       factions.push(faction);
     }
     const rank = (f) =>
-      f.id === PLAYER_ID ? 0 : f.type === 'nation' ? 1 : f.type === 'garrison' ? 2 : 3;
+      f.id === leaderId ? -1 : f.id === PLAYER_ID ? 0 : f.type === 'nation' ? 1 : f.type === 'garrison' ? 2 : 3;
     factions.sort((a, b) => {
       const rDiff = rank(a) - rank(b);
       if (rDiff !== 0) return rDiff;
@@ -1922,8 +1927,8 @@ export class MapRenderer {
       const isGarrison = faction.type === 'garrison';
       const isBot = faction.type === 'bot';
 
-      if (isBot && faction.tileCount < 75 && relativeZoom < 2.2) continue;
-      if (isBot && faction.tileCount < 35 && relativeZoom < 3.4) continue;
+      if (faction.id !== leaderId && isBot && faction.tileCount < 75 && relativeZoom < 2.2) continue;
+      if (faction.id !== leaderId && isBot && faction.tileCount < 35 && relativeZoom < 3.4) continue;
       if (isGarrison && relativeZoom < 1.35) continue;
 
       const centroid = simulation.getFactionLabelPosition(faction);
@@ -2002,22 +2007,22 @@ export class MapRenderer {
       }
       const box = placedBoxes[placedCount] ??= {};
       box.x = boxX;
-      box.y = boxY;
+      box.y = isLeader ? boxY - 12 : boxY;
       box.w = boxW;
-      box.h = boxH;
+      box.h = isLeader ? boxH + 12 : boxH;
       placedCount += 1;
 
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      const textCenterX = sx + flagSpace * 0.5;
 
       // Korona Lidera nad prowadzącym
       if (isLeader) {
-        drawCrownIcon25D(ctx, sx, sy - lineGap - Math.round(nameSize * 0.85) - 3, isPlayer ? 1.05 : 0.88);
+        drawCrownIcon25D(ctx, textCenterX, sy - lineGap - Math.round(nameSize * 0.85) - 3, isPlayer ? 1.05 : 0.88);
       }
 
       ctx.font = labelFont(nameSize);
-      const textCenterX = sx + flagSpace * 0.5;
       if (hasFlag) {
         const flagX = sx - (nameW + flagSpace) * 0.5;
         const flagY = sy - lineGap - flagH * 0.5;
@@ -2067,7 +2072,7 @@ export class MapRenderer {
   /**
    * Rysuje czerwone etykiety z liczbą pozostałego wojska przy aktywnych liniach frontu (z lekkim pulsowaniem podczas walki).
    */
-  drawAttackFrontLabels(ctx, simulation, camera, animTimeSec = 0, viewBounds = null) {
+  drawAttackFrontLabels(ctx, simulation, camera, animTimeSec = 0, viewBounds = null, playerOnly = false) {
     if (!simulation.attacks.length) return;
     const player = simulation.getPlayerFaction();
     const playerCentroid = player ? simulation.getFactionCentroid(player) : null;
@@ -2086,7 +2091,7 @@ export class MapRenderer {
       const attack = simulation.attacks[i];
       const isPlayerInvolved =
         attack.attackerId === PLAYER_ID || attack.targetOwnerId === PLAYER_ID;
-      if (!isPlayerInvolved && attack.troopsRemaining < 450) continue;
+      if (!isPlayerInvolved && (playerOnly || attack.troopsRemaining < 450)) continue;
 
       const center = simulation.getAttackFrontCenter(attack);
       if (
@@ -2308,63 +2313,96 @@ export class MapRenderer {
 
   drawFalloutLayer(ctx, simulation, camera, viewBounds) {
     if (!simulation.falloutZones.length) return;
+    this.falloutTextures ??= new WeakMap();
     ctx.save();
     try {
-      const spacing = Math.max(8, 3 * camera.zoom);
+      // Tekstura jednej strefy powstaje raz, po jednym pikselu na pole mapy.
+      ctx.imageSmoothingEnabled = false;
       for (const zone of simulation.falloutZones) {
-        if (!inViewport(viewBounds, zone.x, zone.y, zone.radius)) continue;
-        const { x, y } = camera.worldToScreen(zone.x, zone.y);
-        const radius = zone.radius * camera.zoom;
-        const alpha = Math.max(0, Math.min(1, (zone.expiresTick - simulation.simTickCount) / 100));
-        const pulse = 0.85 + 0.15 * Math.sin(simulation.simTickCount * 0.19 + zone.x * 0.3);
-        ctx.save();
-        const craterRadius = (zone.coreRadius ?? 0) * camera.zoom;
-        if (craterRadius >= 1) {
-          ctx.globalAlpha = 0.88 * alpha;
-          ctx.beginPath();
-          ctx.arc(x, y, craterRadius, 0, Math.PI * 2);
-          const char = ctx.createRadialGradient(x, y, 0, x, y, craterRadius);
-          char.addColorStop(0, '#120f13');
-          char.addColorStop(0.75, '#29201c');
-          char.addColorStop(1, '#604336');
-          ctx.fillStyle = char;
-          ctx.fill();
-          ctx.strokeStyle = '#9b6244';
-          ctx.lineWidth = Math.max(1, Math.min(3, camera.zoom * 0.65));
-          ctx.stroke();
+        const remaining = zone.expiresTick - simulation.simTickCount;
+        if (remaining <= 0 || !inViewport(viewBounds, zone.x, zone.y, zone.radius)) continue;
+        let texture = this.falloutTextures.get(zone);
+        if (!texture) {
+          const left = Math.max(0, zone.x - zone.radius);
+          const top = Math.max(0, zone.y - zone.radius);
+          const width = Math.min(simulation.width, zone.x + zone.radius + 1) - left;
+          const height = Math.min(simulation.height, zone.y + zone.radius + 1) - top;
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const buffer = canvas.getContext('2d');
+          if (!buffer) continue;
+          const pixels = buffer.createImageData(width, height);
+          for (let y = top; y < top + height; y += 1) {
+            for (let x = left; x < left + width; x += 1) {
+              if (simulation.mapData.grid[y * simulation.width + x] === TERRAIN.WATER) continue;
+              const tier = getFalloutTileTier(zone, x, y);
+              if (!tier) continue;
+              const fleck = (Math.imul(x + 7, 7937) ^ Math.imul(y + 9, 4919)) & 31;
+              const p = ((y - top) * width + x - left) * 4;
+              pixels.data[p] = tier === 2 ? 28 + fleck * 2 : 86 + fleck;
+              pixels.data[p + 1] = tier === 2 ? 62 + fleck * 5 : 164 + fleck * 2;
+              pixels.data[p + 2] = tier === 2 ? 21 + fleck : 28 + fleck;
+              pixels.data[p + 3] = tier === 2 ? 248 : 144 + fleck * 2;
+            }
+          }
+          buffer.putImageData(pixels, 0, 0);
+          texture = { canvas, left, top };
+          this.falloutTextures.set(zone, texture);
         }
-        ctx.globalAlpha = alpha * pulse;
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(144, 255, 91, .17)';
-        ctx.strokeStyle = '#b7fc7c';
-        ctx.lineWidth = 1.4;
-        ctx.fill();
-        ctx.stroke();
-        ctx.clip();
-        ctx.beginPath();
-        const top = Math.max(0, y - radius);
-        const bottom = Math.min(this.viewHeight, y + radius);
-        for (let at = x - radius; at < x + radius * 2; at += spacing) {
-          ctx.moveTo(at, top);
-          ctx.lineTo(at - (bottom - top), bottom);
-        }
-        ctx.strokeStyle = 'rgba(210, 255, 131, .36)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        if (radius > 22) {
-          ctx.font = '700 12px Outfit, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillStyle = '#dbffa4';
-          ctx.fillText('☢ Skażenie', x, y);
-        }
-        ctx.restore();
+        ctx.globalAlpha = Math.min(1, remaining / 180);
+        const point = camera.worldToScreen(texture.left, texture.top);
+        ctx.drawImage(texture.canvas, point.x, point.y, texture.canvas.width * camera.zoom, texture.canvas.height * camera.zoom);
       }
     } catch (error) {
       console.error('Nie udało się narysować stref skażenia.', error);
     } finally {
       ctx.restore();
     }
+  }
+
+  drawMissileTargetRing(ctx, target, radius, label, grouped = false) {
+    if (radius < 2) return;
+    ctx.save();
+    try {
+      ctx.setLineDash(EFFECT_DASH);
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = '#172416';
+      ctx.lineWidth = grouped ? 2 : 4;
+      ctx.stroke();
+      ctx.strokeStyle = grouped ? '#afff68' : '#ddff97';
+      ctx.lineWidth = grouped ? 1 : 2;
+      ctx.stroke();
+      if (label) {
+        ctx.setLineDash(EMPTY_DASH);
+        ctx.font = '800 11px Outfit, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.strokeStyle = '#15200e';
+        ctx.lineWidth = 3;
+        ctx.strokeText(label, target.x, target.y - 5);
+        ctx.fillStyle = '#ddff97';
+        ctx.fillText(label, target.x, target.y - 5);
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawMissileAim(ctx, simulation, camera, viewBounds, order, pointer) {
+    const target = order.target ?? (pointer && camera.screenToWorld(pointer.x, pointer.y));
+    if (!target) return;
+    const x = Math.floor(target.x);
+    const y = Math.floor(target.y);
+    const faction = simulation.getFactionAt(x, y);
+    if (!faction || faction.id === PLAYER_ID || simulation.diplomacy.isAllied(PLAYER_ID, faction.id, simulation.elapsedSeconds)) return;
+    const { fallout } = getBombRadii(order.type, simulation.width, simulation.height);
+    const isMirv = order.type === 'mirv';
+    const radius = isMirv ? getMirvScatterRadius(simulation.width, simulation.height) + fallout : fallout;
+    if (!inViewport(viewBounds, x, y, radius)) return;
+    this.drawMissileTargetRing(ctx, camera.worldToScreen(x + 0.5, y + 0.5), radius * camera.zoom,
+      isMirv ? 'Maksymalny zasięg MIRV' : 'Obszar skażenia');
   }
 
   drawBombBlast(ctx, center, flash, progress, zoom) {
@@ -2429,6 +2467,18 @@ export class MapRenderer {
         const from = camera.worldToScreen(missile.fromX, missile.fromY);
         const target = camera.worldToScreen(missile.x, missile.y);
         const isWarhead = missile.phase === 'warhead';
+        const { fallout } = getBombRadii(missile.type, simulation.width, simulation.height);
+        const targets = missile.targets;
+        if (missile.phase === 'carrier' && targets?.length) {
+          for (const point of targets) {
+            if (inViewport(viewBounds, point.x, point.y, fallout)) {
+              this.drawMissileTargetRing(ctx, camera.worldToScreen(point.x + 0.5, point.y + 0.5), fallout * camera.zoom, null, true);
+            }
+          }
+        } else if (inViewport(viewBounds, missile.x, missile.y, fallout)) {
+          const label = isWarhead ? null : 'Obszar skażenia';
+          this.drawMissileTargetRing(ctx, camera.worldToScreen(missile.x + 0.5, missile.y + 0.5), fallout * camera.zoom, label, isWarhead);
+        }
         const lift = Math.min(isWarhead ? 38 : 68, Math.hypot(target.x - from.x, target.y - from.y) * 0.25);
         const visibleFlight = Math.max(from.x, target.x) >= -5 && Math.min(from.x, target.x) <= this.viewWidth + 5 &&
           Math.max(from.y, target.y) >= -5 && Math.min(from.y, target.y) - lift * 2 <= this.viewHeight + 5;
@@ -2456,8 +2506,11 @@ export class MapRenderer {
           if (now >= shot.arrivalAt) continue;
           const launch = camera.worldToScreen(shot.x, shot.y);
           const progress = (now - shot.launchedAt) / (shot.arrivalAt - shot.launchedAt);
-          const x = launch.x + (point.x - launch.x) * progress;
-          const y = launch.y + (point.y - launch.y) * progress;
+          const interception = simulation.getMissilePosition(missile, shot.arrivalAt);
+          const end = camera.worldToScreen(interception.x, interception.y);
+          end.y -= 4 * lift * interception.progress * (1 - interception.progress);
+          const x = launch.x + (end.x - launch.x) * progress;
+          const y = launch.y + (end.y - launch.y) * progress;
           ctx.beginPath();
           ctx.moveTo(launch.x, launch.y);
           ctx.lineTo(x, y);
@@ -2550,7 +2603,7 @@ export class MapRenderer {
   /**
    * Rysuje unoszące się i zanikające nagrody złota (np. "+650 złota", "+1.8K złota (Stolica!)").
    */
-  drawFloatingTextsLayer(ctx, simulation, camera, viewBounds = null) {
+  drawFloatingTextsLayer(ctx, simulation, camera, viewBounds = null, rewardsOnly = false) {
     if (!simulation.floatingTexts || simulation.floatingTexts.length === 0) return;
 
     ctx.save();
@@ -2561,6 +2614,7 @@ export class MapRenderer {
     let drawn = 0;
     for (let i = simulation.floatingTexts.length - 1; i >= 0 && drawn < MAX_VISIBLE_INCOME_BUBBLES; i -= 1) {
       const ft = simulation.floatingTexts[i];
+      if (ft.recipientId == null ? rewardsOnly : ft.recipientId !== PLAYER_ID) continue;
       if (
         viewBounds &&
         (ft.x < viewBounds.minX || ft.x > viewBounds.maxX || ft.y < viewBounds.minY || ft.y > viewBounds.maxY)
