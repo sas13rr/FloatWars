@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { TERRAIN, getMapConfigById } from '../js/mapsConfig.js';
+import { BUILDING_TECH } from '../js/techTree.js';
 import { GameSimulation, SIM_TICK_DT, formatRate, getBombRadii } from '../js/simulation.js';
 import { serializeMatchState } from '../js/saveManager.js';
 
@@ -158,7 +159,7 @@ assert.equal(sim.getFarmUpgradeInfo(1, farm.id).regenBonus, 0.16);
 assert.equal(go('farm', [farm.id]).cost, 5700);
 assert.equal(sim.getFarmUpgradeInfo(1, farm.id).regenBonus, 0.28);
 assert.equal(go('farm', [farm.id]).ok, false);
-player.techs.add('eco_1');
+player.techs.add(BUILDING_TECH.factory);
 assert.equal(go('farm', [farm.id]).cost, 9800);
 assert.equal(player.farmRegenBonus, 0);
 assert(!sim.railways.tracks.some(({ cargo }) => cargo === 'grain'));

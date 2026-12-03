@@ -1,5 +1,6 @@
 import { TERRAIN } from './mapsConfig.js';
 import { NUKE_COSTS, PLAYER_ID, deterministicCos, deterministicSin } from './simulation.js';
+import { BUILDING_TECH } from './techTree.js';
 
 /**
  * Kontroler AI FloatWars z optymalizacją time-slicing (kolejka rotacyjna):
@@ -10,8 +11,9 @@ import { NUKE_COSTS, PLAYER_ID, deterministicCos, deterministicSin } from './sim
  *   a Nacje o osobowościach `aggressive`/`expansionist` prowadzą realne wojny między sobą.
  */
 
-const AI_STRATEGIC_RESEARCH = ['radar_network', 'militarization', 'aviation', 'guidance', 'missile_silos'];
-const AI_DEFENSE_RESEARCH = ['def_1', 'def_2', 'def_3', 'sappers', 'sam_defense'];
+const AI_BASIC_RESEARCH = [BUILDING_TECH.factory, BUILDING_TECH.capital, BUILDING_TECH.fort, 'eco_1', 'eco_2', 'def_1'];
+const AI_STRATEGIC_RESEARCH = [BUILDING_TECH.radar, BUILDING_TECH.militaryBase, BUILDING_TECH.airbase, BUILDING_TECH.silo];
+const AI_DEFENSE_RESEARCH = [BUILDING_TECH.sam, 'def_2', 'def_3', BUILDING_TECH.mine, 'sappers'];
 
 const AI_BATCH_SIZE = 36;
 export const AI_TRIGGER_MIN = 0.50;
@@ -497,8 +499,7 @@ export class AIController {
 
   researchNationBuildings(sim, nation) {
     if (!nation.cities.length) return false;
-    const basic = ['eco_1', 'eco_2', 'def_1'];
-    const nextBasic = basic.find((id) => !nation.techs.has(id));
+    const nextBasic = AI_BASIC_RESEARCH.find((id) => !nation.techs.has(id));
     if (nextBasic && sim.unlockTechForFaction(nation.id, nextBasic).ok) return true;
     if (!nation.capital || nation.tileCount < 420) return false;
 
@@ -569,7 +570,7 @@ export class AIController {
       }
     }
 
-    // 2B. Badanie "Żegluga i Porty" (po zbudowaniu min. 1 Miasta) + Porty nadmorskie
+    // 2B. Odblokowanie Portów po zbudowaniu Miasta + budowa na wybrzeżu
     if (
       !nation.techs.has('naval_ports') &&
       nation.cities.length >= 1 &&

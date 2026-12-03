@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { TERRAIN, getMapConfigById } from '../js/mapsConfig.js';
-import { BUILDING_TECH, TECH_BRANCHES, canUnlockTech } from '../js/techTree.js';
+import { BUILDING_RESEARCH, BUILDING_TECH, TECH_BRANCHES, canUnlockTech } from '../js/techTree.js';
 import { GameSimulation, createMulberry32 } from '../js/simulation.js';
 import { RESOURCE_FACTORY_LIMIT } from '../js/railways.js';
 import { serializeMatchState } from '../js/saveManager.js';
@@ -48,17 +48,34 @@ function fixture() {
   assert(sim.buildStructureForFaction(player.id, 'farm', 41, 12).ok);
   assert(sim.buildStructureForFaction(player.id, 'city', 12, 35).ok);
   assert.equal(TECH_BRANCHES.length, 5);
+  assert.equal(BUILDING_RESEARCH.length, 10);
+  assert.deepEqual(new Set(BUILDING_RESEARCH.map(({ id }) => id)), new Set(Object.values(BUILDING_TECH)));
   for (const { nodes } of TECH_BRANCHES) {
     assert.deepEqual(nodes.map((node) => node.tier), [1, 2, 3, 4, 5]);
     const techs = new Set();
     assert.equal(canUnlockTech(nodes[1].id, techs, 900000, true, 6000, 2).reason, 'missing-prerequisite');
     for (const node of nodes) {
+      assert(!BUILDING_RESEARCH.some(({ id }) => id === node.id));
       assert(canUnlockTech(node.id, techs, 900000, true, 6000, 2).ok);
       techs.add(node.id);
     }
   }
   assert(sim.unlockTechForFaction(player.id, 'eco_1').ok);
   assert(sim.unlockTechForFaction(player.id, 'eco_2').ok);
+  assert.equal(sim.canBuildStructure(player.id, 'factory', 45, 37).reason, 'tech-locked');
+  assert(sim.getBuildingTechLock(player, 'capital'));
+  const save = serializeMatchState(sim).payload;
+  const restored = new GameSimulation();
+  assert(restored.loadFromSnapshot(save, map));
+  assert(restored.getBuildingTechLock(restored.factions.get(player.id), 'factory'));
+  delete save.buildingResearchVersion;
+  assert(restored.loadFromSnapshot(save, map));
+  assert.equal(restored.getBuildingTechLock(restored.factions.get(player.id), 'factory'), null);
+  assert.equal(restored.getBuildingTechLock(restored.factions.get(player.id), 'capital'), null);
+  const researchFactory = { playerId: player.id, type: 'build', payload: { action: 'research', args: [BUILDING_TECH.factory] } };
+  assert(sim.applyOnlineCommand(researchFactory).ok);
+  assert.equal(sim.applyOnlineCommand(researchFactory).reason, 'already-unlocked');
+  assert(sim.unlockTechForFaction(player.id, BUILDING_TECH.capital).ok);
   assert(sim.foundCapitalForFaction(player.id, 36, 43).ok);
   assert(sim.unlockTechForFaction(player.id, 'radar_network').ok);
   assert(sim.buildStructureForFaction(player.id, 'radar', 13, 12).ok, 'Radar can use a border or any free friendly tile.');
@@ -155,7 +172,7 @@ function fixture() {
   const gold = enemy.gold;
   enemy.cities.push({ id: 83, x: 80, y: 35 });
   assert(sim.aiController.researchNationBuildings(sim, enemy));
-  assert(enemy.techs.has('eco_1') && enemy.gold < gold);
+  assert(enemy.techs.has(BUILDING_TECH.factory) && enemy.gold < gold);
   sim.diplomacy.breakAlliance(enemy.id, player.id, sim.elapsedSeconds);
   sim.diplomacy.markWar(enemy.id, player.id, sim.elapsedSeconds);
   enemy.techs.add('missile_silos');
@@ -203,6 +220,7 @@ function fixture() {
   const { sim, player, enemy } = fixture();
   player.techs.add('def_1');
   player.techs.add('def_2');
+  player.techs.add(BUILDING_TECH.mine);
   const planted = sim.buildStructureForFaction(player.id, 'mine', 64, 50);
   assert(planted.ok);
   const started = sim.launchAttackForFaction(enemy.id, 64, 50, 0.2);

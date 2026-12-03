@@ -854,6 +854,10 @@
                   </span>
                   <span id="hud-build-city-meta" class="hud-action-meta">2.4K zł · 0/1</span>
                 </button>
+                <button id="hud-build-farm-btn" type="button" class="fw-tile-btn" title="Gospodarstwo Poz. I daje +8% regeneracji. Po połączeniu koleją wysyła zboże do Miast." disabled>
+                  <span class="fw-tile-head"><span class="hud-action-title">Gospodarstwo</span></span>
+                  <span id="hud-build-farm-meta" class="hud-action-meta">1.6K zł · 0/1</span>
+                </button>
 
                 <button
                   id="hud-build-fort-btn"
@@ -882,17 +886,12 @@
                   </span>
                   <span id="hud-build-factory-meta" class="hud-action-meta">2.2K zł · 0/1</span>
                 </button>
-                <button id="hud-build-farm-btn" type="button" class="fw-tile-btn" title="Gospodarstwo Poz. I daje +8% regeneracji. Po połączeniu koleją wysyła zboże do Miast." disabled>
-                  <span class="fw-tile-head"><span class="hud-action-title">Gospodarstwo</span></span>
-                  <span id="hud-build-farm-meta" class="hud-action-meta">1.6K zł · 0/1</span>
-                </button>
-
                 <button
                   id="hud-found-capital-btn"
                   type="button"
                   class="fw-tile-btn fw-capital-btn"
                   disabled
-                  title="Załóż Stolicę [4] po zbadaniu Administracji, zbudowaniu 2 Miast i zebraniu 15K zł"
+                  title="Załóż Stolicę [4] po odblokowaniu jej w Badaniach [T] i spełnieniu wymagań"
                 >
                   <span class="fw-tile-head">
                     <kbd class="fw-kbd">4</kbd>
@@ -906,7 +905,7 @@
                   type="button"
                   class="fw-tile-btn fw-port-btn is-locked-tech"
                   disabled
-                  title="Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota"
+                  title="Odblokuj Port w sekcji Budynki w Badaniach [T] lub podbij startowy port szarego bota"
                 >
                   <span class="fw-tile-head">
                     <kbd class="fw-kbd">5</kbd>
@@ -918,9 +917,9 @@
                   <span class="fw-tile-head"><span class="hud-action-title">Mina</span></span>
                   <span id="hud-build-mine-meta" class="hud-action-meta">1.5K zł · 0/20</span>
                 </button>
-                <button id="hud-build-military-base-btn" type="button" class="fw-tile-btn" title="Odblokuj „Militaryzację” w Badaniach [T]" disabled>
+                <button id="hud-build-military-base-btn" type="button" class="fw-tile-btn" title="Odblokuj Bazę wojskową w Badaniach [T]" disabled>
                   <span class="fw-tile-head"><span class="hud-action-title">Baza wojskowa</span></span>
-                  <span id="hud-build-military-base-meta" class="hud-action-meta">🔒 Militaryzacja</span>
+                  <span id="hud-build-military-base-meta" class="hud-action-meta">🔒 Badania [T]</span>
                 </button>
                 <button id="hud-build-airbase-btn" type="button" class="fw-tile-btn" title="Wymaga Bazy wojskowej" disabled>
                   <span class="fw-tile-head"><span class="hud-action-title">Lotnisko</span></span>
@@ -1080,7 +1079,6 @@
           <header class="tech-modal-header">
             <div class="tech-modal-head-left">
               <h2 id="tech-modal-title" class="tech-modal-title">Drzewko Badań</h2>
-              <span class="tech-modal-sub">Pięć gałęzi badań · Poz. 4–5 wymagają Stolicy</span>
             </div>
             <div class="tech-modal-head-right">
               <span class="tech-gold-pill">
@@ -1096,11 +1094,21 @@
               </button>
             </div>
           </header>
-          <div id="tech-early-container" class="tech-early-container"></div>
-          <div id="tech-capital-lock" class="tech-capital-lock" role="status">
-            <strong>Badania do Poz. 3 są dostępne po zbudowaniu Miasta.</strong> Zbadaj „Administrację i stolicę” i załóż Stolicę, aby rozwinąć gałęzie do Poz. 4–5.
+          <div class="tech-section-buttons" role="group" aria-label="Sekcje Badań">
+            <button type="button" id="tech-building-tab" class="tech-section-btn" aria-controls="tech-buildings-panel" aria-pressed="true">Budynki</button>
+            <button type="button" id="tech-stats-tab" class="tech-section-btn" aria-controls="tech-stats-panel" aria-pressed="false">Ulepszenia statystyk</button>
           </div>
-          <div id="tech-grid" class="tech-grid"></div>
+          <section id="tech-buildings-panel" class="tech-section" aria-labelledby="tech-building-tab">
+            <div id="tech-building-grid" class="tech-building-grid"></div>
+            <h3 class="tech-col-title">Wsparcie</h3>
+            <div id="tech-support-grid" class="tech-building-grid"></div>
+          </section>
+          <section id="tech-stats-panel" class="tech-section" aria-labelledby="tech-stats-tab" hidden>
+            <div id="tech-capital-lock" class="tech-capital-lock" role="status">
+              Ulepszenia Poz. 1–3 wymagają Miasta. Aby odblokować Poz. 4–5, zbadaj i załóż Stolicę.
+            </div>
+            <div id="tech-grid" class="tech-grid"></div>
+          </section>
         </div>
       </div>
 
@@ -1342,8 +1350,9 @@
           <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.4</span> — Co nowego?</h2>
         </div>
         <ul class="release-news-list">
+          <li><span class="release-news-icon" aria-hidden="true">🛠</span><div><strong>Budynki i ulepszenia w osobnych zakładkach</strong><span>Gospodarstwo jest obok Miasta, a żołnierze graczy odnawiają się o 18% szybciej niż AI na poziomie Normalnym.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">💥</span><div><strong>Mocniejsze bomby i Gospodarstwa</strong><span>Wybuchy skalują się z mapą i zostawiają wypalony krater. Gospodarstwa szybciej odnawiają ludność i pokazują swój wkład w przyrost.</span></div></li>
-          <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Salwa MIRV i stabilniejszy Online</strong><span>Rakieta wypuszcza 6–10 głowic, gra automatycznie odzyskuje stan Hosta, a gracze zyskują +5% tempa przyrostu żołnierzy.</span></div></li>
+          <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Salwa MIRV i stabilniejszy Online</strong><span>Rakieta wypuszcza 6–10 głowic, a gra w razie rozbieżności automatycznie odzyskuje stan Hosta.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">⚔</span><div><strong>Sprawniejsze fale ataku</strong><span>Duże armie szybciej przejmują teren, a ponowne kliknięcie dosyła żołnierzy na front.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🌐</span><div><strong>Stabilniejszy Multiplayer dla 6–16 graczy</strong><span>Host zamyka tury bez czekania na spóźnionych graczy. Po odzyskaniu połączenia gra nadrabia brakujące tury.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">👤</span><div><strong>Twój profil w meczu</strong><span>Nick i zdjęcie Gościa lub konta są wczytywane przy starcie meczu.</span></div></li>
@@ -1390,7 +1399,7 @@
           </form>
         </div>
         <dl class="changelog-versions">
-          <dt>Beta 1.9.4</dt><dd>Wybuchy skalowane do mapy, wypalone kratery i poprawiony bonus Gospodarstwa.</dd>
+          <dt>Beta 1.9.4</dt><dd>Wybuchy skalowane do mapy, Gospodarstwo obok Miasta, osobne karty budynków w Badaniach i +18% przyrostu żołnierzy graczy na poziomie Normalnym.</dd>
           <dt>Beta 1.9.3</dt><dd>Osobne głowice MIRV, automatyczna synchronizacja Online i +5% przyrostu żołnierzy graczy.</dd>
           <dt>Beta 1.9.2</dt><dd>Szybsze natarcie dużych armii, odświeżanie frontu i poprawione posiłki.</dd>
           <dt>Beta 1.9.1</dt><dd>Tury Online z nadrabianiem po rozłączeniu, profile w meczu i lżejszy widok mapy.</dd>

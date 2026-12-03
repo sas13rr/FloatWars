@@ -30,7 +30,7 @@ import {
   normalizeGameSpeed,
   validateSpawnPoint,
 } from './lobbyManager.js';
-import { BUILDING_TECH, TECH_NODES_BY_ID, canUnlockTech, getTechModifiers } from './techTree.js';
+import { BUILDING_TECH, TECH_NODES_BY_ID, canUnlockTech, getTechModifiers, restoreResearch } from './techTree.js';
 import { DiplomacyManager, isFactionTradeBlocked, TRAITOR_DURATION_SEC } from './diplomacy.js';
 import { AIController, AI_TRIGGER_MIN, AI_TRIGGER_MAX, AI_RESERVE_MIN, AI_RESERVE_MAX } from './aiController.js';
 import { RailwayManager } from './railways.js';
@@ -45,11 +45,11 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Równy start wszystkich Nacji i Gracza (na zwykłym lądzie, bez darmowej Stolicy).
  * - 3. typ AI: Garnizony Miast na historycznych metropoliach (stały okrąg, silna obrona, kontratak tylko w granicach okręgu).
  * - Duże Miasta (podbite historyczne z subtelną premią % + ulepszane zwykłe Miasta) i resourceMultiplier: 1.5.
- * - Porty odblokowywane w Badaniach („Żegluga i Porty”) + rzadkie startowe Porty u szarych botów.
+ * - Porty odblokowywane w Badaniach + rzadkie startowe Porty u szarych botów.
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 194;
+export const ONLINE_SIMULATION_VERSION = 195;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -208,7 +208,7 @@ export const GAME_ERROR_MESSAGE = 'Błąd – gra działa dalej';
 export const GAME_ERROR_TOAST_MS = 3500;
 
 export const VICTORY_LAND_PERCENT = 85;
-const HUMAN_SOLDIER_GROWTH_MULT = 1.05;
+const HUMAN_SOLDIER_GROWTH_MULT = 1.18;
 // Dodatkowe jednostki nie przyspieszają samej krzywej. Po stratach zachowaj ich udział w armii.
 function getSurvivingGrowthBonus(faction) {
   return faction.isHuman && faction.lastEconomySoldiers > 0
@@ -493,7 +493,7 @@ export function simulateEconomyBalance(config, seed = 123) {
       }
       if (second % 5 === 0) {
         build('city', stage.cities);
-        for (const tech of ['eco_1', 'eco_2']) {
+        for (const tech of [BUILDING_TECH.factory, BUILDING_TECH.capital, 'eco_1', 'eco_2']) {
           if (!player.techs.has(tech)) sim.unlockTechForFaction(player.id, tech);
         }
         if (stage.military) {
@@ -2818,8 +2818,7 @@ export class GameSimulation {
   }
 
   /**
-   * Kupuje badanie z Drzewka Badań (w tym wczesną technologię „Żegluga i Porty” wymagającą 1 Miasta)
-   * dla dowolnej frakcji (Gracza lub Nacji AI).
+   * Kupuje badanie lub odblokowanie budynku dla dowolnej frakcji.
    */
   unlockTechForFaction(factionId, techId) {
     const faction = this.factions.get(factionId);
@@ -3953,7 +3952,7 @@ export class GameSimulation {
       return { ok: false, message: 'Nie można odpalić rakiety' };
     }
     const faction = this.factions.get(factionId);
-    if (!faction?.techs.has('missile_silos')) return { ok: false, message: 'Zbadaj „Program rakietowy” [T]' };
+    if (!faction?.techs.has(BUILDING_TECH.silo)) return { ok: false, message: 'Zbadaj „Rakiety i Silos” [T]' };
     const silo = faction?.silos.find((site) => site.id === siloId);
     if (!silo || this.getFactionAt(silo.x, silo.y)?.id !== factionId) return { ok: false, message: 'Brak aktywnego Silosu' };
     const cooldown = Math.max(0, Math.ceil(silo.readyAt - this.elapsedSeconds));
@@ -4100,7 +4099,7 @@ export class GameSimulation {
               this.getFactionAt(site.x, site.y)?.id !== faction.id ||
               missile.intercepts.some((shot) => shot.siteId === site.id)) continue;
           const chance = missile.type === 'mirv' ? SAM_MIRV_HIT_CHANCE : SAM_HIT_CHANCE;
-          site.readyAt = now + SAM_COOLDOWN_SEC;
+          site.readyAt = now + SAM_COOLDOWN_SEC * (faction.techs.has('tech_5') ? 0.9 : 1);
           missile.intercepts.push({ siteId: site.id, ownerId: faction.id, x: site.x, y: site.y,
             launchedAt: now, arrivalAt: Math.min(now + INTERCEPT_FLIGHT_SEC, missile.impactAt), hit: this.rng() < chance });
         }
@@ -4298,9 +4297,10 @@ export class GameSimulation {
   stepAirMissions(tickDt) {
     for (let i = this.airMissions.length - 1; i >= 0; i -= 1) {
       const plane = this.airMissions[i];
-      if (!this.moveAirPatrolToward(plane, plane.targetX, plane.targetY, AIR_ASSAULT_SPEED * tickDt)) continue;
-      this.airMissions.splice(i, 1);
       const source = this.factions.get(plane.ownerId);
+      const speed = AIR_ASSAULT_SPEED * (source?.techs.has('tech_3') ? 1.1 : 1);
+      if (!this.moveAirPatrolToward(plane, plane.targetX, plane.targetY, speed * tickDt)) continue;
+      this.airMissions.splice(i, 1);
       if (!source?.tileCount) continue;
       const target = this.getFactionAt(plane.targetX, plane.targetY);
       if (plane.kind === 'drop') {
@@ -4512,7 +4512,8 @@ export class GameSimulation {
         this.airTradeFlights.splice(i, 1);
         continue;
       }
-      if (!this.moveAirPatrolToward(flight, flight.targetX, flight.targetY, AIR_TRADE_SPEED * tickDt)) {
+      const speed = AIR_TRADE_SPEED * (origin.techs.has('tech_2') ? 1.1 : 1);
+      if (!this.moveAirPatrolToward(flight, flight.targetX, flight.targetY, speed * tickDt)) {
         activeBases?.add(flight.airbaseId);
         continue;
       }
@@ -6443,6 +6444,7 @@ export class GameSimulation {
       speedMultiplier: this.speedMultiplier,
       difficultyId: this.difficultyId,
       sendPercent: this.sendPercent,
+      buildingResearchVersion: 1,
       matchResult: this.matchResult,
       nextAttackId: this.nextAttackId,
       nextEventId: this.nextEventId,
@@ -6700,7 +6702,7 @@ export class GameSimulation {
           grid[site.y * this.width + site.x] !== TERRAIN.WATER)
           .map((site) => ({ ...site, readyAt: Number.isFinite(site.readyAt) ? site.readyAt : 0 }));
       }
-      rec.techs = new Set(Array.isArray(raw.techs) ? raw.techs : []);
+      rec.techs = restoreResearch(raw.techs, payload.buildingResearchVersion);
       rec.allyTargetId = Number.isInteger(raw.allyTargetId) && raw.allyTargetId > 0 ? raw.allyTargetId : null;
       if (Number.isFinite(raw.allyTargetUntil)) rec.allyTargetUntil = raw.allyTargetUntil;
       if (Number.isFinite(raw.lastQuickChatAt)) rec.lastQuickChatAt = raw.lastQuickChatAt;

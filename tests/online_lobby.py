@@ -152,7 +152,7 @@ class LobbyBackend:
             for p in self.manifest["players"]:
                 p["nick"] = p["username"] = self.nicks[p["id"]]
                 p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 194
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 195
             assert body["appVersion"] == "Beta 1.9.4" and body["config"] == body["settings"]
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)

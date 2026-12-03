@@ -23,13 +23,57 @@ function branch(id, title, accent, levels) {
   };
 }
 
-export const PORT_TECH_NODE = Object.freeze({
-  id: 'naval_ports', branch: 'naval', tier: 0, roman: '⚓',
-  name: 'Żegluga i Porty', summary: 'Odblokowuje Porty i handel morski.',
-  cost: 4800, popCostPct: 0.1, requires: null, requiresCapital: false, requiresCity: 1,
+function buildingResearch(id, name, icon, summary, tier, requires = null) {
+  return {
+    id, name, roman: icon, summary, requires,
+    cost: tier === 0 ? 4800 : LEVEL_COSTS[tier - 1],
+    popCostPct: tier === 0 ? 0.1 : LEVEL_POP_COSTS[tier - 1],
+    requiresCapital: tier >= 4, requiresCity: 1,
+  };
+}
+
+export const PORT_TECH_NODE = Object.freeze(buildingResearch(
+  'naval_ports', 'Port', '⚓', 'Otwiera handel morski i pozwala budować porty na wybrzeżu.', 0
+));
+export const EARLY_TECH_NODES = Object.freeze([PORT_TECH_NODE]);
+
+export const BUILDING_TECH = Object.freeze({
+  port: 'naval_ports', fort: 'fort_unlock', factory: 'factory_unlock', mine: 'mine_unlock',
+  capital: 'capital_unlock', radar: 'radar_network', militaryBase: 'militarization',
+  airbase: 'aviation', silo: 'missile_silos', sam: 'sam_defense',
 });
 
-export const EARLY_TECH_NODES = Object.freeze([PORT_TECH_NODE]);
+export const BUILDING_RESEARCH = Object.freeze([
+  PORT_TECH_NODE,
+  buildingResearch(BUILDING_TECH.fort, 'Fort', '🛡', 'Spowalnia wroga i zwiększa jego straty w zasięgu ostrzału.', 1),
+  buildingResearch(BUILDING_TECH.factory, 'Fabryka', '⚙', 'Zarabia na handlu kolejowym i wykorzystuje pobliskie złoża.', 1),
+  buildingResearch(BUILDING_TECH.mine, 'Miny', '💥', 'Pozwala rozstawiać ukryte miny na własnym terenie.', 2, BUILDING_TECH.fort),
+  buildingResearch(BUILDING_TECH.capital, 'Stolica', '♛', 'Pozwala założyć Stolicę i ulepszać Miasta.', 2, BUILDING_TECH.factory),
+  buildingResearch(BUILDING_TECH.radar, 'Radar', '◉', 'Wcześniej wykrywa zbliżające się statki.', 1),
+  buildingResearch(BUILDING_TECH.militaryBase, 'Baza wojskowa', '⛨', 'Wzmacnia atak i regenerację, odblokowuje okręty obronne.', 2, BUILDING_TECH.radar),
+  buildingResearch(BUILDING_TECH.airbase, 'Lotnisko', '✈', 'Handel, patrol i wsparcie z powietrza. Budowa wymaga Bazy wojskowej.', 3, BUILDING_TECH.militaryBase),
+  buildingResearch(BUILDING_TECH.silo, 'Rakiety i Silos', '🚀', 'Pozwala wystrzeliwać głowice z Silosu. Budowa wymaga Bazy wojskowej.', 5, BUILDING_TECH.airbase),
+  buildingResearch(BUILDING_TECH.sam, 'Baza Antyrakietowa (SAM)', '⌖', 'Przechwytuje rakiety wroga. Budowa wymaga Bazy wojskowej.', 5, BUILDING_TECH.militaryBase),
+]);
+
+export const SAPPERS_RESEARCH = Object.freeze(
+  buildingResearch('sappers', 'Saperzy', '⚒', 'Ujawnia i pozwala rozbrajać wrogie miny.', 4, BUILDING_TECH.mine)
+);
+
+const LEGACY_BUILDING_RESEARCH = {
+  def_1: BUILDING_TECH.fort, def_2: BUILDING_TECH.mine,
+  eco_1: BUILDING_TECH.factory, eco_2: BUILDING_TECH.capital,
+};
+
+export function restoreResearch(savedIds, buildingResearchVersion) {
+  const techs = new Set(Array.isArray(savedIds) ? savedIds : []);
+  if (!buildingResearchVersion) {
+    for (const [stat, building] of Object.entries(LEGACY_BUILDING_RESEARCH)) {
+      if (techs.has(stat)) techs.add(building);
+    }
+  }
+  return techs;
+}
 export const TECH_POP_COST_BY_TIER = Object.freeze(Object.fromEntries(LEVEL_POP_COSTS.map((cost, i) => [i + 1, cost])));
 
 export const TECH_BRANCHES = Object.freeze([
@@ -41,15 +85,15 @@ export const TECH_BRANCHES = Object.freeze([
     ['atk_5', 'Dowodzenie', '+18% siły ataku.'],
   ]),
   branch('defense', 'Obrona', '#60a5fa', [
-    ['def_1', 'Umocnienia', '+15% obrony. Odblokowuje Fort.'],
-    ['def_2', 'Inżynieria', 'Wzmacnia Forty. Odblokowuje Miny.'],
+    ['def_1', 'Umocnienia', '+15% obrony.'],
+    ['def_2', 'Inżynieria', '+35% zasięgu Fortów, silniejszy ostrzał i spowolnienie wroga.'],
     ['def_3', 'Linie obronne', '+25% obrony i +15% regeneracji.'],
-    ['sappers', 'Saperzy', 'Ujawnia i pozwala rozbrajać wrogie miny.'],
-    ['sam_defense', 'Obrona przeciwrakietowa', 'Odblokowuje Bazę Antyrakietową (SAM) po zbudowaniu Bazy wojskowej.'],
+    ['def_4', 'Reduty', '+10% obrony.'],
+    ['def_5', 'Obrona warstwowa', '+15% obrony.'],
   ]),
   branch('economy', 'Ekonomia i podatki', '#facc15', [
-    ['eco_1', 'Przemysł', '+25% dochodu pracowników. Odblokowuje Fabrykę.'],
-    ['eco_2', 'Administracja i stolica', '+15% limitu populacji. Odblokowuje Stolicę i ulepszanie Miast.'],
+    ['eco_1', 'Przemysł', '+25% dochodu pracowników.'],
+    ['eco_2', 'Administracja', '+15% limitu populacji.'],
     ['eco_3', 'Podatki', '+40% dochodu pracowników i niższe ceny budynków.'],
     ['eco_4', 'Bankowość', '+18% dochodu pracowników.'],
     ['eco_5', 'Rynek krajowy', '+25% dochodu pracowników.'],
@@ -62,22 +106,17 @@ export const TECH_BRANCHES = Object.freeze([
     ['log_5', 'Logistyka strategiczna', '+15% regeneracji jednostek.'],
   ]),
   branch('technology', 'Technologia', '#c084fc', [
-    ['radar_network', 'Radiolokacja', 'Odblokowuje Radar.'],
-    ['militarization', 'Militaryzacja', 'Odblokowuje Bazę wojskową.'],
-    ['aviation', 'Lotnictwo', 'Odblokowuje Lotnisko po zbudowaniu Bazy wojskowej.'],
+    ['tech_1', 'Standaryzacja', '−3% kosztu budynków.'],
+    ['tech_2', 'Silniki transportowe', '+10% prędkości lotów handlowych.'],
+    ['tech_3', 'Napęd lotniczy', '+10% prędkości desantu i nalotów.'],
     ['guidance', 'Naprowadzanie', 'Skraca czas odnowienia misji lotniczych o 20%.'],
-    ['missile_silos', 'Program rakietowy', 'Odblokowuje Silos i głowice po zbudowaniu Bazy wojskowej.'],
+    ['tech_5', 'Kierowanie ogniem', 'Skraca czas odnowienia wyrzutni SAM o 10%.'],
   ]),
 ]);
 
-export const BUILDING_TECH = Object.freeze({
-  fort: 'def_1', mine: 'def_2', factory: 'eco_1', capital: 'eco_2', port: 'naval_ports',
-  radar: 'radar_network', militaryBase: 'militarization', airbase: 'aviation', silo: 'missile_silos', sam: 'sam_defense',
-});
-
 export const TECH_NODES_BY_ID = Object.freeze(
   Object.fromEntries(
-    [...EARLY_TECH_NODES, ...TECH_BRANCHES.flatMap((b) => b.nodes)].map((n) => [n.id, n])
+    [...BUILDING_RESEARCH, SAPPERS_RESEARCH, ...TECH_BRANCHES.flatMap((b) => b.nodes)].map((n) => [n.id, n])
   )
 );
 
@@ -106,6 +145,8 @@ function calculateTechModifiers(unlockedSet) {
   let defenseMult = 1.0;
   if (has('def_1')) defenseMult += 0.15;
   if (has('def_3')) defenseMult += 0.25;
+  if (has('def_4')) defenseMult += 0.10;
+  if (has('def_5')) defenseMult += 0.15;
 
   const fortRangeMult = has('def_2') ? 1.35 : 1.0;
   const fortDamageMult = has('def_2') ? 3.0 : 2.3;
@@ -120,7 +161,7 @@ function calculateTechModifiers(unlockedSet) {
   if (has('eco_5')) workerGoldMult += 0.25;
 
   const maxPopMult = has('eco_2') ? 1.15 : 1.0;
-  const buildingCostMult = has('eco_3') ? 0.85 : 1.0;
+  const buildingCostMult = (has('eco_3') ? 0.85 : 1.0) * (has('tech_1') ? 0.97 : 1.0);
   const portsUnlocked = has('naval_ports');
 
   return {
@@ -145,7 +186,7 @@ function calculateTechModifiers(unlockedSet) {
 }
 
 /**
- * Zwraca true, jeśli frakcja zbadała technologię „Żegluga i Porty”.
+ * Zwraca true, jeśli frakcja odblokowała Port w Badaniach.
  * @param {Set<string>} unlockedSet
  */
 export function canBuildPort(unlockedSet) {
@@ -158,7 +199,7 @@ export function canBuildMilitaryBase(unlockedSet) {
 
 /**
  * Sprawdza, czy badanie można wykupić:
- * - Wczesne badania (`requiresCity`): wymagają min. N zwykłych Miast (np. Żegluga i Porty — 1 Miasto)
+ * - Badania z `requiresCity` wymagają określonej liczby zwykłych Miast
  * - Główne gałęzie (`requiresCapital !== false`): wymagają założonej Stolicy
  * - Nieodblokowane i spełniony warunek poprzedniego poziomu
  * - Wystarczające Złoto i żywa populacja (do poświęcenia % ludności)
@@ -196,7 +237,7 @@ export function canUnlockTech(
 }
 
 /**
- * Zwraca true, jeśli gracza stać obecnie na dowolne dostępne badanie (w tym Żeglugę i Porty).
+ * Zwraca true, jeśli gracza stać obecnie na dowolne dostępne badanie.
  */
 export function hasAffordableTech(
   unlockedSet,
@@ -205,16 +246,9 @@ export function hasAffordableTech(
   totalPop = 1000,
   cityCount = 0
 ) {
-  for (const node of EARLY_TECH_NODES) {
-    if (canUnlockTech(node.id, unlockedSet, gold, hasCapital, totalPop, cityCount).ok) {
+  for (const id in TECH_NODES_BY_ID) {
+    if (canUnlockTech(id, unlockedSet, gold, hasCapital, totalPop, cityCount).ok) {
       return true;
-    }
-  }
-  for (const branch of TECH_BRANCHES) {
-    for (const node of branch.nodes) {
-      if (canUnlockTech(node.id, unlockedSet, gold, hasCapital, totalPop, cityCount).ok) {
-        return true;
-      }
     }
   }
   return false;

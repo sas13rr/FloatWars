@@ -15,8 +15,10 @@ import {
 import { getGameSpeedConfig } from './lobbyManager.js';
 import { playerFlagImageSource } from './playerFlag.js';
 import {
-  PORT_TECH_NODE,
+  BUILDING_RESEARCH,
+  SAPPERS_RESEARCH,
   TECH_BRANCHES,
+  TECH_NODES_BY_ID,
   canBuildMilitaryBase,
   canBuildPort,
   canUnlockTech,
@@ -222,10 +224,15 @@ export class GameHud {
     this.ttHintLmbEl = document.getElementById('tt-hint-lmb');
     this.ttHintRmbEl = document.getElementById('tt-hint-rmb');
 
-    // Modal Drzewka Badań (Żegluga i Porty + 3×3)
+    // Modal Drzewka Badań
     this.techModalEl = document.getElementById('tech-modal');
     this.techGoldEl = document.getElementById('tech-gold-readout');
-    this.techEarlyContainerEl = document.getElementById('tech-early-container');
+    this.techBuildingTabBtn = document.getElementById('tech-building-tab');
+    this.techStatsTabBtn = document.getElementById('tech-stats-tab');
+    this.techBuildingsPanel = document.getElementById('tech-buildings-panel');
+    this.techStatsPanel = document.getElementById('tech-stats-panel');
+    this.techBuildingGridEl = document.getElementById('tech-building-grid');
+    this.techSupportEl = document.getElementById('tech-support-grid');
     this.techCapitalLockEl = document.getElementById('tech-capital-lock');
     this.techCloseBtn = document.getElementById('tech-close-btn');
     this.techGridEl = document.getElementById('tech-grid');
@@ -332,110 +339,83 @@ export class GameHud {
   }
 
   buildTechGridDom() {
-    if (!this.techGridEl) return;
-    this.techGridEl.innerHTML = '';
-    this.techNodeButtons.clear();
+    try {
+      if (!this.techGridEl || !this.techBuildingGridEl || !this.techSupportEl) return;
+      this.techGridEl.replaceChildren();
+      this.techBuildingGridEl.replaceChildren();
+      this.techSupportEl.replaceChildren();
+      this.techNodeButtons.clear();
 
-    // Wczesne badanie: Żegluga i Porty (wymaga tylko 1 Miasta, bez Stolicy)
-    if (this.techEarlyContainerEl) {
-      this.techEarlyContainerEl.innerHTML = '';
-      const node = PORT_TECH_NODE;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tech-early-card';
-      btn.dataset.techId = node.id;
+      for (const node of BUILDING_RESEARCH) this.techBuildingGridEl.append(this.createTechCard(node));
+      this.techSupportEl.append(this.createTechCard(SAPPERS_RESEARCH));
 
-      const top = document.createElement('div');
-      top.className = 'tech-node-top';
-
-      const badge = document.createElement('span');
-      badge.className = 'tech-node-tier';
-      badge.textContent = '⚓';
-
-      const name = document.createElement('span');
-      name.className = 'tech-node-name';
-      name.textContent = node.name;
-
-      const stateEl = document.createElement('span');
-      stateEl.className = 'tech-node-cost';
-      const popPctLabel = Math.round((node.popCostPct || 0.12) * 100);
-      stateEl.textContent = `${formatGold(node.cost)} zł + ${popPctLabel}%`;
-
-      top.append(badge, name, stateEl);
-
-      const desc = document.createElement('span');
-      desc.className = 'tech-node-desc';
-      desc.textContent = node.summary;
-
-      const costMeta = document.createElement('span');
-      costMeta.className = 'tech-node-pop-meta';
-      costMeta.textContent = `Wymaga: 1 Miasto (bez Stolicy) · Koszt: ${formatGold(node.cost)} zł + ${popPctLabel}% ludności`;
-
-      btn.append(top, desc, costMeta);
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        btn.blur();
-        this.callbacks.onUnlockTech(node.id);
-      });
-
-      this.techEarlyContainerEl.appendChild(btn);
-      this.techNodeButtons.set(node.id, { btn, stateEl, costMeta, node });
-    }
-
-    for (const branch of TECH_BRANCHES) {
-      const col = document.createElement('div');
-      col.className = `tech-column is-branch-${branch.id}`;
-
-      const header = document.createElement('h3');
-      header.className = 'tech-col-title';
-      header.style.borderColor = branch.accent;
-      header.textContent = branch.title;
-      col.appendChild(header);
-
-      for (const node of branch.nodes) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'tech-node-card';
-        btn.dataset.techId = node.id;
-
-        const top = document.createElement('div');
-        top.className = 'tech-node-top';
-
-        const roman = document.createElement('span');
-        roman.className = 'tech-node-tier';
-        roman.textContent = node.roman;
-
-        const name = document.createElement('span');
-        name.className = 'tech-node-name';
-        name.textContent = node.name;
-
-        const stateEl = document.createElement('span');
-        stateEl.className = 'tech-node-cost';
-        const popPctLabel = Math.round((node.popCostPct || 0.1) * 100);
-        stateEl.textContent = `${formatGold(node.cost)} zł + ${popPctLabel}%`;
-
-        top.append(roman, name, stateEl);
-
-        const desc = document.createElement('span');
-        desc.className = 'tech-node-desc';
-        desc.textContent = node.summary;
-
-        const costMeta = document.createElement('span');
-        costMeta.className = 'tech-node-pop-meta';
-        costMeta.textContent = `Koszt: ${formatGold(node.cost)} zł + ${popPctLabel}% ludności`;
-
-        btn.append(top, desc, costMeta);
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          btn.blur();
-          this.callbacks.onUnlockTech(node.id);
-        });
-
-        col.appendChild(btn);
-        this.techNodeButtons.set(node.id, { btn, stateEl, costMeta, node });
+      for (const branch of TECH_BRANCHES) {
+        const col = document.createElement('div');
+        col.className = `tech-column is-branch-${branch.id}`;
+        const header = document.createElement('h3');
+        header.className = 'tech-col-title';
+        header.style.borderColor = branch.accent;
+        header.textContent = branch.title;
+        col.append(header, ...branch.nodes.map((node) => this.createTechCard(node)));
+        this.techGridEl.append(col);
       }
+    } catch (error) {
+      console.error('Nie udało się przygotować Drzewka Badań.', error);
+    }
+  }
 
-      this.techGridEl.appendChild(col);
+  createTechCard(node) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tech-node-card';
+    btn.dataset.techId = node.id;
+    btn.disabled = true;
+
+    const top = document.createElement('span');
+    top.className = 'tech-node-top';
+
+    const badge = document.createElement('span');
+    badge.className = 'tech-node-tier';
+    badge.textContent = node.roman;
+    if (!node.tier) badge.setAttribute('aria-hidden', 'true');
+
+    const name = document.createElement('strong');
+    name.className = 'tech-node-name';
+    name.textContent = node.name;
+
+    const stateEl = document.createElement('span');
+    stateEl.className = 'tech-node-cost';
+    top.append(badge, name, stateEl);
+
+    const desc = document.createElement('span');
+    desc.className = 'tech-node-desc';
+    desc.textContent = node.summary;
+
+    const costMeta = document.createElement('span');
+    costMeta.className = 'tech-node-pop-meta';
+    btn.append(top, desc, costMeta);
+    btn.addEventListener('click', (event) => {
+      try {
+        event.stopPropagation();
+        this.callbacks.onUnlockTech(node.id);
+      } catch (error) {
+        console.error('Nie udało się rozpocząć badania.', error);
+      }
+    });
+
+    this.techNodeButtons.set(node.id, { btn, stateEl, costMeta, node });
+    return btn;
+  }
+
+  showTechSection(buildings) {
+    try {
+      if (!this.techBuildingsPanel || !this.techStatsPanel) return;
+      this.techBuildingsPanel.hidden = !buildings;
+      this.techStatsPanel.hidden = buildings;
+      this.techBuildingTabBtn?.setAttribute('aria-pressed', String(buildings));
+      this.techStatsTabBtn?.setAttribute('aria-pressed', String(!buildings));
+    } catch (error) {
+      console.error('Nie udało się przełączyć sekcji Badań.', error);
     }
   }
 
@@ -658,6 +638,9 @@ export class GameHud {
       this.toggleTechModal();
       /** @type {HTMLElement} */ (e.currentTarget).blur();
     });
+
+    this.techBuildingTabBtn?.addEventListener('click', () => this.showTechSection(true));
+    this.techStatsTabBtn?.addEventListener('click', () => this.showTechSection(false));
 
     this.techCloseBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1078,7 +1061,7 @@ export class GameHud {
     const cityCount = player.cities.length;
 
     if (this.techGoldEl) {
-      this.techGoldEl.textContent = `${formatGold(player.gold)} zł`;
+      setHudText(this.techGoldEl, `${formatGold(player.gold)} zł`);
     }
     if (this.techCapitalLockEl) {
       this.techCapitalLockEl.hidden = hasCapital;
@@ -1087,35 +1070,23 @@ export class GameHud {
     for (const [techId, entry] of this.techNodeButtons.entries()) {
       const unlocked = player.techs.has(techId);
       const check = canUnlockTech(techId, player.techs, player.gold, hasCapital, totalPop, cityCount);
-      const popPctLabel = Math.round((entry.node.popCostPct || 0.1) * 100);
+      const { node, btn, stateEl, costMeta } = entry;
+      const price = `${formatGold(node.cost)} zł + ${Math.round(node.popCostPct * 100)}% ludności`;
+      const prerequisite = TECH_NODES_BY_ID[node.requires]?.name;
+      let requirement = '';
+      if (check.reason === 'no-city') requirement = 'Wymaga 1 Miasta';
+      if (check.reason === 'no-capital') requirement = 'Wymaga Stolicy';
+      if (check.reason === 'missing-prerequisite') requirement = `Wymaga: ${prerequisite}`;
+      btn.classList.toggle('is-unlocked', unlocked);
+      btn.classList.toggle('is-affordable', check.ok);
+      btn.classList.toggle('is-locked', Boolean(requirement));
+      btn.disabled = !check.ok;
 
-      entry.btn.classList.toggle('is-unlocked', unlocked);
-      entry.btn.classList.toggle('is-affordable', !unlocked && check.ok);
-      entry.btn.classList.toggle(
-        'is-locked',
-        !unlocked &&
-          (check.reason === 'no-capital' ||
-            check.reason === 'no-city' ||
-            check.reason === 'missing-prerequisite')
-      );
-      entry.btn.disabled = unlocked || !check.ok;
-
-      if (unlocked) {
-        entry.stateEl.textContent = '✓ Zbadane';
-        entry.costMeta.textContent = 'Technologia aktywna';
-      } else if (check.reason === 'no-city') {
-        entry.stateEl.textContent = 'Wymaga 1 Miasta';
-        entry.costMeta.textContent = `Postaw 1 Miasto [1] · Koszt: ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
-      } else if (check.reason === 'no-capital') {
-        entry.stateEl.textContent = 'Stolica';
-        entry.costMeta.textContent = `Wymaga Stolicy · ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
-      } else if (check.reason === 'missing-prerequisite') {
-        entry.stateEl.textContent = `Wymaga ${entry.node.tier === 2 ? 'I' : 'II'}`;
-        entry.costMeta.textContent = `Koszt: ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
-      } else {
-        entry.stateEl.textContent = `${formatGold(entry.node.cost)} zł + ${popPctLabel}%`;
-        entry.costMeta.textContent = `Koszt: ${formatGold(entry.node.cost)} zł + ${popPctLabel}% ludności`;
-      }
+      setHudText(stateEl, unlocked ? '✓ Zbadane' : price);
+      const feedback = requirement || (check.reason === 'insufficient-gold' ? 'Za mało złota'
+        : check.reason === 'insufficient-pop' ? 'Za mało ludności' : '');
+      setHudText(costMeta, feedback);
+      costMeta.hidden = !feedback;
     }
   }
 
@@ -2027,7 +1998,7 @@ export class GameHud {
       this.buildPortBtn.disabled = !canPort && placementMode !== 'port';
       this.buildPortBtn.title = hasPortTech
         ? 'Zbuduj Port [5] (tylko na wybrzeżu: handel morski + +35% prędkości desantów)'
-        : 'Odblokuj w Badaniach [T] (Żegluga i Porty — wymaga 1 Miasta) lub podbij startowy port szarego bota';
+        : 'Odblokuj Port w sekcji Budynki w Badaniach [T] lub podbij startowy port szarego bota';
       if (portCount > 0) this.buildPortBtn.title += ' PPM na własnym Porcie: budowa okrętów obronnych.';
     }
     if (this.buildPortMetaEl) {
@@ -2063,7 +2034,7 @@ export class GameHud {
       this.buildMilitaryBaseBtn.disabled = !canBuild && !isActive;
       this.buildMilitaryBaseBtn.title = !hasTech ? 'Odblokuj „Militaryzację” w Badaniach [T]'
         : 'Każda aktywna baza daje +1,5% siły ataku i +16% regeneracji na polach w promieniu 40 px.';
-      setHudText(this.buildMilitaryBaseMetaEl, hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Militaryzacja');
+      setHudText(this.buildMilitaryBaseMetaEl, hasTech ? `${formatGold(cost)} zł · ${count}/${limit}` : '🔒 Badania [T]');
     }
 
     if (this.buildAirbaseBtn && this.buildAirbaseMetaEl) {

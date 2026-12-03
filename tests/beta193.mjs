@@ -57,11 +57,11 @@ function claimBox(sim, id, x0, y0, x1, y1) {
     for (const faction of [human, bot, nation]) sim.stepFactionEconomy(faction, SIM_TICK_DT, 0);
   }
   const growth = (faction) => faction.soldiers - 700;
-  assert(Math.abs(growth(human) - growth(bot) * 1.05) < 1e-8);
-  assert(Math.abs(growth(human) - growth(nation) * 1.05) < 1e-8);
-  assert(Math.abs(human.soldierGrowthPerSec - bot.soldierGrowthPerSec * 1.05) < 1e-8);
-  assert(Math.abs(human.soldierGrowthPerSec - nation.soldierGrowthPerSec * 1.05) < 1e-8);
-  console.log('PASS: po 100 tickach dokładnie +5% żołnierzy względem Bota i Nacji w Standardzie, również na wskaźniku HUD.');
+  assert(Math.abs(growth(human) - growth(bot) * 1.18) < 1e-8);
+  assert(Math.abs(growth(human) - growth(nation) * 1.18) < 1e-8);
+  assert(Math.abs(human.soldierGrowthPerSec - bot.soldierGrowthPerSec * 1.18) < 1e-8);
+  assert(Math.abs(human.soldierGrowthPerSec - nation.soldierGrowthPerSec * 1.18) < 1e-8);
+  console.log('PASS: po 100 tickach dokładnie +18% żołnierzy względem Bota i Nacji w Standardzie, również na wskaźniku HUD.');
 }
 
 {
