@@ -104,15 +104,35 @@ def verify_mobile_diplomacy(browser, device, use_cdp):
     touch("end")
     assert page.evaluate("[mapTaps, pinches]") == [1, 1]
 
-    page.set_viewport_size({"width": 360, "height": 640})
-    page.locator("#hud-leaderboard-toggle").tap()
-    row = page.locator(".lb-row.is-diplomacy-target").first
-    row.locator(".lb-diplomacy-icon").tap()
-    expect(panel).to_be_visible()
-    expect(page.locator("#dip-alliance-btn")).to_have_text("Sojusz (5 min)")
-    bounds = panel.bounding_box()
-    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 360
-    assert bounds["y"] >= 0 and bounds["y"] + bounds["height"] <= 640
+    page.evaluate("""() => {
+      const { callbacks } = __floatWars.hud;
+      const propose = callbacks.onProposeAlliance;
+      window.allianceTargets = [];
+      callbacks.onProposeAlliance = (id) => {
+        window.allianceTargets.push(id);
+        return propose(id);
+      };
+    }""")
+    for width, height in [(390, 844), (360, 800)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("() => __floatWars.simulation.diplomacy.reset()")
+        page.locator("#hud-leaderboard-toggle").tap()
+        row = page.locator(".lb-row.is-diplomacy-target").first
+        row.locator(".lb-diplomacy-icon").tap()
+        expect(panel).to_be_visible()
+        alliance = page.locator("#dip-alliance-btn")
+        expect(alliance).to_have_text("Sojusz (5 min)")
+        for element in (panel, alliance):
+            bounds = element.bounding_box()
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+            assert bounds["y"] >= 0 and bounds["y"] + bounds["height"] <= height
+        target_id = page.evaluate("__floatWars.hud.openDiplomacyNationId")
+        clicks = page.evaluate("allianceTargets.length")
+        alliance.tap()
+        assert page.evaluate("allianceTargets.slice(-1)") == [target_id]
+        assert page.evaluate("allianceTargets.length") == clicks + 1
+        page.locator("#dip-close-btn").tap()
+        expect(panel).to_be_hidden()
     assert not errors, errors
     page.context.close()
 
@@ -126,4 +146,4 @@ if __name__ == "__main__":
             launch = {"executable_path": os.getenv("FLOATWARS_CHROMIUM", "/usr/bin/chromium")} if engine.name == "chromium" else {}
             with engine.launch(**launch) as browser:
                 verify_mobile_diplomacy(browser, device, engine.name == "chromium")
-            print(f"PASS: {profile} — przytrzymanie z ruchem 8 px, rakiety, tapnięcie mapy, pan, pinch i Sojusz z rankingu przy 360 px.")
+            print(f"PASS: {profile} — gesty mapy i działający Sojusz z rankingu przy 390×844 oraz 360×800.")

@@ -63,6 +63,8 @@ import {
   validateSpawnPoint,
 } from './lobbyManager.js';
 import {
+  BUILDING_RESEARCH,
+  BUILDING_TECH,
   PORT_TECH_NODE,
   TECH_BRANCHES,
   TECH_NODES_BY_ID,
@@ -142,6 +144,7 @@ import {
   computeGoldPerSec,
   computeMaxPop,
   computeTroopGrowthPerSec,
+  createMulberry32,
   formatMatchTime,
   formatRate,
   formatTroops,
@@ -201,41 +204,53 @@ function createSyntheticMap(width = 120, height = 120, nationCount = 2) {
   };
 }
 
-test('MAPS_CONFIG defines all 11 maps (including 3 Europe maps + Oceania) with exact dimensions and legacy europe alias', () => {
+test('Jedenaście map ma aktualne wymiary, rozmiary starych zapisów i alias Europy', () => {
   assert.equal(MAPS_CONFIG.length, 11);
   const expected = {
-    'world-small': [720, 370, 1],
-    'world-large': [1590, 800, 3],
-    'europe-large': [1180, 840, 3],
-    'europe-west': [840, 680, 3],
-    'europe-east': [840, 680, 3],
-    asia: [960, 680, 3],
-    'north-america': [840, 670, 3],
-    'south-america': [680, 840, 3],
-    africa: [790, 810, 3],
-    'middle-east': [840, 600, 3],
-    oceania: [920, 660, 3],
+    'world-small': [914, 470, 720, 370],
+    'world-large': [1860, 936, 1590, 800],
+    'europe-large': [1381, 983, 1180, 840],
+    'europe-west': [983, 796, 840, 680],
+    'europe-east': [983, 796, 840, 680],
+    asia: [1123, 796, 960, 680],
+    'north-america': [983, 784, 840, 670],
+    'south-america': [796, 983, 680, 840],
+    africa: [924, 948, 790, 810],
+    'middle-east': [983, 702, 840, 600],
+    oceania: [1076, 772, 920, 660],
   };
 
   for (const mapCfg of MAPS_CONFIG) {
-    const [w, h, maxTier] = expected[mapCfg.id];
-    assert.equal(mapCfg.width, w);
-    assert.equal(mapCfg.height, h);
-    assert.equal(mapCfg.maxCapitalTier, maxTier);
+    const [width, height, legacyWidth, legacyHeight] = expected[mapCfg.id];
+    assert.deepEqual([mapCfg.width, mapCfg.height], [width, height], mapCfg.id);
+    assert.deepEqual(mapCfg.legacySize, { width: legacyWidth, height: legacyHeight }, mapCfg.id);
+    assert.equal(mapCfg.maxCapitalTier, 3);
     assert.ok(mapCfg.bounds.maxLon > mapCfg.bounds.minLon);
     assert.ok(mapCfg.bounds.maxLat > mapCfg.bounds.minLat);
   }
   assert.equal(getMapConfigById('europe').id, 'europe-large');
 });
 
-test('Capital Tier system scales capital density cleanly across World Small, World Large, and Regional maps', () => {
-  const worldSmallCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('world-small'));
-  assert.ok(worldSmallCaps.length >= 12 && worldSmallCaps.length <= 15);
-  assert.ok(worldSmallCaps.every((c) => c.tier === 1 && c.isBotCapital === true));
-
-  const worldLargeCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('world-large'));
-  assert.ok(worldLargeCaps.length > 205);
-  assert.ok(worldLargeCaps.every((c) => c.tier <= 3 && c.isBotCapital === true));
+test('Katalog stolic jest oddzielony od limitu losowanych Garnizonów na każdej mapie', () => {
+  for (const [id, min, max] of [
+    ['world-small', 17, 22], ['world-large', 22, 34], ['europe-large', 10, 16], ['middle-east', 6, 10],
+  ]) {
+    const config = getMapConfigById(id);
+    const { width, height } = config;
+    const catalogue = getCapitalsInMap(WORLD_CAPITALS, config);
+    assert.ok(catalogue.length > max, id);
+    if (id.startsWith('world-')) assert.ok(catalogue.length > 205, id);
+    assert.ok(catalogue.every((capital) => capital.tier <= 3 && capital.isBotCapital), id);
+    const map = { config, width, height, grid: new Uint8Array(width * height).fill(TERRAIN.LAND) };
+    const match = { playerCount: 6, nationCount: 12, botCount: 40 };
+    const draw = (seed) => generateRandomGarrisonCapitals(map, match, createMulberry32(seed));
+    const capitals = draw(1001);
+    assert.ok(capitals.length >= min && capitals.length <= max, `${id}: ${capitals.length}`);
+    const catalogueIds = new Set(catalogue.map(({ id }) => id));
+    assert.equal(new Set(capitals.map(({ id }) => id)).size, capitals.length);
+    assert.ok(capitals.every(({ id }) => catalogueIds.has(id)));
+    assert.deepEqual(draw(1001), capitals);
+  }
 
   const europeCaps = getCapitalsInMap(WORLD_CAPITALS, getMapConfigById('europe')).map((c) => c.id);
   for (const expectedId of [
@@ -448,7 +463,10 @@ test('aiConfig scales up to 400 Bots (with dynamic per-map limits), 75 Nations, 
   assert.equal(getMapParticipantLimits('europe-east', 1).maxNations, 28);
   assert.equal(worldLargeLim.maxNations, 75);
   assert.ok(getMapParticipantLimits('world-large', 100).maxBots <= worldLargeLim.maxBots);
-  assert.ok(getMapParticipantLimits('oceania', 30, 12).maxBots < getMapParticipantLimits('oceania', 30, 0).maxBots);
+  assert.equal(getMapParticipantLimits('oceania', 30, 12).maxBots, 165);
+  assert.equal(getMapParticipantLimits('oceania', 30, 0).maxBots, 165);
+  assert.ok(getMapParticipantLimits('world-small', 30, worldSmallLim.maxNations).maxBots <
+    getMapParticipantLimits('world-small', 30, 0).maxBots);
   assert.equal(worldSmallLim.minNations, 0);
 
   assert.equal(getMinBotCountForMap('world-large'), worldLargeLim.minBots);
@@ -582,54 +600,46 @@ test('validateSpawnPoint rejects water and nation capital zones and accepts free
   assert.equal(validateSpawnPoint(15, 75, fakeMap).valid, true);
 });
 
-test('Tech Tree charges Gold + % pop and computes modifiers accurately', () => {
-  assert.equal(TECH_BRANCHES.length, 3);
-  assert.equal(Object.keys(TECH_NODES_BY_ID).length, 14);
+test('Pięć gałęzi badań i osobne karty budynków pobierają złoto oraz ludność', () => {
+  assert.equal(TECH_BRANCHES.length, 5);
+  assert.equal(BUILDING_RESEARCH.length, 10);
+  assert.equal(Object.keys(TECH_NODES_BY_ID).length, 36);
   assert.equal(getTechModifiers(new Set(['missile_silos'])).canBuildSilo, true);
   assert.equal(getTechModifiers(new Set(['sam_defense'])).canBuildSam, true);
-  assert.equal(TECH_NODES_BY_ID.militarization.name, 'Militaryzacja');
+  assert.equal(TECH_NODES_BY_ID.militarization.name, 'Baza wojskowa');
   assert.equal(TECH_NODES_BY_ID.sappers.name, 'Saperzy');
   assert.equal(getTechModifiers(new Set(['sappers'])).canDisarmMines, true);
   assert.equal(PORT_TECH_NODE.id, 'naval_ports');
-  assert.equal(PORT_TECH_NODE.cost, 3500);
-  assert.equal(PORT_TECH_NODE.popCostPct, 0.12);
-  assert.equal(TECH_POP_COST_BY_TIER[1], 0.1);
-  assert.equal(TECH_POP_COST_BY_TIER[2], 0.18);
-  assert.equal(TECH_POP_COST_BY_TIER[3], 0.25);
-
-  // Wyższe ceny Cegły 5.5 dla wszystkich poziomów I–III
-  assert.equal(TECH_NODES_BY_ID.atk_1.cost, 4500);
-  assert.equal(TECH_NODES_BY_ID.def_1.cost, 4200);
-  assert.equal(TECH_NODES_BY_ID.eco_1.cost, 4000);
-  assert.equal(TECH_NODES_BY_ID.atk_2.cost, 8800);
-  assert.equal(TECH_NODES_BY_ID.def_2.cost, 8400);
-  assert.equal(TECH_NODES_BY_ID.eco_2.cost, 8000);
-  assert.equal(TECH_NODES_BY_ID.atk_3.cost, 15500);
-  assert.equal(TECH_NODES_BY_ID.def_3.cost, 14500);
-  assert.equal(TECH_NODES_BY_ID.eco_3.cost, 14000);
+  assert.equal(PORT_TECH_NODE.cost, 4800);
+  assert.equal(PORT_TECH_NODE.popCostPct, 0.1);
+  assert.deepEqual(Object.values(TECH_POP_COST_BY_TIER), [0.08, 0.1, 0.12, 0.15, 0.18]);
+  for (const { nodes } of TECH_BRANCHES) {
+    assert.deepEqual(nodes.map(({ cost }) => cost), [5200, 13000, 19500, 42000, 82000]);
+    assert.deepEqual(nodes.map(({ requiresCapital }) => requiresCapital), [false, false, false, true, true]);
+  }
 
   const unlocked = new Set();
   assert.equal(getTechModifiers(unlocked).canBuildMilitaryBase, false);
   assert.equal(getTechModifiers(new Set(['militarization'])).canBuildMilitaryBase, true);
-  // Przed założeniem Stolicy gałęzie 3×3 są zablokowane, ale „Żegluga i Porty” wymaga tylko 1 Miasta
-  assert.equal(canUnlockTech('eco_1', unlocked, 99999, false, 5000, 0).reason, 'no-capital');
+  assert.equal(canUnlockTech('eco_1', unlocked, 99999, false, 5000, 0).reason, 'no-city');
+  assert.equal(canUnlockTech('atk_4', new Set(['atk_1', 'atk_2', 'atk_3']), 99999, false, 5000, 1).reason, 'no-capital');
   assert.equal(canUnlockTech('naval_ports', unlocked, 99999, false, 5000, 0).reason, 'no-city');
   assert.equal(hasAffordableTech(unlocked, 99999, false, 5000, 0), false);
 
-  const portTechCheck = canUnlockTech('naval_ports', unlocked, 3500, false, 5000, 1);
+  const portTechCheck = canUnlockTech('naval_ports', unlocked, 4800, false, 5000, 1);
   assert.equal(portTechCheck.ok, true);
-  assert.equal(portTechCheck.popLoss, 600); // 12% z 5000
-  assert.equal(hasAffordableTech(unlocked, 3500, false, 5000, 1), true);
+  assert.equal(portTechCheck.popLoss, 500);
+  assert.equal(hasAffordableTech(unlocked, 4799, false, 5000, 1), false);
+  assert.equal(hasAffordableTech(unlocked, 4800, false, 5000, 1), true);
   assert.equal(canBuildPort(unlocked), false);
 
-  // Po założeniu Stolicy obowiązują progi Złota Cegły 5.5 (eco_1 = 4000) i kolejność poziomów
-  assert.equal(hasAffordableTech(unlocked, 2500, true, 5000, 0), false);
-  assert.equal(hasAffordableTech(unlocked, 4000, true, 5000, 0), true);
+  assert.equal(hasAffordableTech(unlocked, 99999, true, 5000, 0), false);
   assert.equal(canUnlockTech('atk_2', unlocked, 99999, true, 5000, 2).reason, 'missing-prerequisite');
 
-  const atk1Check = canUnlockTech('atk_1', unlocked, 4500, true, 4000, 2);
+  assert.equal(canUnlockTech('atk_1', unlocked, 5199, false, 4000, 1).reason, 'insufficient-gold');
+  const atk1Check = canUnlockTech('atk_1', unlocked, 5200, false, 4000, 1);
   assert.equal(atk1Check.ok, true);
-  assert.equal(atk1Check.popLoss, 400); // 10% z 4000
+  assert.equal(atk1Check.popLoss, 320);
 
   unlocked.add('naval_ports');
   assert.equal(canBuildPort(unlocked), true);
@@ -697,7 +707,7 @@ test('DiplomacyManager enforces human pacing: 75s global cooldown, max 1 offer, 
   assert.equal(dip.isAllied(1, 4, 151), false);
 });
 
-test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher building/Capital/Grand City costs, and limits', () => {
+test('Ceny budynków, ograniczenia terytorialne, przyrost ludności i podatki', () => {
   assert.equal(formatTroops(850), '850');
   assert.equal(formatTroops(2450), '2.45K');
   assert.equal(formatRate(1110), '+1.11K/s');
@@ -712,8 +722,8 @@ test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher build
   assert.equal(BUILDING_BASE_COSTS.fort, 1850);
   assert.equal(BUILDING_BASE_COSTS.factory, 2200);
   assert.equal(BUILDING_BASE_COSTS.port, 2600);
-  assert.equal(GRAND_CITY_UPGRADE_COST, 5500);
-  assert.equal(CAPITAL_REQ_GOLD, 9000);
+  assert.equal(GRAND_CITY_UPGRADE_COST, 8500);
+  assert.equal(CAPITAL_REQ_GOLD, 15000);
   assert.equal(computeBuildingCost('city', 0), 2400);
   assert.equal(computeBuildingCost('city', 1), 4800);
   assert.equal(computeBuildingCost('city', 3), 19200);
@@ -766,16 +776,16 @@ test('Brick 5.5 dynamic economy: +22% faster growth & gold, clearly higher build
   const growthWithCap = computeTroopGrowthPerSec(10000 * 0.42, 10000, true);
   assert.ok(Math.abs(growthWithCap - growthSweet * CAPITAL_GROWTH_MULT) < 0.05);
 
-  // Dynamiczniejszy przychód złota (+23% względem Cegły 5)
+  // Fabryka i Stolica zwiększają przychód względem tych samych pól i pracowników.
   const goldNoFac = computeGoldPerSec(3000, 4000, 0, false, 1.0);
   const goldOneFac = computeGoldPerSec(3000, 4000, 1, false, 1.0);
   const goldCap = computeGoldPerSec(3000, 4000, 0, true, 1.0);
-  assert.ok(goldNoFac >= 45 && goldNoFac <= 90, `Brick 5.5 gold/s at 4K workers should be ~55-75/s, got ${goldNoFac}`);
+  assert.ok(goldNoFac >= 45 && goldNoFac <= 90, `Przychód przy 4 tys. pracowników: ${goldNoFac} zł/s`);
   assert.ok(goldOneFac > goldNoFac);
   assert.ok(Math.abs(goldCap - goldNoFac * CAPITAL_GOLD_MULT) < 0.01);
 });
 
-test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech with % pop cost, Diplomacy, Shield, and Win/Loss', () => {
+test('Start frakcji, osłona, przesunięcie populacji, budowa, badania, sojusz i koniec meczu', () => {
   const map = createSyntheticMap(160, 140, 2);
   const sim = new GameSimulation();
   sim.startMatch(map, {
@@ -791,6 +801,11 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   const player = sim.getPlayerFaction();
   assert.ok(player);
   assert.equal(sim.spawnShieldRemaining, SPAWN_SHIELD_SECONDS);
+  assert.equal(player.soldiers, 2500);
+  assert.ok(player.maxSoldiers >= player.soldiers);
+  const bots = [...sim.factions.values()].filter((faction) => faction.type === 'bot');
+  assert.ok(bots.length > 0);
+  assert.ok(bots.every(({ soldiers }) => soldiers === 350));
 
   // Równy start: wszystkie Nacje zaczynają BEZ Stolicy (capital === null) i z osobowością AI
   const nations = [...sim.factions.values()].filter((f) => f.type === 'nation');
@@ -806,7 +821,9 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   assert.equal(shieldAttack.ok, false);
   assert.equal(shieldAttack.reason, 'shield');
 
-  // Suwak Żołnierze <-> Pracownicy płynnie przenosi populację w czasie
+  // Po wygaśnięciu rezerwy startowej nadmiar żołnierzy przechodzi do pracowników.
+  sim.simTickCount = player.openingReserveUntilTick;
+  sim.recomputeFactionStats(player);
   player.soldiers = Math.round(player.maxPop * 0.82);
   player.workers = Math.round(player.maxPop * 0.12);
   sim.setPlayerSoldierRatio(0.4);
@@ -827,7 +844,10 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   sim.recomputeFactionStats(player);
 
   // Budynki (Miasto, Fort, Fabryka), odstęp 15 px i podwajanie kosztów
-  player.gold = 55000;
+  player.gold = 65000;
+  assert.equal(sim.canBuildStructure(PLAYER_ID, 'fort', 20, 80).reason, 'tech-locked');
+  assert.equal(sim.canBuildStructure(PLAYER_ID, 'factory', 56, 80).reason, 'tech-locked');
+  assert.equal(sim.unlockPlayerTech('def_1').reason, 'no-city');
   const city1 = sim.buildPlayerCity(20, 45);
   assert.equal(city1.ok, true);
   assert.equal(city1.cost, BUILDING_BASE_COSTS.city);
@@ -841,6 +861,8 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   const city2 = sim.buildPlayerCity(56, 45);
   assert.equal(city2.ok, true);
 
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.fort).ok);
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.factory).ok);
   const fortRes = sim.buildPlayerFort(20, 80);
   assert.equal(fortRes.ok, true);
   assert.equal(fortRes.cost, BUILDING_BASE_COSTS.fort);
@@ -850,11 +872,9 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   assert.equal(facRes.ok, true);
   assert.equal(facRes.cost, BUILDING_BASE_COSTS.factory);
 
-  // Przed założeniem Stolicy Drzewko Badań jest zablokowane
-  const lockedTech = sim.unlockPlayerTech('def_1');
-  assert.equal(lockedTech.ok, false);
-
-  // Stolica wymaga >= 2 Miast, >= 4200 złota i >= capitalReqTiles
+  // Stolica wymaga wykupienia karty, dwóch Miast, złota i odpowiedniego terytorium.
+  assert.equal(sim.foundPlayerCapital(38, 102).reason, 'tech-locked');
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.capital).ok);
   const savedTiles = player.tileCount;
   player.tileCount = 400;
   player.gold = CAPITAL_REQ_GOLD + 500;
@@ -866,18 +886,15 @@ test('GameSimulation: Equal-start Nations, spacing/limits, Capital-gated Tech wi
   assert.equal(capRes.ok, true);
   assert.ok(player.capital);
 
-  // Po założeniu Stolicy badanie działa i pobiera Złoto + 10% populacji (Poziom I)
+  // Poziom I obrony kosztuje 5200 zł i 8% każdej grupy ludności.
   player.gold = 25000;
   player.soldiers = 4000;
   player.workers = 2000;
-  const popBeforeTech = player.soldiers + player.workers;
   const def1Res = sim.unlockPlayerTech('def_1');
   assert.equal(def1Res.ok, true);
-  const popAfterTech = player.soldiers + player.workers;
-  assert.ok(
-    popBeforeTech - popAfterTech >= 580 && popBeforeTech - popAfterTech <= 620,
-    `Tier I tech should consume ~10% pop (600), consumed ${popBeforeTech - popAfterTech}`
-  );
+  assert.equal(player.gold, 19800);
+  assert.equal(player.soldiers, 3680);
+  assert.equal(player.workers, 1840);
 
   const def2Res = sim.unlockPlayerTech('def_2');
   assert.equal(def2Res.ok, true);
@@ -1046,7 +1063,7 @@ test('Brick 3.5: Solid circular spawn and smooth Min-Heap expansion with enclose
   assert.equal(countEnclosedHoles(), 0, 'Smooth expansion should auto-close enclosed 1px neutral holes');
 });
 
-test('Local Queued Railways: strict 60-140px range, max 3 tracks/factory, max 2 A*/tick, tracksVersion cache, and restrained gold', () => {
+test('Kolej po wykupieniu Fabryki respektuje zasięg, limity, kolejkę A* i nagrody', () => {
   // 1. Test A* wokół zatoki wodnej oraz pełnej bariery morskiej
   const w = 120;
   const h = 80;
@@ -1076,7 +1093,7 @@ test('Local Queued Railways: strict 60-140px range, max 3 tracks/factory, max 2 
   const blockedPath = findLandRailPath(grid, w, h, 24, 24, 96, 24);
   assert.equal(blockedPath, null, 'A* must return null across an impassable sea channel');
 
-  // 2. Test wzoru lokalnego zasięgu (44-100px pod mapy -12%) i stałych
+  // 2. Lokalny zasięg i limity.
   const rm = new RailwayManager();
   assert.equal(MAX_TRACKS_PER_FACTORY, 3);
   assert.equal(MAX_ASTAR_PER_TICK, 2);
@@ -1120,12 +1137,14 @@ test('Local Queued Railways: strict 60-140px range, max 3 tracks/factory, max 2 
   sim.recomputeFactionStats(player);
 
   player.gold = 25000;
-  // Miasto bliskie (40 px od Fabryki -> w zasięgu 60px) i Miasto dalekie (140 px od Fabryki -> POZA zasięgiem!)
+  // Tylko Miasto odległe o 40 px mieści się w zasięgu 44 px.
   const nearCity = sim.buildPlayerCity(68, 70);
   assert.equal(nearCity.ok, true);
   const farCity = sim.buildPlayerCity(175, 70);
   assert.equal(farCity.ok, true);
 
+  assert.equal(sim.canBuildStructure(PLAYER_ID, 'factory', 28, 70).reason, 'tech-locked');
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.factory).ok);
   const versionBefore = sim.railways.tracksVersion;
   const facRes = sim.buildPlayerFactory(28, 70);
   assert.equal(facRes.ok, true);
@@ -1432,11 +1451,14 @@ test('Brick 5: City Garrisons hold historical cities strictly within homeRadius,
     }
   }
   sim.recomputeFactionStats(player);
-  player.gold = 25000;
+  player.gold = 35000;
   const regCityRes = sim.buildPlayerCity(30, 50);
   assert.equal(regCityRes.ok, true);
   const regCityId = regCityRes.building.id;
 
+  assert.equal(sim.canUpgradeCityToGrandCity(PLAYER_ID, regCityId).reason, 'tech-locked');
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.factory).ok);
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.capital).ok);
   const canUp = sim.canUpgradeCityToGrandCity(PLAYER_ID, regCityId);
   assert.equal(canUp.ok, true, `Expected own Regular City to be upgradeable: ${canUp.message || ''}`);
   assert.equal(canUp.cost, GRAND_CITY_UPGRADE_COST);
@@ -1876,6 +1898,8 @@ test('Brick 5.5: Endgame 6-stat tracking (time, conquered, goldEarned, peakTiles
   assert.equal(cityRes.ok, true);
   assert.equal(sim.stats.buildingsBuilt, 1, 'Building a City must increment stats.buildingsBuilt');
 
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.factory).ok);
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.capital).ok);
   const upRes = sim.upgradeCityToGrandCity(PLAYER_ID, cityRes.building.id);
   assert.equal(upRes.ok, true);
   assert.equal(sim.stats.buildingsBuilt, 2, 'Upgrading to Grand City must increment stats.buildingsBuilt');
@@ -1893,9 +1917,10 @@ test('Brick 5.5: Endgame 6-stat tracking (time, conquered, goldEarned, peakTiles
   assert.ok(Array.isArray(serialized.payload.activeCapitals) && serialized.payload.activeCapitals.length >= 3);
 
   const restored = new GameSimulation();
-  restored.loadFromSnapshot(serialized.payload, map);
+  assert.ok(restored.loadFromSnapshot(serialized.payload, map));
   assert.equal(restored.gameSpeed, 'fast');
   assert.equal(restored.speedMultiplier, 2.0);
+  assert.equal(restored.elapsedSeconds, sim.elapsedSeconds);
   assert.equal(restored.mapData.capitals.length, sim.mapData.capitals.length);
   assert.equal(restored.stats.attacksLaunched, sim.stats.attacksLaunched);
   assert.equal(restored.stats.buildingsBuilt, sim.stats.buildingsBuilt);
@@ -2271,6 +2296,8 @@ test('Patch 5.6: Fort 7px/12px spacing, slower ships (12/9), max 3 concurrent tr
 
   // Postaw Miasto w (30, 50)
   assert.equal(sim.buildPlayerCity(30, 50).ok, true);
+  assert.equal(sim.canBuildStructure(PLAYER_ID, 'fort', 38, 50).reason, 'tech-locked');
+  assert.ok(sim.unlockPlayerTech(BUILDING_TECH.fort).ok);
   // Inne Miasto 10px dalej -> odrzucone (< 15px)
   assert.equal(sim.buildPlayerCity(40, 50).ok, false);
   // Fort 5px od Miasta -> odrzucony (< 7px)
@@ -2479,7 +2506,7 @@ test('Dominacja kończy mecz dokładnie na 85% lądu w Solo i Online', () => {
   }
 });
 
-test('Bonus regeneracji 11% dotyczy żołnierzy wszystkich frakcji graczy', () => {
+test('Premia 18% dotyczy żołnierzy obu graczy Online, a bot i pracownicy mają własne tempo', () => {
   const sim = new GameSimulation();
   const map = createSyntheticMap(180, 160, 0);
   sim.startOnlineMatch(map, {
@@ -2491,15 +2518,16 @@ test('Bonus regeneracji 11% dotyczy żołnierzy wszystkich frakcji graczy', () =
   for (const faction of humans) {
     sim.recomputeFactionStats(faction);
     const baseline = computeTroopGrowthPerSec(faction.soldiers, faction.maxSoldiers, false, 0.82);
-    assert.ok(Math.abs(faction.soldierGrowthPerSec / baseline - 1.11) < 1e-10);
+    assert.ok(Math.abs(faction.soldierGrowthPerSec / baseline - 1.18) < 1e-10);
     const baselineWorkers = computeTroopGrowthPerSec(faction.workers, faction.maxWorkers, false, 0.82);
     assert.ok(Math.abs(faction.growthPerSec - faction.soldierGrowthPerSec - baselineWorkers) < 1e-10);
   }
   const bot = [...sim.factions.values()].find(({ type }) => type === 'bot');
   assert.ok(bot);
   sim.recomputeFactionStats(bot);
-  const botGrowth = computeTroopGrowthPerSec(bot.soldiers, bot.maxSoldiers, false,
-    0.82 * BOT_FACTION_CONFIG.growthMultiplier * sim.difficultyConfig.statMultiplier);
+  assert.equal(bot.soldiers, 350);
+  const trainingCap = Math.round(computeMaxPop(bot.tileCount, 0, false) * bot.soldierRatio);
+  const botGrowth = computeTroopGrowthPerSec(bot.soldiers, trainingCap, false, 0.82);
   assert.equal(bot.soldierGrowthPerSec, botGrowth);
 });
 
