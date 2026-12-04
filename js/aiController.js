@@ -1,5 +1,5 @@
 import { TERRAIN } from './mapsConfig.js';
-import { NUKE_COSTS, PLAYER_ID, deterministicCos, deterministicSin } from './simulation.js';
+import { NUKE_COSTS, PLAYER_ID, SIM_TICK_RATE, deterministicCos, deterministicSin } from './simulation.js';
 import { BUILDING_TECH } from './techTree.js';
 
 /**
@@ -14,6 +14,9 @@ import { BUILDING_TECH } from './techTree.js';
 const AI_BASIC_RESEARCH = [BUILDING_TECH.factory, BUILDING_TECH.capital, BUILDING_TECH.fort, 'eco_1', 'eco_2', 'def_1'];
 const AI_STRATEGIC_RESEARCH = [BUILDING_TECH.radar, BUILDING_TECH.militaryBase, BUILDING_TECH.airbase, BUILDING_TECH.silo];
 const AI_DEFENSE_RESEARCH = [BUILDING_TECH.sam, 'def_2', 'def_3', BUILDING_TECH.mine, 'sappers'];
+const AI_MISSILE_DECISION_MIN_SEC = 40;
+const AI_MISSILE_DECISION_MAX_SEC = 70;
+const AI_MISSILE_FIRE_CHANCE = 0.4;
 
 const AI_BATCH_SIZE = 36;
 export const AI_TRIGGER_MIN = 0.50;
@@ -468,33 +471,49 @@ export class AIController {
   }
 
   considerNationWeapons(sim, nation) {
-    if (!nation.silos.length) return;
-    let enemy = null;
-    let priority = 0;
-    for (const other of sim.factions.values()) {
-      if ((other.type !== 'player' && other.type !== 'nation') || other.tileCount < 350 ||
-          other.id === nation.id || sim.diplomacy.isAllied(nation.id, other.id, sim.elapsedSeconds) ||
-          sim.missiles.some((missile) => missile.ownerId === nation.id && missile.targetOwnerId === other.id)) continue;
-      const atWar = sim.diplomacy.getRelation(nation.id, other.id).status === 'war';
-      if (!atWar && (other.type !== 'player' || other.tileCount < nation.tileCount * 1.25)) continue;
-      const score = other.tileCount + other.soldiers * 0.3 + (atWar ? 10000 : 0);
-      if (score > priority) {
-        enemy = other;
-        priority = score;
+    try {
+      if (!nation.silos.length || nation.gold < NUKE_COSTS.atom || sim.simTickCount < (nation.nextMissileDecisionTick ?? 0)) return;
+      let enemy = null;
+      let priority = 0;
+      for (const other of sim.factions.values()) {
+        if ((other.type !== 'player' && other.type !== 'nation') || other.tileCount < 350 ||
+            other.id === nation.id || sim.diplomacy.getRelation(nation.id, other.id).status !== 'war' ||
+            sim.missiles.some((missile) => missile.ownerId === nation.id && missile.targetOwnerId === other.id)) continue;
+        const score = other.tileCount + other.soldiers * 0.3;
+        if (score > priority) {
+          enemy = other;
+          priority = score;
+        }
       }
+      if (!enemy) return;
+      const types = [];
+      if (enemy.samSites.length) types.push('mirv');
+      if (enemy.tileCount >= 1600) types.push('hydro');
+      types.push('atom');
+      let order = null;
+      for (const type of types) {
+        for (const silo of nation.silos) {
+          if (sim.getMissileLaunchInfo(nation.id, silo.id, type).ok) {
+            order = { type, silo };
+            break;
+          }
+        }
+        if (order) break;
+      }
+      if (!order) return;
+
+      const range = AI_MISSILE_DECISION_MAX_SEC - AI_MISSILE_DECISION_MIN_SEC;
+      nation.nextMissileDecisionTick = sim.simTickCount + AI_MISSILE_DECISION_MIN_SEC * SIM_TICK_RATE +
+        Math.floor(sim.rng() * (range * SIM_TICK_RATE + 1));
+      if (sim.rng() >= AI_MISSILE_FIRE_CHANCE) return;
+      const center = sim.getStrategicCentroid(enemy);
+      const idx = enemy.borderList.length ? enemy.borderList[Math.floor(sim.rng() * enemy.borderList.length)] : -1;
+      const point = [enemy.capital, center, idx >= 0 ? { x: idx % sim.width, y: Math.floor(idx / sim.width) } : null]
+        .find((target) => target && sim.getFactionAt(target.x, target.y)?.id === enemy.id);
+      if (point) sim.launchMissile(nation.id, order.silo.id, order.type, point.x, point.y);
+    } catch (error) {
+      console.error('Nie udało się podjąć decyzji o odpaleniu rakiety przez Nację.', error);
     }
-    if (!enemy) return;
-    const silo = nation.silos.find((site) => (site.readyAt ?? 0) <= sim.elapsedSeconds);
-    if (!silo || nation.gold < NUKE_COSTS.atom) return;
-    if (silo.readyAt > 0 && !nation.samSites.length &&
-        nation.gold < NUKE_COSTS.atom + sim.getBuildingCostForFaction(nation, 'sam')) return;
-    const kind = nation.gold >= NUKE_COSTS.mirv * 1.25 && enemy.samSites.length ? 'mirv'
-      : nation.gold >= NUKE_COSTS.hydro * 1.25 && enemy.tileCount >= 1600 ? 'hydro' : 'atom';
-    const center = sim.getStrategicCentroid(enemy);
-    const idx = enemy.borderList.length ? enemy.borderList[Math.floor(sim.rng() * enemy.borderList.length)] : -1;
-    const point = [enemy.capital, center, idx >= 0 ? { x: idx % sim.width, y: Math.floor(idx / sim.width) } : null]
-      .find((target) => target && sim.getFactionAt(target.x, target.y)?.id === enemy.id);
-    if (point) sim.launchMissile(nation.id, silo.id, kind, point.x, point.y);
   }
 
   researchNationBuildings(sim, nation) {

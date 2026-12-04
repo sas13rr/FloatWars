@@ -49,7 +49,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 198;
+export const ONLINE_SIMULATION_VERSION = 199;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -110,7 +110,12 @@ const PATROL_SINK_CHANCE = 0.20;
 export const PLANE_UPKEEP_PER_SEC = 10;
 const PLANE_SPEED = 55;
 const SILO_COST = 60000;
-const SILO_COOLDOWN_SEC = 10;
+export const MISSILE_COOLDOWN_SEC = Object.freeze({ atom: 5, hydro: 10, mirv: 30 });
+const AI_MISSILE_GOLD_RESERVE = 1.6;
+const MISSILE_RESEARCH_PATH = [
+  BUILDING_TECH.factory, BUILDING_TECH.capital, BUILDING_TECH.radar, BUILDING_TECH.militaryBase,
+  BUILDING_TECH.airbase, BUILDING_TECH.silo,
+];
 const SAM_COST = 175000;
 const SAM_COST_CAP = 350000;
 export const SAM_RANGE = 70;
@@ -1341,6 +1346,8 @@ export class GameSimulation {
       radars: [],
       silos: [],
       samSites: [],
+      missileReadyTicks: {},
+      nextMissileDecisionTick: 0,
       factories: [],
       farms: [],
       ports: [],
@@ -4030,9 +4037,16 @@ export class GameSimulation {
       until: site.nextMissionAt ?? 0,
       duration: AIR_ASSAULT_COOLDOWN_SEC * (faction.techs.has('guidance') ? 0.8 : 1),
     };
-    return {
+    if (kind === 'sam') return {
       until: site.readyAt ?? 0,
-      duration: kind === 'sam' ? SAM_COOLDOWN_SEC * (faction.techs.has('tech_5') ? 0.9 : 1) : SILO_COOLDOWN_SEC,
+      duration: SAM_COOLDOWN_SEC * (faction.techs.has('tech_5') ? 0.9 : 1),
+    };
+    const { atom = 0, hydro = 0, mirv = 0 } = faction.missileReadyTicks ?? {};
+    const readyTick = Math.min(atom, hydro, mirv);
+    const next = readyTick === atom ? 'atom' : readyTick === hydro ? 'hydro' : 'mirv';
+    return {
+      until: this.elapsedSeconds + Math.max(0, readyTick - this.simTickCount) / SIM_TICK_RATE,
+      duration: MISSILE_COOLDOWN_SEC[next],
     };
   }
 
@@ -4042,12 +4056,18 @@ export class GameSimulation {
     }
     const faction = this.factions.get(factionId);
     if (!faction?.techs.has(BUILDING_TECH.silo)) return { ok: false, message: 'Zbadaj „Rakiety i Silos” [T]' };
+    const isNation = faction.type === 'nation';
+    if (isNation && (!faction.constructed?.city || !faction.capital ||
+        !MISSILE_RESEARCH_PATH.every((tech) => faction.techs.has(tech)) ||
+        this.getActiveMilitaryBases(faction).length === 0)) {
+      return { ok: false, message: 'Wymagane własne Miasto, Stolica, Baza wojskowa i badania rakietowe.' };
+    }
     const silo = faction?.silos.find((site) => site.id === siloId);
     if (!silo || this.getFactionAt(silo.x, silo.y)?.id !== factionId) return { ok: false, message: 'Brak aktywnego Silosu' };
-    const cooldown = Math.max(0, Math.ceil(silo.readyAt - this.elapsedSeconds));
-    if (cooldown > 0) return { ok: false, message: `Silos będzie gotowy za ${cooldown} s` };
+    const cooldown = Math.ceil(((faction.missileReadyTicks?.[type] ?? 0) - this.simTickCount) / SIM_TICK_RATE);
+    if (cooldown > 0) return { ok: false, cooldown, message: `Czas do odnowienia (${NUKE_NAMES[type]}): ${cooldown} s` };
     const cost = NUKE_COSTS[type];
-    if (faction.gold < cost) return { ok: false, message: 'Za mało złota' };
+    if (faction.gold < cost * (isNation ? AI_MISSILE_GOLD_RESERVE : 1)) return { ok: false, message: 'Za mało złota' };
     return { ok: true, cost, faction, silo };
   }
 
@@ -4062,6 +4082,9 @@ export class GameSimulation {
         return { ok: false, message: 'Wskaż wrogie terytorium' };
       }
       const { faction, silo, cost } = check;
+      if (faction.type === 'nation' && this.diplomacy.getRelation(factionId, target.id).status !== 'war') {
+        return { ok: false, message: 'Nacja może odpalić rakietę tylko podczas wojny.' };
+      }
       const flight = Math.max(4, gridDistance(silo.x - x, silo.y - y) / NUKE_BLAST[type].speed);
       const missile = {
         id: this.nextMissileId++, ownerId: factionId, targetOwnerId: target.id, type,
@@ -4073,7 +4096,7 @@ export class GameSimulation {
         }),
       };
       faction.gold -= cost;
-      silo.readyAt = this.elapsedSeconds + SILO_COOLDOWN_SEC;
+      (faction.missileReadyTicks ??= {})[type] = this.simTickCount + MISSILE_COOLDOWN_SEC[type] * SIM_TICK_RATE;
       this.missiles.push(missile);
       if (target.type !== 'resource_guard') this.diplomacy.markWar(factionId, target.id, this.elapsedSeconds);
       return { ok: true, missile, cost };
@@ -5848,6 +5871,10 @@ export class GameSimulation {
       add(faction.soldiers);
       add(faction.workers);
       add(faction.gold);
+      add(faction.missileReadyTicks?.atom ?? 0);
+      add(faction.missileReadyTicks?.hydro ?? 0);
+      add(faction.missileReadyTicks?.mirv ?? 0);
+      add(faction.nextMissileDecisionTick ?? 0);
     }
     add(this.attacks.length);
     for (const attack of this.attacks) {
@@ -6540,6 +6567,8 @@ export class GameSimulation {
         radars: f.radars.map((radar) => ({ ...radar })),
         silos: f.silos.map((silo) => ({ ...silo })),
         samSites: f.samSites.map((sam) => ({ ...sam })),
+        missileReadyTicks: { ...f.missileReadyTicks },
+        nextMissileDecisionTick: f.nextMissileDecisionTick,
         ports: (f.ports || []).map((p) => ({ ...p })),
         constructed: readConstructedCounts(f),
         capitalId: f.capitalId,
@@ -6838,6 +6867,13 @@ export class GameSimulation {
           Number.isInteger(site.y) && site.y >= 0 && site.y < this.height &&
           grid[site.y * this.width + site.x] !== TERRAIN.WATER)
           .map((site) => ({ ...site, readyAt: Number.isFinite(site.readyAt) ? site.readyAt : 0 }));
+      }
+      for (const type of Object.keys(MISSILE_COOLDOWN_SEC)) {
+        const tick = raw.missileReadyTicks?.[type];
+        if (Number.isSafeInteger(tick) && tick >= 0) rec.missileReadyTicks[type] = tick;
+      }
+      if (Number.isSafeInteger(raw.nextMissileDecisionTick) && raw.nextMissileDecisionTick >= 0) {
+        rec.nextMissileDecisionTick = raw.nextMissileDecisionTick;
       }
       if (Number.isSafeInteger(raw.nextEmoteTick) && raw.nextEmoteTick >= 0) rec.nextEmoteTick = raw.nextEmoteTick;
       const reaction = raw.mapReaction;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { TERRAIN, getMapConfigById } from '../js/mapsConfig.js';
 import { BUILDING_RESEARCH, BUILDING_TECH, TECH_BRANCHES, canUnlockTech } from '../js/techTree.js';
-import { GameSimulation, createMulberry32 } from '../js/simulation.js';
+import { GameSimulation, NUKE_COSTS, SIM_TICK_RATE, createMulberry32 } from '../js/simulation.js';
 import { RESOURCE_FACTORY_LIMIT } from '../js/railways.js';
 import { serializeMatchState } from '../js/saveManager.js';
 
@@ -180,10 +180,10 @@ function fixture() {
   sim.diplomacy.markWar(enemy.id, player.id, sim.elapsedSeconds);
   enemy.techs.add('missile_silos');
   enemy.silos.push({ id: 331, x: 100, y: 50, readyAt: 0 });
+  assert(!sim.launchMissile(enemy.id, 331, 'atom', 24, 49).ok);
   sim.aiController.considerNationWeapons(sim, enemy);
-  assert.equal(sim.missiles[0]?.ownerId, enemy.id);
-  assert.equal(sim.missiles[0]?.targetOwnerId, player.id);
-  console.log('PASS: darowizny do AI i sojusz, badania Nacji oraz deterministyczne odpalenie rakiety przez AI.');
+  assert.equal(sim.missiles.length, 0);
+  console.log('PASS: darowizny, sojusz i blokada rakiety AI bez opłaconej ścieżki badań.');
 }
 
 {
@@ -201,8 +201,9 @@ function fixture() {
 
 {
   const { sim, player, enemy } = fixture();
-  enemy.cities.push({ id: 700, x: 82, y: 30 }, { id: 701, x: 110, y: 30 });
   enemy.gold = 2250000;
+  assert(sim.buildStructureForFaction(enemy.id, 'city', 82, 30).ok);
+  assert(sim.buildStructureForFaction(enemy.id, 'city', 110, 30).ok);
   let found = false;
   for (let i = 0; i < 30; i += 1) {
     sim.aiController.considerNationBuildings(sim, enemy);
@@ -212,11 +213,57 @@ function fixture() {
     }
   }
   assert(found, 'AI must complete research and build both strategic buildings.');
+  for (const type of ['factory', 'capital', 'radar', 'militaryBase', 'airbase', 'silo']) {
+    assert(enemy.techs.has(BUILDING_TECH[type]), type);
+  }
+  assert(enemy.capital && sim.getActiveMilitaryBases(enemy).length > 0);
+  assert(enemy.gold < 2250000 - 60000 - 82000, 'AI pays for the silo and its research');
+  sim.aiController.considerNationWeapons(sim, enemy);
+  assert.equal(sim.missiles.length, 0, 'W czasie pokoju nie odpalamy rakiet');
+  sim.diplomacy.markWar(enemy.id, player.id, sim.elapsedSeconds);
+  enemy.gold = NUKE_COSTS.atom * 1.6 - 1;
+  sim.aiController.considerNationWeapons(sim, enemy);
+  assert.equal(sim.missiles.length, 0, 'Nacja trzyma rezerwę 60%');
+  enemy.gold = NUKE_COSTS.atom * 1.6;
+  sim.rng = createMulberry32(1);
+  sim.aiController.considerNationWeapons(sim, enemy);
+  assert.equal(sim.missiles[0]?.targetOwnerId, player.id);
+  assert.equal(enemy.gold, NUKE_COSTS.atom * 0.6);
+  assert(enemy.nextMissileDecisionTick >= 40 * SIM_TICK_RATE && enemy.nextMissileDecisionTick <= 70 * SIM_TICK_RATE);
+  const restored = sim.restoreOnlineRecovery(JSON.parse(JSON.stringify(sim.exportOnlineRecovery())), player.id);
+  assert.equal(restored.factions.get(enemy.id).nextMissileDecisionTick, enemy.nextMissileDecisionTick);
+  sim.missiles.length = 0;
+  enemy.gold += NUKE_COSTS.atom;
+  sim.simTickCount += 5 * SIM_TICK_RATE;
+  sim.aiController.considerNationWeapons(sim, enemy);
+  assert.equal(sim.missiles.length, 0, 'Odnowienie Atomówki nie pomija odstępu decyzji AI');
   const withoutPort = player.goldPerSec;
   player.ports.push({ id: 702, x: 25, y: 9 });
   sim.recomputeFactionStats(player);
   assert(player.goldPerSec > withoutPort);
-  console.log('PASS: Nacja rozwija pełną ścieżkę do Silosu i Bazy Antyrakietowej. Port zwiększa przychód.');
+  console.log('PASS: płatne badania i budowa AI, strzał wyłącznie w wojnie, rezerwa złota i odstęp 40–70 s.');
+}
+
+{
+  const { sim, player } = fixture();
+  player.gold = 1500000;
+  player.techs.add(BUILDING_TECH.silo);
+  player.silos.push({ id: 'silo-1', x: 20, y: 30 }, { id: 'silo-2', x: 44, y: 30 });
+  for (const [type, seconds] of Object.entries({ atom: 5, hydro: 10, mirv: 30 })) {
+    assert(sim.launchMissile(player.id, 'silo-1', type, 100, 50).ok, type);
+    assert.equal(sim.getMissileLaunchInfo(player.id, 'silo-2', type).cooldown, seconds);
+  }
+  player.gold = 1500000;
+  const save = serializeMatchState(sim).payload;
+  const restored = new GameSimulation();
+  assert(restored.loadFromSnapshot(save, map));
+  for (const [type, seconds] of Object.entries({ atom: 5, hydro: 10, mirv: 30 })) {
+    restored.simTickCount = seconds * SIM_TICK_RATE - 1;
+    assert.equal(restored.getMissileLaunchInfo(player.id, 'silo-2', type).cooldown, 1);
+    restored.simTickCount += 1;
+    assert(restored.getMissileLaunchInfo(player.id, 'silo-2', type).ok, type);
+  }
+  console.log('PASS: 5/10/30 s osobno dla każdego ładunku, wspólne dla silosów i zachowane w zapisie.');
 }
 
 {

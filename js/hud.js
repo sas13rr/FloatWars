@@ -276,6 +276,7 @@ export class GameHud {
     this.missileTarget = null;
     this.mapTargetNameEl = document.getElementById('map-target-name');
     this.mapTargetDiplomacyBtn = document.getElementById('map-target-diplomacy');
+    this.dipMissileOrdersBtn = document.getElementById('dip-missile-orders');
     this.missileOrderButtons = Array.from(this.airPatrolPopoverEl?.querySelectorAll('[data-missile-type]') ?? []);
     this.missileOrderStatusEl = document.getElementById('missile-order-status');
     this.dipFlagEl = document.getElementById('dip-flag');
@@ -628,9 +629,18 @@ export class GameHud {
       event.stopPropagation();
       if (!this.missileTarget || !this.lastSim) return;
       try {
-        this.openDiplomacy(this.missileTarget.id, this.mapTargetClientX, this.mapTargetClientY, this.lastSim);
+        this.openDiplomacy(this.missileTarget.id, this.mapTargetClientX, this.mapTargetClientY, this.lastSim, this.missileTarget);
       } catch (error) {
         console.error('Nie udało się otworzyć Dyplomacji.', error);
+      }
+    });
+    this.dipMissileOrdersBtn?.addEventListener('click', (event) => {
+      try {
+        event.stopPropagation();
+        if (!this.diplomacyMapTarget || !this.lastSim) return;
+        this.openTargetOrders(this.diplomacyMapTarget, this.mapTargetClientX, this.mapTargetClientY, this.lastSim);
+      } catch (error) {
+        console.error('Nie udało się otworzyć rozkazów rakietowych.', error);
       }
     });
     this.missileConfirmBtn?.addEventListener('click', (event) => {
@@ -1010,11 +1020,16 @@ export class GameHud {
         flag.decoding = 'async';
         const label = document.createElement('span');
         label.className = 'lb-name-text';
-        wrap.append(dot, flag, label);
+        const diplomacy = document.createElement('span');
+        diplomacy.className = 'lb-diplomacy-icon';
+        diplomacy.textContent = '🤝';
+        diplomacy.title = 'Otwórz Dyplomację';
+        diplomacy.hidden = true;
+        wrap.append(dot, flag, label, diplomacy);
         cells[1].append(wrap);
         tr.append(...cells);
         this.leaderboardBodyEl.append(tr);
-        entry = rows[i] = { tr, cells, dot, flag, label, factionId: null };
+        entry = rows[i] = { tr, cells, dot, flag, label, diplomacy, factionId: null };
         const open = (x, y) => {
           try {
             if (entry.factionId == null || !this.lastSim?.canUseDiplomacyWith(entry.factionId)) return;
@@ -1033,9 +1048,10 @@ export class GameHud {
       }
 
       const row = i < top.length ? top[i] : playerRow;
-      const { tr, cells, dot, flag, label } = entry;
+      const { tr, cells, dot, flag, label, diplomacy } = entry;
       tr.hidden = false;
       const canOpen = !sim.hasMatchEnded() && sim.canUseDiplomacyWith(row.id);
+      diplomacy.hidden = !canOpen;
       if (entry.factionId !== row.id) entry.factionId = row.id;
       if (canOpen && !tr.hasAttribute('tabindex')) tr.tabIndex = 0;
       else if (!canOpen && tr.hasAttribute('tabindex')) tr.removeAttribute('tabindex');
@@ -1256,7 +1272,7 @@ export class GameHud {
 
   // --- Panel Dyplomacji pod PPM ---
 
-  openDiplomacy(nationId, clientX, clientY, sim) {
+  openDiplomacy(nationId, clientX, clientY, sim, target = null) {
     if (!this.dipPopoverEl || !sim) return;
     if (!sim.canUseDiplomacyWith(nationId) || sim.hasMatchEnded()) return;
 
@@ -1266,6 +1282,9 @@ export class GameHud {
     this.closeCityUpgradePopover();
     this.hideTooltip();
     this.openDiplomacyNationId = nationId;
+    this.diplomacyMapTarget = target;
+    this.mapTargetClientX = clientX;
+    this.mapTargetClientY = clientY;
     this.lastSim = sim;
 
     if (this.dipFeedbackEl) {
@@ -1280,8 +1299,9 @@ export class GameHud {
     const margin = 10;
     const popW = this.dipPopoverEl.offsetWidth || Math.min(308, window.innerWidth - margin * 2);
     const popH = this.dipPopoverEl.offsetHeight || 395;
-    const topSafe = 58;
-    const maxTop = Math.max(topSafe, window.innerHeight - popH - margin);
+    const height = window.visualViewport?.height ?? window.innerHeight;
+    const maxTop = Math.max(margin, height - popH - margin);
+    const topSafe = Math.min(58, maxTop);
     const maxLeft = Math.max(margin, window.innerWidth - popW - margin);
     const proposedLeft = clientX + 12 > maxLeft ? clientX - popW - 12 : clientX + 12;
     const left = Math.max(margin, Math.min(maxLeft, proposedLeft));
@@ -1384,11 +1404,11 @@ export class GameHud {
     }
     let best = null;
     let distance = Infinity;
-    let message = 'Zbuduj Silos rakietowy.';
+    let unavailable = { ok: false, message: 'Zbuduj Silos rakietowy.' };
     for (const silo of sim.getPlayerFaction()?.silos ?? []) {
       const check = sim.getMissileLaunchInfo(PLAYER_ID, silo.id, type);
       if (!check.ok) {
-        message = check.message;
+        if (!unavailable.cooldown || check.cooldown) unavailable = check;
         continue;
       }
       const next = (silo.x - target.x) ** 2 + (silo.y - target.y) ** 2;
@@ -1397,7 +1417,7 @@ export class GameHud {
         distance = next;
       }
     }
-    return best ?? { ok: false, message };
+    return best ?? unavailable;
   }
 
   syncMissileOrders(sim) {
@@ -1410,7 +1430,8 @@ export class GameHud {
     for (const btn of this.missileOrderButtons) {
       const type = btn.dataset.missileType;
       const check = this.getMissileOrder(sim, type);
-      setHudText(btn, `${NUKE_NAMES[type]} (${formatGold(NUKE_COSTS[type])} zł)`);
+      const label = `${NUKE_NAMES[type]} (${formatGold(NUKE_COSTS[type])} zł)`;
+      setHudText(btn, check.cooldown ? `${label} · ⏳ ${check.cooldown} s` : label);
       btn.disabled = !check.ok;
       btn.title = check.message ?? '';
       available ||= check.ok;
@@ -1427,6 +1448,7 @@ export class GameHud {
 
   closeDiplomacy() {
     this.openDiplomacyNationId = null;
+    this.diplomacyMapTarget = null;
     this.airPatrolPoint = null;
     this.defenseShipOrder = null;
     this.missileSiloId = null;
@@ -1514,6 +1536,10 @@ export class GameHud {
 
     const rel = sim.diplomacy.getRelation(PLAYER_ID, nation.id);
     const isAllied = sim.diplomacy.isAllied(PLAYER_ID, nation.id, sim.elapsedSeconds);
+    if (this.dipMissileOrdersBtn) {
+      const target = this.diplomacyMapTarget;
+      this.dipMissileOrdersBtn.hidden = !target || isAllied || sim.getFactionAt(target.x, target.y)?.id !== nation.id;
+    }
     const remSec = sim.diplomacy.getAllianceRemaining(PLAYER_ID, nation.id, sim.elapsedSeconds);
     const isNationTraitor = sim.diplomacy.isTraitor(nation.id, sim.elapsedSeconds);
     const traitorLeft = Math.ceil(sim.diplomacy.getTraitorRemaining(nation.id, sim.elapsedSeconds));

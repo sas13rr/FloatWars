@@ -62,7 +62,8 @@ import {
 const ONLINE_ROOM_SESSION_KEY = 'floatwars.online.room';
 const RESIZE_DEBOUNCE_MS = 150;
 const ARMY_WHEEL_STEP = 0.10;
-const LONG_PRESS_MS = 450;
+const LONG_PRESS_MS = 400;
+const LONG_PRESS_TOLERANCE_PX = 14;
 
 /**
  * Główny koordynator aplikacji FloatWars (Cegła 3):
@@ -4104,7 +4105,7 @@ class FloatWarsApp {
     return closest;
   }
 
-  handleRunningRightClick(clientX, clientY) {
+  handleRunningRightClick(clientX, clientY, preferDiplomacy = false) {
     if (this.state !== 'running' || !this.simulation.active || this.simulation.matchResult !== 'none') {
       return;
     }
@@ -4126,7 +4127,12 @@ class FloatWarsApp {
     } else if (faction && !this.simulation.diplomacy.isAllied(PLAYER_ID, faction.id, this.simulation.elapsedSeconds)) {
       const x = city?.x ?? Math.floor(worldPos.x);
       const y = city?.y ?? Math.floor(worldPos.y);
-      this.hud.openTargetOrders({ x, y, id: faction.id, name: city?.name ?? faction.name }, clientX, clientY, this.simulation);
+      const target = { x, y, id: faction.id, name: city?.name ?? faction.name };
+      if (preferDiplomacy && this.simulation.canUseDiplomacyWith(faction.id)) {
+        this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation, target);
+      } else {
+        this.hud.openTargetOrders(target, clientX, clientY, this.simulation);
+      }
     } else if (this.simulation.canUseDiplomacyWith(faction?.id)) {
       this.hud.openDiplomacy(faction.id, clientX, clientY, this.simulation);
     } else if (this.simulation.naval.isDefenseShipStation(
@@ -4664,8 +4670,8 @@ class FloatWarsApp {
     // Prawy przycisk myszy: anuluje tryb budowy lub otwiera panel Dyplomacji na terytorium Nacji
     this.canvas.addEventListener('contextmenu', (e) => {
       try {
-        if (this.state !== 'running' && this.placementMode === 'none') return;
         e.preventDefault();
+        if (this.state !== 'running' && this.placementMode === 'none') return;
         if (e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents || this.touchMode !== 'none') return;
         this.handleRunningRightClick(e.clientX, e.clientY);
       } catch (error) {
@@ -4818,7 +4824,26 @@ class FloatWarsApp {
     this.canvas.addEventListener('pointerup', (e) => endPointer(e, false));
     this.canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
 
-    // Dedykowane Touch Events dla Mobile: 1 palec pan/tap, 2 palce pinch-to-zoom, long-press (~450ms) = Dyplomacja / Ulepsz Miasto
+    // Jeden palec przesuwa mapę, dwa zmieniają zoom, a przytrzymanie otwiera rozkazy.
+    const openTouchOrders = () => {
+      try {
+        const start = this.touchStartPos;
+        if (!start || this.touchMovedEnough || this.longPressTriggered || this.touchMode !== 'pan' ||
+            this.state !== 'running' || !this.isMapInteractive()) return;
+        this.longPressTriggered = true;
+        if (this.placementMode === 'none') {
+          const ownCity = this.findOwnRegularCityAtScreen(start.x, start.y);
+          if (ownCity) {
+            this.hud.openCityUpgradePopover(ownCity, start.clientX, start.clientY, this.simulation);
+            return;
+          }
+        }
+        this.handleRunningRightClick(start.clientX, start.clientY, true);
+      } catch (error) {
+        console.error('Nie udało się obsłużyć długiego przytrzymania mapy.', error);
+      }
+    };
+
     this.canvas.addEventListener(
       'touchstart',
       (e) => {
@@ -4828,7 +4853,9 @@ class FloatWarsApp {
           const t = e.touches[0];
           const local = this.getCanvasLocalCoords(t.clientX, t.clientY);
           this.touchMode = 'pan';
-          this.touchStartPos = { x: local.x, y: local.y, clientX: t.clientX, clientY: t.clientY };
+          this.touchStartPos = {
+            x: local.x, y: local.y, clientX: t.clientX, clientY: t.clientY, at: performance.now(),
+          };
           this.touchLastPos = { x: local.x, y: local.y };
           this.touchMovedEnough = false;
           this.longPressTriggered = false;
@@ -4839,28 +4866,7 @@ class FloatWarsApp {
 
           this.clearLongPressTimer();
           if (this.state === 'running') {
-            const lpLocalX = local.x;
-            const lpLocalY = local.y;
-            const lpClientX = t.clientX;
-            const lpClientY = t.clientY;
-            this.longPressTimerId = window.setTimeout(() => {
-              this.longPressTimerId = null;
-              try {
-                if (this.touchMovedEnough || this.touchMode !== 'pan' ||
-                    this.state !== 'running' || !this.isMapInteractive()) return;
-                this.longPressTriggered = true;
-                if (this.placementMode === 'none') {
-                  const ownCity = this.findOwnRegularCityAtScreen(lpLocalX, lpLocalY);
-                  if (ownCity) {
-                    this.hud.openCityUpgradePopover(ownCity, lpClientX, lpClientY, this.simulation);
-                    return;
-                  }
-                }
-                this.handleRunningRightClick(lpClientX, lpClientY);
-              } catch (error) {
-                console.error('Nie udało się obsłużyć długiego przytrzymania mapy.', error);
-              }
-            }, LONG_PRESS_MS);
+            this.longPressTimerId = window.setTimeout(openTouchOrders, LONG_PRESS_MS);
           }
         } else if (e.touches.length >= 2) {
           this.clearLongPressTimer();
@@ -4882,21 +4888,19 @@ class FloatWarsApp {
         if (!this.isMapInteractive()) return;
         e.preventDefault();
         if (e.touches.length === 1 && this.touchMode === 'pan' && this.touchLastPos) {
+          if (this.longPressTriggered) return;
           const t = e.touches[0];
           const local = this.getCanvasLocalCoords(t.clientX, t.clientY);
           const dx = local.x - this.touchLastPos.x;
           const dy = local.y - this.touchLastPos.y;
-          this.touchLastPos = { x: local.x, y: local.y };
-
-          if (this.touchStartPos && !this.touchMovedEnough) {
-            const total = Math.hypot(local.x - this.touchStartPos.x, local.y - this.touchStartPos.y);
-            if (total >= 10) {
-              this.touchMovedEnough = true;
-              this.clearLongPressTimer();
-            }
+          if (!this.touchMovedEnough) {
+            if (Math.hypot(dx, dy) <= LONG_PRESS_TOLERANCE_PX) return;
+            this.touchMovedEnough = true;
+            this.clearLongPressTimer();
           }
 
-          if (this.touchMovedEnough && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
+          this.touchLastPos = local;
+          if (dx !== 0 || dy !== 0) {
             this.hasUserMovedCamera = true;
             this.camera.panByScreenDelta(dx, dy);
           }
@@ -4923,6 +4927,9 @@ class FloatWarsApp {
 
     const endTouch = (e, isCancel = false) => {
       this.clearLongPressTimer();
+      if (!isCancel && e.touches.length === 0 && this.touchStartPos &&
+          performance.now() - this.touchStartPos.at >= LONG_PRESS_MS) openTouchOrders();
+      if (this.longPressTriggered && e.cancelable) e.preventDefault();
       if (e.touches.length === 0) {
         const wasTap =
           !isCancel &&
@@ -4937,12 +4944,16 @@ class FloatWarsApp {
         this.touchLastPos = null;
         this.touchPinchDist = 0;
 
-        if (wasTap && tapPos) {
-          if (this.state === 'countdown') {
-            this.handleSpawnSelectionClick(tapPos.x, tapPos.y);
-          } else if (this.state === 'running') {
-            this.handleRunningMapClick(tapPos.x, tapPos.y);
+        try {
+          if (wasTap && tapPos) {
+            if (this.state === 'countdown') {
+              this.handleSpawnSelectionClick(tapPos.x, tapPos.y);
+            } else if (this.state === 'running') {
+              this.handleRunningMapClick(tapPos.x, tapPos.y);
+            }
           }
+        } catch (error) {
+          console.error('Nie udało się obsłużyć dotknięcia mapy.', error);
         }
       } else if (e.touches.length === 1) {
         const t = e.touches[0];
@@ -4952,8 +4963,8 @@ class FloatWarsApp {
         this.touchPinchDist = 0;
       }
     };
-    this.canvas.addEventListener('touchend', (e) => endTouch(e, false), { passive: true });
-    this.canvas.addEventListener('touchcancel', (e) => endTouch(e, true), { passive: true });
+    this.canvas.addEventListener('touchend', (e) => endTouch(e), { passive: false });
+    this.canvas.addEventListener('touchcancel', (e) => endTouch(e, true));
 
     this.canvas.addEventListener('pointerleave', () => {
       if (!this.isDragging) {

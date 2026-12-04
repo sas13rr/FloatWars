@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.9.7</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.9.8</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -1187,7 +1187,7 @@
         <button id="defense-ship-btn" type="button" class="primary-cta" aria-describedby="defense-ship-status" hidden>Rozstaw okręt</button>
         <small id="defense-ship-status" aria-live="polite" hidden></small>
         <strong id="map-target-name" hidden></strong>
-        <button id="map-target-diplomacy" type="button" class="primary-cta" hidden>Dyplomacja</button>
+        <button id="map-target-diplomacy" type="button" class="primary-cta" hidden>🤝 Dyplomacja i sojusz</button>
         <button type="button" class="primary-cta" data-missile-type="atom" hidden>Atomówka</button>
         <button type="button" class="primary-cta" data-missile-type="hydro" hidden>Wodorówka</button>
         <button type="button" class="primary-cta" data-missile-type="mirv" hidden>MIRV</button>
@@ -1239,6 +1239,7 @@
           </button>
         </div>
 
+        <button id="dip-missile-orders" type="button" class="dip-embargo-btn" hidden>🚀 Rakiety</button>
         <div class="dip-quickchat-box" role="group" aria-label="Szybkie komunikaty dyplomatyczne">
           <span class="dip-transfer-label">Szybki czat</span>
           <div class="dip-quickchat-grid">
@@ -1369,10 +1370,11 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.7</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.7</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.8</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.8</span> — Co nowego?</h2>
         </div>
         <ul class="release-news-list">
+          <li><span class="release-news-icon" aria-hidden="true">🤝</span><div><strong>Sojusze na telefonie i uczciwe rakiety AI</strong><span>Przytrzymaj mapę lub stuknij nazwę w rankingu. Bomby odnawiają się osobno co 5, 10 i 30 s, a Nacje płacą za badania i strzelają rzadziej, tylko w czasie wojny.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🌐</span><div><strong>Poprawka gry między Androidem, iPhone’em i PC</strong><span>Gra szybciej odzyskuje pierwsze tury i wznawia połączenie po wybudzeniu karty.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🧭</span><div><strong>Widok taktyczny i patrole</strong><span>Przy oddaleniu zobaczysz ikony budynków, a na mapie pojawią się patrole okrętów, reakcje graczy, czaszka Zdrajcy i domykane kieszenie.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Celowanie rakietami i szybszy start</strong><span>PPM lub przytrzymanie otwiera rozkazy. Przed strzałem widać zasięg skażenia. Gracze startują z 2,5K wojska, a podboje i złoża dają więcej złota.</span></div></li>
