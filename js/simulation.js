@@ -49,7 +49,7 @@ export { computeDynamicPointCount, generateRandomGarrisonCapitals };
  * - Widoczna i odczuwalna obrona Fortów/Garnizonów (spowolnienie -50%, straty 2.3×/3.0×, ostrzał smugowy, statystyki).
  */
 
-export const ONLINE_SIMULATION_VERSION = 197;
+export const ONLINE_SIMULATION_VERSION = 198;
 const TRADE_REFRESH_INTERVAL_TICKS = 8;
 const PRIMARY_PLAYER_ID = 1;
 export let PLAYER_ID = PRIMARY_PLAYER_ID;
@@ -396,7 +396,9 @@ export function formatMatchTime(seconds) {
  */
 export function computeBuildingCost(type, existingCount, costMult = 1.0) {
   const base = BUILDING_BASE_COSTS[type] || 950;
-  const multiplier = Math.min(MAX_BUILDING_COST_MULT, BUILDING_COST_SCALING ** Math.max(0, existingCount));
+  let multiplier = 1;
+  for (let i = 0; i < existingCount && multiplier < MAX_BUILDING_COST_MULT; i += 1) multiplier *= BUILDING_COST_SCALING;
+  multiplier = Math.min(MAX_BUILDING_COST_MULT, multiplier);
   const raw = base * multiplier;
   return Math.round((raw * costMult) / 10) * 10;
 }
@@ -446,6 +448,32 @@ export function computeMaxPop(
   return Math.round(withCap * maxPopMult);
 }
 
+// Stała kolejność działań IEEE 754. V8 i JavaScriptCore mogą inaczej zaokrąglać Math.pow.
+function growthPowerRatio(ratio) {
+  if (ratio <= 0) return 0;
+  let scale = 1;
+  while (ratio < 0.5) {
+    ratio *= 2;
+    scale *= 0.60290391384538022;
+  }
+  const z = (ratio - 1) / (ratio + 1);
+  const square = z * z;
+  let log = z;
+  let term = z;
+  for (let odd = 3; odd <= 31; odd += 2) {
+    term *= square;
+    log += term / odd;
+  }
+  const exponent = log * 1.46;
+  let exp = 1;
+  term = 1;
+  for (let i = 1; i <= 16; i += 1) {
+    term *= exponent / i;
+    exp += term;
+  }
+  return exp * scale;
+}
+
 /**
  * Krzywa przyrostu `(base + population^0.73 * k) * (1 - population / maxPop)`
  * ze szczytem przy ok. 41% zapełnienia limitu danej grupy.
@@ -454,8 +482,8 @@ export function computeTroopGrowthPerSec(population, maxPop, hasCapital, growthM
   if (maxPop <= 0 || population >= maxPop) return 0;
   const pop = Math.max(0, Math.min(maxPop, population));
   const base = maxPop * 0.0012;
-  const k = 0.07 * Math.pow(maxPop, 0.27);
-  const rawRate = (base + Math.pow(pop, 0.73) * k) * (1 - pop / maxPop);
+  const ratio = pop / maxPop;
+  const rawRate = (base + maxPop * 0.07 * growthPowerRatio(ratio)) * (1 - ratio);
   const withCap = hasCapital ? rawRate * CAPITAL_GROWTH_MULT : rawRate;
   return Math.max(0, withCap * growthMult);
 }
@@ -620,47 +648,6 @@ function getPatrolStartPhase(dy, dx) {
   if (y > x) phase = Math.PI / 2 - phase;
   if (dx < 0) phase = Math.PI - phase;
   return dy < 0 ? -phase : phase;
-}
-
-// Kierunek rysowania pojazdów i czasy ich efektów nie zmieniają przebiegu meczu.
-const HASH_VISUAL_KEYS = new Set(['angle', 'lastFiredAt', 'lastDamageTextAt']);
-
-function compareStateKeys(a, b) {
-  const x = `${typeof a}:${a}`;
-  const y = `${typeof b}:${b}`;
-  return x < y ? -1 : x > y ? 1 : 0;
-}
-
-function hashStateValue(value, add) {
-  if (value === null || typeof value !== 'object') {
-    const text = `${typeof value}:${String(value)}`;
-    add(text.length);
-    for (let i = 0; i < text.length; i += 1) add(text.charCodeAt(i));
-    return;
-  }
-  if (value instanceof Map) {
-    add(1);
-    hashStateValue([...value].sort(([a], [b]) => compareStateKeys(a, b)), add);
-    return;
-  }
-  if (value instanceof Set) {
-    add(2);
-    hashStateValue([...value].sort(compareStateKeys), add);
-    return;
-  }
-  if (Array.isArray(value) || ArrayBuffer.isView(value)) {
-    add(3);
-    add(value.length);
-    for (const entry of value) hashStateValue(entry, add);
-    return;
-  }
-  const keys = Object.keys(value).filter((key) => !HASH_VISUAL_KEYS.has(key)).sort();
-  add(4);
-  add(keys.length);
-  for (const key of keys) {
-    hashStateValue(key, add);
-    hashStateValue(value[key], add);
-  }
 }
 
 const RECOVERY_FIELDS = [
@@ -2649,7 +2636,9 @@ export class GameSimulation {
   getCityUpgradeCostForFaction(faction) {
     const mods = getTechModifiers(faction?.techs);
     const existing = this.countUpgradedGrandCities(faction);
-    const raw = GRAND_CITY_UPGRADE_COST * Math.pow(1.45, existing) * mods.buildingCostMult;
+    let increase = 1;
+    for (let i = 0; i < existing; i += 1) increase *= 1.45;
+    const raw = GRAND_CITY_UPGRADE_COST * increase * mods.buildingCostMult;
     return Math.round(raw / 50) * 50;
   }
 
@@ -5791,6 +5780,7 @@ export class GameSimulation {
 
   exportOnlineRecovery() {
     const state = Object.fromEntries(RECOVERY_FIELDS.map((key) => [key, this[key]]));
+    state.factions = new Map([...this.factions].map(([id, { flag, ...faction }]) => [id, faction]));
     const { onAllianceFormed, onTradeBlockadeChanged, ...diplomacy } = this.diplomacy;
     return {
       width: this.width,
@@ -5813,6 +5803,7 @@ export class GameSimulation {
     const state = decodeRecoveryGraph(payload.state);
     const restored = new GameSimulation();
     for (const key of RECOVERY_FIELDS) restored[key] = state[key];
+    for (const [id, faction] of restored.factions) faction.flag = this.factions.get(id)?.flag ?? null;
     restored.width = this.width;
     restored.height = this.height;
     restored.ownerGrid = decodeOwnerGridRLE(payload.owners, length);
@@ -5832,55 +5823,39 @@ export class GameSimulation {
     return restored;
   }
 
-  getOnlineStateHash() {
+  getOnlineStateHash(turnNumber = 0) {
     let hash = 2166136261;
-    const add = (value) => { hash = Math.imul(hash ^ value, 16777619); };
+    const add = (value) => {
+      const integer = Math.floor(value);
+      hash = Math.imul(hash ^ (integer | 0), 16777619);
+      hash = Math.imul(hash ^ (Math.floor(integer / 0x100000000) | 0), 16777619);
+    };
     add(ONLINE_SIMULATION_VERSION);
+    add(this.simTickCount);
+    add(turnNumber);
+    add(this.seed);
+    add(this.rng.getState());
     add(this.width);
     add(this.height);
     for (let i = 0; i < this.ownerGrid.length; i += 1) {
-      add(this.ownerGrid[i] * 8 + this.mapData.grid[i]);
+      hash = Math.imul(hash ^ (this.ownerGrid[i] * 8 + this.mapData.grid[i]), 16777619);
     }
-
-    hashStateValue({
-      tick: this.simTickCount,
-      elapsedSeconds: this.elapsedSeconds,
-      seed: this.seed,
-      rngState: this.rng.getState(),
-      startSeasonIndex: this.startSeasonIndex,
-      seasonsEnabled: this.seasonsEnabled,
-      spawnShieldRemaining: this.spawnShieldRemaining,
-      onlineWinner: this.onlineWinner,
-      onlineFinished: this.onlineFinished,
-      difficulty: this.difficultyConfig,
-      landmarks: this.mapData.capitals,
-      resources: this.resourceDeposits,
-      capturedLandmarks: this.capturedLandmarks,
-      destroyedLandmarkIds: this.destroyedLandmarkIds,
-      usedLandmarkIds: this.usedLandmarkIds,
-      activeNationCapitalIds: this.activeNationCapitalIds,
-      enclaveQueue: [...this.enclaveCheckQueue],
-      enclaveSeeds: [...this.enclaveSeeds].map(([id, pixels]) => [id, [...pixels]]),
-      enclaveSweepTick: this.enclaveSweepTick,
-      onlinePlayerCount: this.onlinePlayerCount,
-      // Kolejność frakcji, frontów i kolejek zadań wpływa na kolejność operacji i losowań.
-      factions: [...this.factions.values()].map(({ borderIndex, name, flag, flagColors, colorHex, rgb, borderRgb, ...faction }) => faction),
-      attacks: this.attacks,
-      ai: this.aiController,
-      mines: this.mines,
-      missiles: this.missiles,
-      airPatrols: this.airPatrols,
-      airTradeFlights: this.airTradeFlights,
-      airMissions: this.airMissions,
-      falloutZones: this.falloutZones,
-      falloutExposure: this.falloutExposure,
-      diplomacy: this.diplomacy.exportState(),
-      naval: this.naval,
-      railways: this.railways,
-      nextAttackId: this.nextAttackId,
-      nextBuildingId: this.nextBuildingId,
-      nextMissileId: this.nextMissileId,
-    }, add);
+    const factions = [...this.factions.values()].sort((a, b) => a.id - b.id);
+    add(factions.length);
+    for (const faction of factions) {
+      add(faction.id);
+      add(faction.tileCount);
+      add(faction.soldiers);
+      add(faction.workers);
+      add(faction.gold);
+    }
+    add(this.attacks.length);
+    for (const attack of this.attacks) {
+      add(attack.id);
+      add(attack.attackerId);
+      add(attack.targetOwnerId);
+      add(attack.troopsRemaining);
+    }
     return (hash >>> 0).toString(16);
   }
 

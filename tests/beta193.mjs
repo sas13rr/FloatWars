@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { TERRAIN } from '../js/mapsConfig.js';
-import { GameSimulation, SIM_TICK_DT, ONLINE_SIMULATION_VERSION } from '../js/simulation.js';
+import { createMulberry32, GameSimulation, SIM_TICK_DT, ONLINE_SIMULATION_VERSION } from '../js/simulation.js';
 import { OnlineClient, ONLINE_RULES_VERSION } from '../js/onlineClient.js';
 import { APP_VERSION } from '../js/soundManager.js';
 
@@ -121,20 +121,22 @@ function claimBox(sim, id, x0, y0, x1, y1) {
   let guestModel = fixture();
   const hostModel = fixture();
   const messages = [];
+  const connectionStates = [];
   let serverTick = 0;
   const requests = [];
   const guest = new OnlineClient({
     player: players[1], hostId: players[0].id,
     onProblem: (message) => messages.push(message),
+    onConnection: (message, retry) => connectionStates.push({ message, retry }),
     onRestoreSnapshot: (snapshot, meta, playerId) => {
       const restored = guestModel.restoreOnlineRecovery(snapshot, playerId);
-      assert.equal(restored.getOnlineStateHash(), meta.stateHash);
+      assert.equal(restored.getOnlineStateHash(meta.turn), meta.stateHash);
       guestModel = restored;
     },
   });
-  const turns = [
-    { from: 0, tick: 3, turn: 1, intents: [] }, { from: 3, tick: 6, turn: 2, intents: [] },
-  ];
+  const turns = Array.from({ length: 4 }, (_, n) => ({
+    from: n * 3, tick: n * 3 + 3, turn: n + 1, intents: [],
+  }));
   for (const room of [host, guest]) {
     room.loaded = room.ready = true;
     room.manifest = manifest;
@@ -144,15 +146,30 @@ function claimBox(sim, id, x0, y0, x1, y1) {
     room.localPlayerId = room.isHost ? 1 : 2;
   }
   host.nextRelease = Infinity;
-  host.onSnapshot = () => ({ snapshot: hostModel.exportOnlineRecovery(), stateHash: hostModel.getOnlineStateHash() });
+  const paddingRng = createMulberry32(78491);
+  const padding = Array.from({ length: 72000 }, () => Math.floor(paddingRng() * 36).toString(36)).join('');
+  host.onSnapshot = () => ({
+    snapshot: { ...hostModel.exportOnlineRecovery(), padding },
+    stateHash: hostModel.getOnlineStateHash(host.turnNumber),
+  });
   let persisted;
+  const parts = [];
   host.request = async (kind, body) => {
-    assert.equal(kind, 'store_snapshot');
-    persisted = body;
-    guest.handleBroadcast({ senderId: host.player.id, kind: 'sync_snapshot', body });
+    assert(Buffer.byteLength(JSON.stringify({ p_code: 'ABCDEFGH', p_kind: kind, p_body: body })) <= 24 * 1024);
+    if (kind === 'begin') persisted = { ...body.meta, transferId: body.transferId, totalChunks: body.totalChunks };
+    else {
+      assert.equal(kind, 'store_part');
+      assert.equal(body.transferId, persisted.transferId);
+      parts[body.chunkIdx] = { transferId: body.transferId, chunkIdx: body.chunkIdx, totalChunks: body.totalChunks, data: body.data };
+      if (parts.filter(Boolean).length === persisted.totalChunks) {
+        guest.handleBroadcast({ senderId: host.player.id, kind: 'sync_snapshot', body: persisted });
+      }
+    }
+    return { accepted: true };
   };
   guest.request = async (kind, body) => {
-    if (kind === 'sync_snapshot') return persisted ?? null;
+    if (kind === 'meta') return parts.length === persisted?.totalChunks ? persisted : null;
+    if (kind === 'read_part') return parts[body.chunkIdx];
     if (kind === 'request_resync') {
       requests.push(body.mode);
       if (body.mode === 'snapshot') {
@@ -164,20 +181,30 @@ function claimBox(sim, id, x0, y0, x1, y1) {
     return { status: 'running', manifest, tick: serverTick, ready, frames: turns.filter(({ from }) => from >= body.tick) };
   };
 
-  serverTick = 6;
+  serverTick = 12;
   for (const turn of turns) host.receiveTurn(turn);
+  guest.firstTurnDeadline = performance.now() - 1;
+  guest.firstTurnStartedAt = performance.now() - 8100;
+  assert.equal(guestModel.getOnlineStateHash(), hostModel.getOnlineStateHash());
+  const faction = guestModel.factions.get(2);
+  faction.soldiers = Math.floor(faction.soldiers) + 0.000000001;
+  faction.gold = Math.floor(faction.gold) + 0.000000001;
+  assert.equal(guestModel.getOnlineStateHash(), hostModel.getOnlineStateHash());
+  faction.soldiers = hostModel.factions.get(2).soldiers;
+  faction.gold = hostModel.factions.get(2).gold;
   host.advance(hostModel);
-  guest.receiveTurn(turns[1]);
+  guest.receiveTurn(turns[3]);
   guest.advance(guestModel);
   await new Promise((resolve) => setImmediate(resolve));
   guest.advance(guestModel);
-  assert.equal(guest.tick, 6);
+  assert.equal(guest.tick, 12);
   assert.equal(hostModel.getOnlineStateHash(), guestModel.getOnlineStateHash());
   assert.deepEqual(requests, ['turns']);
+  assert(connectionStates.some(({ message, retry }) => retry && message.includes('brak tur')));
   assert.deepEqual(messages, ['Zsynchronizowano z Hostem']);
 
   serverTick = 102;
-  for (let from = 6, turn = 3; from < 102; from += 3, turn += 1) {
+  for (let from = 12, turn = 5; from < 102; from += 3, turn += 1) {
     const nextTurn = { from, tick: from + 3, turn, intents: [] };
     turns.push(nextTurn);
     host.receiveTurn(nextTurn);
@@ -203,6 +230,7 @@ function claimBox(sim, id, x0, y0, x1, y1) {
     }, 2500);
   });
   assert.deepEqual(requests, ['turns', 'snapshot']);
+  assert(parts.length > 1);
   assert.equal(hostModel.getOnlineStateHash(), guestModel.getOnlineStateHash());
   assert.equal(guest.tick, 102);
   assert.equal(guest.turnNumber, host.turnNumber);

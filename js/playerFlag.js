@@ -68,12 +68,10 @@ export async function makePhotoFlag(file) {
     ctx.drawImage(photo, (photo.naturalWidth - width) / 2, (photo.naturalHeight - height) / 2,
       width, height, 0, 0, PHOTO_WIDTH, PHOTO_HEIGHT);
 
-    for (const type of ['image/webp', 'image/jpeg']) {
-      for (const quality of [0.82, 0.72, 0.6, 0.45, 0.3]) {
-        const image = canvas.toDataURL(type, quality);
-        if (!image.startsWith(`data:${type};base64,`)) break;
-        if (image.length <= PHOTO_UPLOAD_MAX_LENGTH) return { image };
-      }
+    for (const quality of [0.82, 0.72, 0.6, 0.45, 0.3, 0.2]) {
+      const image = canvas.toDataURL('image/jpeg', quality);
+      if (!image.startsWith('data:image/jpeg;base64,')) break;
+      if (image.length <= PHOTO_UPLOAD_MAX_LENGTH) return { image };
     }
     throw new Error('Nie udało się zmniejszyć zdjęcia do 20 KB.');
   } catch (error) {

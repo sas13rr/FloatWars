@@ -1,7 +1,8 @@
+import { browserUuid, timeoutSignal } from './browserCompat.js';
+import { Gunzip, gzipSync } from 'fflate';
 import { APP_VERSION } from './soundManager.js';
 import { normalizeNickname } from './playerNickname.js';
 import { realtimeEndpoint } from './onlinePresence.js';
-import { normalizePlayerFlag } from './playerFlag.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, buildSupabaseHeaders, isCloudConfigured } from './cloudConfig.js';
 
 import { ONLINE_SIMULATION_VERSION } from './simulation.js';
@@ -20,6 +21,12 @@ export const LOBBY_TTL_MINUTES = 120;
 const PING_INTERVAL_MS = 5000;
 const SOCKET_ATTEMPT_MS = 4000;
 const SYNC_INTERVAL_MS = 1200;
+const FIRST_TURN_TIMEOUT_MS = 2500;
+const SYNC_DETAIL_TIMEOUT_MS = 8000;
+const RECOVERY_RPC = 'fw_online_recovery_chunks';
+export const SNAPSHOT_CHUNK_SIZE = 22000;
+const SNAPSHOT_PARALLEL_PARTS = 4;
+const MAX_SNAPSHOT_CHUNKS = Math.ceil(4 * 1024 * 1024 / SNAPSHOT_CHUNK_SIZE);
 const RESYNC_COOLDOWN_MS = 5000;
 const SNAPSHOT_POLL_MS = 900;
 const MAX_SNAPSHOT_BASE64 = 4 * 1024 * 1024;
@@ -73,7 +80,7 @@ export function subscribeToLiveProfiles(accountManager, accountId, onUpdate, onR
     socket = undefined;
     clearTimeout(handshake);
     clearInterval(heartbeat);
-    previous?.close();
+    try { previous?.close(); } catch { /* Kanał może już być zamknięty. */ }
     clearTimeout(retry);
     if (!stopped && accountManager.getSession()?.userId === accountId) retry = setTimeout(connect, 2500);
   }
@@ -160,7 +167,7 @@ function checkRealtimeChannel(privateChannel, token) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      socket?.close();
+      try { socket?.close(); } catch { /* Kanał może już być zamknięty. */ }
       if (error) reject(error);
       else resolve();
     };
@@ -204,7 +211,7 @@ export async function runCloudTest() {
     checks.push({ test, status: 'PASS' });
     test = 'Ping Supabase';
     const response = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {
-      headers: buildSupabaseHeaders(), signal: AbortSignal.timeout(CLOUD_TEST_TIMEOUT_MS),
+      headers: buildSupabaseHeaders(), signal: timeoutSignal(CLOUD_TEST_TIMEOUT_MS),
     }).catch(() => {
       throw new Error('Nie udało się wykonać zapytania do Supabase.');
     });
@@ -255,37 +262,34 @@ function compareClientIds(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-async function compressRecovery(snapshot) {
-  const blob = new Blob([JSON.stringify(snapshot)]);
-  const stream = blob.stream().pipeThrough(new CompressionStream('gzip'));
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+function compressRecovery(snapshot) {
+  const json = new TextEncoder().encode(JSON.stringify(snapshot));
+  if (json.length > MAX_DECOMPRESSED_BYTES) throw new Error('Zapis synchronizacji przekracza limit rozmiaru.');
+  const bytes = gzipSync(json, { level: 4, mtime: 0 });
   let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x2000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x2000));
   }
   const data = btoa(binary);
   if (data.length > MAX_SNAPSHOT_BASE64) throw new Error('Zapis synchronizacji przekracza limit rozmiaru.');
   return data;
 }
 
-async function decompressRecovery(data) {
+function decompressRecovery(data) {
   if (typeof data !== 'string' || data.length > MAX_SNAPSHOT_BASE64) throw new Error('Nieprawidłowy rozmiar stanu Hosta.');
   const bytes = Uint8Array.from(atob(data), (value) => value.charCodeAt(0));
-  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
   const decoder = new TextDecoder();
   let length = 0;
   let json = '';
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return JSON.parse(json + decoder.decode());
-      length += value.length;
-      if (length > MAX_DECOMPRESSED_BYTES) throw new Error('Rozpakowany stan Hosta jest zbyt duży.');
-      json += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
+  const gunzip = new Gunzip((chunk) => {
+    length += chunk.length;
+    if (length > MAX_DECOMPRESSED_BYTES) throw new Error('Rozpakowany stan Hosta jest zbyt duży.');
+    json += decoder.decode(chunk, { stream: true });
+  });
+  for (let offset = 0; offset < bytes.length; offset += 4096) {
+    gunzip.push(bytes.subarray(offset, offset + 4096), offset + 4096 >= bytes.length);
   }
+  return JSON.parse(json + decoder.decode());
 }
 
 export class OnlineClient {
@@ -352,9 +356,9 @@ export class OnlineClient {
     clearTimeout(this.connectTimer);
     this.connectTimer = null;
     clearInterval(this.pingTimer);
-    socket?.close();
+    try { socket?.close(); } catch { /* Safari może już zamknąć połączenie. */ }
     const attempts = this.reconnectAttempts = (this.reconnectAttempts ?? 0) + 1;
-    this.onConnection?.('Ponowne łączenie…');
+    if (!this.recovery?.reported) this.onConnection?.('Ponowne łączenie…');
     if (attempts === RECONNECT_MAX_ATTEMPTS && this.syncFailedAt) {
       this.onProblem('Połączenie z pokojem jest niedostępne. Ponawiam próby…');
     }
@@ -363,7 +367,39 @@ export class OnlineClient {
   }
 
   send(event, payload, topic = this.topic, ref = String(++this.ref)) {
-    this.socket.send(JSON.stringify({ event, payload, topic, ref, join_ref: topic === this.topic ? '1' : null }));
+    const socket = this.socket;
+    try {
+      if (!socket || socket.readyState !== 1) return false;
+      socket.send(JSON.stringify({ event, payload, topic, ref, join_ref: topic === this.topic ? '1' : null }));
+      return true;
+    } catch {
+      this.disconnect(socket);
+      return false;
+    }
+  }
+
+  resumeConnection({ manual = false } = {}) {
+    try {
+      if (this.closed || this.finished) return;
+      this.nextReplayFetch = 0;
+      this.nextRecoveryRequest = 0;
+      this.nextSnapshotPoll = 0;
+      if (manual && this.loaded && !this.isHost && !this.recovery) this.beginRecovery('turns');
+      if (this.socket?.readyState === 1 && this.joined && !this.awaitingHeartbeat) {
+        void this.ping();
+      } else if (this.socket && (this.awaitingHeartbeat || this.socket.readyState >= 2)) {
+        this.disconnect(this.socket);
+        clearTimeout(this.reconnectTimer);
+        void this.connect();
+      } else if (!this.socket) {
+        clearTimeout(this.reconnectTimer);
+        void this.connect();
+      }
+      void this.sync();
+      if (this.recovery) void this.serviceRecovery(performance.now());
+    } catch (error) {
+      console.warn('Nie udało się natychmiast wznowić połączenia.', error);
+    }
   }
 
   async ping() {
@@ -414,7 +450,7 @@ export class OnlineClient {
     this.connectTimer = null;
     this.connected = true;
     this.reconnectAttempts = 0;
-    this.onConnection?.('');
+    if (!this.recovery && !this.firstTurnDeadline) this.onConnection?.('');
     this.nextRelease ??= performance.now();
     this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
     this.send('presence', { event: 'track', payload: { clientId: this.player.id } });
@@ -450,7 +486,7 @@ export class OnlineClient {
       method: 'POST',
       headers: buildSupabaseHeaders(SUPABASE_ANON_KEY, { Authorization: `Bearer ${session.accessToken}` }),
       body: JSON.stringify({ p_code: this.code, p_kind: kind, p_body: body }),
-      signal: AbortSignal.timeout(rpc === 'fw_online_recovery' ? RECONNECT_TIMEOUT_MS : SOCKET_ATTEMPT_MS),
+      signal: timeoutSignal(rpc === 'fw_online_recovery' || rpc === RECOVERY_RPC ? RECONNECT_TIMEOUT_MS : SOCKET_ATTEMPT_MS),
     });
     if (!response.ok) {
       const failure = await response.json().catch(() => null);
@@ -590,28 +626,10 @@ export class OnlineClient {
       this.turnNumber = 0;
       this.manifest = manifest;
       if (!this.preparedMatch) {
-        let matchOptions = { ...manifest, players: manifest.players.map((player) => ({
+        const matchOptions = { ...manifest, players: manifest.players.map((player) => ({
           ...player, username: normalizeNickname(player.username) ?? normalizeNickname(player.nick) ?? `Gracz-${player.id}`,
-          flag: normalizePlayerFlag(player.flag),
+          flag: null,
         })) };
-        if (manifest.profilePhotoSnapshot === true && !manifest.saveId) {
-          const session = await this.accountManager.getLobbySession();
-          if (session?.userId !== this.player.id) throw new Error('Sesja Lobby wygasła.');
-          const { ok, data } = await this.accountManager.authRequest('/rest/v1/rpc/fw_match_photo_flags', {
-            p_code: this.code,
-            p_match_id: manifest.matchId,
-          }, session.accessToken);
-          if (!ok || !data || typeof data !== 'object' || Array.isArray(data)) {
-            throw new Error('Nie udało się pobrać flag startowych.');
-          }
-          if (this.closed) return;
-          matchOptions = {
-            ...manifest,
-            players: matchOptions.players.map((player) => ({
-              ...player, flag: normalizePlayerFlag(data[player.id]) ?? player.flag,
-            })),
-          };
-        }
         if (manifest.landing && !this.landing?.closed) {
           if (!this.landing) throw new Error('Serwer nie udostępnił fazy lądowania.');
           await this.onLanding(matchOptions);
@@ -626,7 +644,13 @@ export class OnlineClient {
       }, this.localPlayerId);
       this.preparedMatch = null;
       this.loaded = this.ready = true;
-      this.nextRelease = performance.now();
+      const now = performance.now();
+      this.nextRelease = now - TURN_INTERVAL_MS;
+      if (!this.isHost) {
+        this.firstTurnDeadline = now + FIRST_TURN_TIMEOUT_MS;
+        this.firstTurnStartedAt = now;
+        this.onConnection?.('Oczekiwanie na pierwszą turę…');
+      }
       this.lastStartProblem = null;
     } catch (error) {
       if (this.closed) return;
@@ -732,8 +756,8 @@ export class OnlineClient {
 
   applyControl(control) {
     if (!this.loaded || !control || control.revision <= (this.control?.revision ?? -1)) return;
+    if (this.control) this.nextRelease = performance.now();
     this.control = control;
-    this.nextRelease = performance.now();
     this.onControl(control);
   }
 
@@ -741,7 +765,7 @@ export class OnlineClient {
     try {
       if (!this.loaded || this.closed || this.finished || this.localEliminated ||
           this.pendingIntents.length >= MAX_PENDING_INTENTS || !validInput(type, payload)) return false;
-      this.pendingIntents.push({ id: crypto.randomUUID(), type, payload });
+      this.pendingIntents.push({ id: browserUuid(), type, payload });
       if (type === 'attack' && payload.action === 'launch') {
         // Wyślij rozkaz przed zamknięciem najbliższej tury, także przy ustawieniu suwaka na 100%.
         queueMicrotask(() => { void this.flushIntents(performance.now()); });
@@ -817,14 +841,21 @@ export class OnlineClient {
 
   beginRecovery(mode) {
     if (this.closed || !this.loaded || (this.recovery && (this.recovery.mode === mode || this.recovery.mode === 'snapshot'))) return;
-    this.recovery = { mode, tick: Math.min(this.tick, this.liveTick) };
-    this.onConnection?.('Synchronizowanie z Hostem…');
+    this.recovery = { mode, tick: this.tick, startedAt: this.firstTurnStartedAt ?? performance.now() };
+    this.nextRecoveryRequest = 0;
+    this.onConnection?.(mode === 'snapshot' ? 'Rozjazd stanu — pobieram stan Hosta…' : 'Pobieram brakujące tury…');
     void this.serviceRecovery(performance.now());
   }
 
   async serviceRecovery(now) {
     const recovery = this.recovery;
     if (!recovery || this.closed) return;
+    if (now - recovery.startedAt >= SYNC_DETAIL_TIMEOUT_MS && !recovery.reported) {
+      recovery.reported = true;
+      this.onConnection?.(recovery.mode === 'snapshot' ? 'Rozjazd stanu — ponawiam pobieranie.' :
+        'Ponowne łączenie z Hostem… (brak tur)', true);
+    }
+    if (recovery.mode === 'snapshot' && this.downloadingSnapshot) return;
     if (now >= (this.nextRecoveryRequest ?? 0)) {
       this.nextRecoveryRequest = now + RESYNC_COOLDOWN_MS;
       try {
@@ -834,6 +865,7 @@ export class OnlineClient {
           }, 'fw_online_recovery');
           if (!this.closed && this.recovery === recovery && recovery.mode === 'turns') {
             for (const turn of data?.frames ?? []) this.receiveTurn(turn, true);
+            void this.sync();
           }
         }
       } catch (error) {
@@ -851,8 +883,21 @@ export class OnlineClient {
       const { matchId, seed, mapId, players } = this.manifest;
       const body = { matchId, seed, mapId, playerCount: players.length, tick: this.tick,
         turn: this.turnNumber, stateHash, initialHash: this.initialHash, codec: 'gzip' };
-      body.data = await compressRecovery(snapshot);
-      if (!this.closed) await this.request('store_snapshot', body, 'fw_online_recovery');
+      const data = compressRecovery(snapshot);
+      const totalChunks = Math.ceil(data.length / SNAPSHOT_CHUNK_SIZE);
+      const transferId = browserUuid();
+      const upload = { matchId, transferId, totalChunks };
+      const opened = await this.request('begin', { ...upload, meta: body }, RECOVERY_RPC);
+      if (!opened?.accepted) return;
+      for (let start = 0; start < totalChunks && !this.closed; start += SNAPSHOT_PARALLEL_PARTS) {
+        const batch = [];
+        for (let chunkIdx = start; chunkIdx < Math.min(totalChunks, start + SNAPSHOT_PARALLEL_PARTS); chunkIdx += 1) {
+          const part = data.slice(chunkIdx * SNAPSHOT_CHUNK_SIZE, (chunkIdx + 1) * SNAPSHOT_CHUNK_SIZE);
+          batch.push(this.request('store_part', { ...upload, chunkIdx, data: part }, RECOVERY_RPC));
+        }
+        const accepted = await Promise.all(batch);
+        if (!accepted.every((result) => result?.accepted)) throw new Error('Serwer nie zapisał części stanu Hosta.');
+      }
     } catch (error) {
       console.warn('Nie udało się wysłać stanu Hosta.', error);
     } finally {
@@ -868,13 +913,30 @@ export class OnlineClient {
     this.nextSnapshotPoll = now + SNAPSHOT_POLL_MS;
     try {
       const { matchId, seed, mapId, players } = this.manifest;
-      const data = await this.request('sync_snapshot', { matchId }, 'fw_online_recovery');
+      const data = await this.request('meta', { matchId }, RECOVERY_RPC);
       if (this.closed || this.recovery !== recovery || !data || data.matchId !== matchId ||
           data.seed !== seed || data.mapId !== mapId || data.playerCount !== players.length ||
           !Number.isSafeInteger(data.tick) || data.tick < recovery.tick ||
           !Number.isSafeInteger(data.turn) || data.turn < 0 || data.codec !== 'gzip' ||
           !HEX_HASH.test(data.stateHash ?? '') || !HEX_HASH.test(data.initialHash ?? '')) return;
-      const snapshot = await decompressRecovery(data.data);
+      if (!Number.isSafeInteger(data.totalChunks) || data.totalChunks < 1 || data.totalChunks > MAX_SNAPSHOT_CHUNKS ||
+          typeof data.transferId !== 'string') return;
+      this.downloadingSnapshot = true;
+      const parts = [];
+      for (let start = 0; start < data.totalChunks; start += SNAPSHOT_PARALLEL_PARTS) {
+        if (this.closed || this.recovery !== recovery) return;
+        const batch = [];
+        for (let chunkIdx = start; chunkIdx < Math.min(data.totalChunks, start + SNAPSHOT_PARALLEL_PARTS); chunkIdx += 1) {
+          batch.push(this.request('read_part', { matchId, transferId: data.transferId, chunkIdx }, RECOVERY_RPC));
+        }
+        const replies = await Promise.all(batch);
+        for (const [offset, part] of replies.entries()) {
+          if (part?.transferId !== data.transferId || part.chunkIdx !== start + offset || part.totalChunks !== data.totalChunks ||
+              typeof part.data !== 'string' || !part.data.length || part.data.length > SNAPSHOT_CHUNK_SIZE) return;
+          parts.push(part.data);
+        }
+      }
+      const snapshot = decompressRecovery(parts.join(''));
       if (this.closed || this.recovery !== recovery) return;
       this.onRestoreSnapshot(snapshot, data, this.localPlayerId);
       this.tick = data.tick;
@@ -893,11 +955,13 @@ export class OnlineClient {
       console.warn('Odtwarzanie stanu Hosta zostanie ponowione.', error);
     } finally {
       this.loadingRecovery = false;
+      this.downloadingSnapshot = false;
     }
   }
 
   finishRecovery() {
     this.recovery = null;
+    this.firstTurnDeadline = this.firstTurnStartedAt = null;
     this.onConnection?.('');
     this.onProblem?.('Zsynchronizowano z Hostem');
   }
@@ -907,6 +971,9 @@ export class OnlineClient {
       if (this.closed || this.finished || !this.loaded) return false;
       const now = performance.now();
       void this.flushIntents(now);
+      if (!this.isHost && this.firstTurnDeadline && now >= this.firstTurnDeadline && !this.frames.has(this.tick) && !this.control?.paused) {
+        this.beginRecovery('turns');
+      }
       if (this.recovery) void this.serviceRecovery(now);
       if (this.recovery?.mode === 'snapshot') return false;
       let advanced = false;
@@ -931,7 +998,7 @@ export class OnlineClient {
             return advanced;
           }
           if (live && this.tick % HASH_CHECK_INTERVAL === 0) {
-            const hash = sim.getOnlineStateHash();
+            const hash = sim.getOnlineStateHash(this.turnNumber);
             this.compareHash(this.localPlayerId, this.tick, hash);
             this.request('hash', { matchId: this.manifest.matchId, tick: this.tick, hash }, 'fw_online_broadcast')
               .catch(() => {}); // Hash można porównać w następnym wspólnym punkcie kontrolnym.
@@ -941,6 +1008,10 @@ export class OnlineClient {
         }
         advanced = true;
         if (this.recovery?.mode === 'turns') this.finishRecovery();
+        else if (this.firstTurnDeadline) {
+          this.firstTurnDeadline = this.firstTurnStartedAt = null;
+          this.onConnection?.('');
+        }
       }
       if (!this.localEliminated && sim.isPlayerEliminated(this.localPlayerId)) {
         this.localEliminated = true;
@@ -1019,7 +1090,7 @@ export class OnlineClient {
     clearTimeout(this.connectTimer);
     clearTimeout(this.reconnectTimer);
     clearInterval(this.pingTimer);
-    this.socket?.close();
+    try { this.socket?.close(); } catch { /* Kanał może już być zamknięty. */ }
     this.socket = null;
   }
 }

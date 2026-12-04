@@ -1,3 +1,4 @@
+import { browserUuid, timeoutSignal } from './browserCompat.js';
 import { ONLINE_LANDING_SECONDS, validateOnlineLanding } from './onlineLanding.js';
 import { pickAutoPlayerColor } from './aiConfig.js';
 import { subscribeToOnlinePresence } from './onlinePresence.js';
@@ -2299,7 +2300,7 @@ class FloatWarsApp {
       }
       const deadline = performance.now() + RECONNECT_TIMEOUT_MS;
       do {
-        const result = await this.saveManager.joinLobby(room.code, AbortSignal.timeout(4000));
+        const result = await this.saveManager.joinLobby(room.code, timeoutSignal(4000));
         if (this.state !== 'menu') return;
         if (result.ok && (!room.matchId || result.data.settings?.matchId === room.matchId)) {
           this.enterLobby({
@@ -2312,7 +2313,7 @@ class FloatWarsApp {
         if (!result.temporary) break;
         await new Promise((resolve) => setTimeout(resolve, 600));
       } while (this.state === 'menu' && performance.now() < deadline);
-      sessionStorage.removeItem(ONLINE_ROOM_SESSION_KEY);
+      try { sessionStorage.removeItem(ONLINE_ROOM_SESSION_KEY); } catch { /* Pamięć sesji jest niedostępna. */ }
       this.showOnlineProblem('Nie udało się wrócić do pokoju online.');
     } catch (error) {
       console.warn('Nie udało się odczytać poprzedniego pokoju.', error);
@@ -2358,16 +2359,18 @@ class FloatWarsApp {
         onVersionMismatch: () => { if (this.online === room) this.showOnlineVersionMismatch(); },
         onSnapshot: () => ({
           snapshot: this.simulation.exportOnlineRecovery(),
-          stateHash: this.simulation.getOnlineStateHash(),
+          stateHash: this.simulation.getOnlineStateHash(room.turnNumber),
         }),
         onRestoreSnapshot: (snapshot, meta, playerId) => this.restoreOnlineSnapshot(room, snapshot, meta, playerId),
         onProblem: (message) => { if (this.online === room) this.showOnlineProblem(message); },
-        onConnection: (message) => {
-          const label = document.getElementById('online-connection-status');
-          if (this.online === room && label) {
-            label.hidden = !message;
-            label.textContent = message;
-          }
+        onConnection: (message, canRetry = false) => {
+          if (this.online !== room) return;
+          const status = document.getElementById('online-connection-status');
+          const label = document.getElementById('online-connection-message');
+          const retry = document.getElementById('online-sync-retry');
+          if (status) status.hidden = !message;
+          if (label) label.textContent = message;
+          if (retry) retry.hidden = !canRetry;
         },
         onExit: (message) => {
           if (this.online !== room) return;
@@ -2423,7 +2426,10 @@ class FloatWarsApp {
       room.profileNames = new Map(data.filter(({ username }) => typeof username === 'string').map(({ id, username }) => [id, username]));
       room.profileFlagsKey = key;
       if (this.state === 'lobby') this.renderLobbyState();
-      if (this.onlineMatch) this.applyVisualProfileFlags(room);
+      if (this.onlineMatch) {
+        this.applyVisualProfileFlags(room);
+        this.needsRender = true;
+      }
     } catch (error) {
       console.warn('Nie udało się wczytać flag pokoju.', error);
     } finally {
@@ -2434,7 +2440,7 @@ class FloatWarsApp {
   startOnlinePresence() {
     if (!isCloudConfigured()) return;
     try {
-      this.presenceSessionId = crypto.randomUUID();
+      this.presenceSessionId = browserUuid();
       this.stopOnlinePresence = subscribeToOnlinePresence({
         sessionId: this.presenceSessionId,
         getProfile: () => {
@@ -2620,7 +2626,7 @@ class FloatWarsApp {
     if (this.online !== room || !this.onlineMatch) throw new Error('Zamknięto mecz przed synchronizacją.');
     const restored = this.simulation.restoreOnlineRecovery(snapshot, playerId);
     if (restored.seed !== meta.seed || restored.onlinePlayerCount !== meta.playerCount ||
-        restored.simTickCount !== meta.tick || restored.getOnlineStateHash() !== meta.stateHash) {
+        restored.simTickCount !== meta.tick || restored.getOnlineStateHash(meta.turn) !== meta.stateHash) {
       throw new Error('Stan Hosta nie przeszedł sprawdzania spójności.');
     }
     const grid = restored.mapData.grid;
@@ -2635,6 +2641,7 @@ class FloatWarsApp {
     try {
       this.renderer.clearTerritoryLayer();
       this.renderer.clearRailwaysLayer();
+      this.applyVisualProfileFlags(room);
       if (!room.localEliminated && !restored.onlineFinished) {
         this.hud.setSpectating(false);
         this.hud.hideEndgameModal();
@@ -2670,16 +2677,14 @@ class FloatWarsApp {
       if (resume && roster.some((player) => !player)) {
         return this.showOnlineProblem('Poczekaj na wszystkich zapisanych graczy w pokoju.');
       }
-      const profilePhotoSnapshot = !resume;
       const players = roster.map(({ id, username, nick }) => {
         const name = room.profileNames?.get(id) ?? username ?? nick;
-        const flag = normalizePlayerFlag(room.profileFlags?.get(id));
-        return { id, clientId: id, username: name, nick: name, flag: flag?.image ? null : flag };
+        return { id, clientId: id, username: name, nick: name };
       });
       const { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled } = lobby.settings;
       const config = { botCount, nationCount, difficulty, gameSpeed, seasonsEnabled };
       const started = room.start({
-        matchId: crypto.randomUUID(),
+        matchId: browserUuid(),
         hostClientId: room.hostClientId,
         appVersion: APP_VERSION,
         rulesVersion: ONLINE_RULES_VERSION,
@@ -2691,7 +2696,6 @@ class FloatWarsApp {
         config,
         settings: config,
         players,
-        ...(profilePhotoSnapshot && { profilePhotoSnapshot }),
         ...(resume ? { saveId: resume.saveId, tick: resume.tick } : {}),
       });
       this.renderLobbyReadiness(lobby);
@@ -2822,7 +2826,7 @@ class FloatWarsApp {
     if (manifest.saveId) {
       const deadline = performance.now() + RECONNECT_TIMEOUT_MS;
       do {
-        checkpoint = await this.saveManager.getSavedLobbyCheckpoint(room.code, AbortSignal.timeout(4000));
+        checkpoint = await this.saveManager.getSavedLobbyCheckpoint(room.code, timeoutSignal(4000));
         if (!checkpoint.temporary || room.closed) break;
         await new Promise((resolve) => setTimeout(resolve, 600));
       } while (!room.closed && performance.now() < deadline);
@@ -2863,6 +2867,7 @@ class FloatWarsApp {
       }, localId);
     }
     const hash = this.simulation.getOnlineStateHash();
+    void this.syncRoomFlags(room);
     try {
       const player = this.simulation.getPlayerFaction();
       const at = player && this.simulation.getFactionLabelPosition(player);
@@ -5091,11 +5096,14 @@ class FloatWarsApp {
       this.canvas.classList.remove('is-dragging');
     });
 
+    const resumeOnlineConnection = () => this.online?.resumeConnection();
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        this.camera.clearKeys();
-      }
+      if (document.hidden) this.camera.clearKeys();
+      else resumeOnlineConnection();
     });
+    window.addEventListener('pageshow', resumeOnlineConnection);
+    window.addEventListener('online', resumeOnlineConnection);
+    document.getElementById('online-sync-retry')?.addEventListener('click', () => this.online?.resumeConnection({ manual: true }));
   }
 
   updatePointerHover() {

@@ -97,8 +97,6 @@ class LobbyBackend:
         elif name == "fw_lobby_flags":
             result = [dict(id=p["id"], username=self.nicks[p["id"]], flag=self.flags.get(p["id"]))
                       for p in self.room["players"]]
-        elif name == "fw_match_photo_flags":
-            result = self.match_photos
         elif name == "fw_host_lobby":
             assert user == HOST
             if self.room is None:
@@ -131,7 +129,7 @@ class LobbyBackend:
                 ready.remove(user)
             self.lobby_changed()
             result = self.room
-        elif name in ("fw_online_session", "fw_intent_turns"):
+        elif name in ("fw_online_session", "fw_intent_turns", "fw_online_recovery"):
             result = self.online_request(user, body["p_kind"], body["p_body"])
         route.fulfill(status=200, json=result, headers=CORS)
 
@@ -148,12 +146,9 @@ class LobbyBackend:
             assert [(p["id"], p["clientId"]) for p in body["players"]] == [(p, p) for p in roster]
             self.room["status"] = "running"
             self.manifest = body
-            self.match_photos = {id: self.flags[id] for id in roster if "image" in (self.flags.get(id) or {})}
-            for p in self.manifest["players"]:
-                p["nick"] = p["username"] = self.nicks[p["id"]]
-                p["flag"] = None if p["id"] in self.match_photos else self.flags.get(p["id"])
-            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 197
-            assert body["appVersion"] == "Beta 1.9.6" and body["config"] == body["settings"]
+            assert all("flag" not in p for p in body["players"])
+            assert body["landing"] and body["rulesVersion"] == 18 and body["simulationVersion"] == 198
+            assert body["appVersion"] == "Beta 1.9.7" and body["config"] == body["settings"]
             assert body["turnProtocol"] == 1
             self.landing = dict(loaded={}, picks={}, closed=False, endsAt=None)
             # Brak match_start sprawdza odzyskanie manifestu z pollingu.
@@ -258,9 +253,10 @@ class LobbyBackend:
         socket.on_message(receive)
 
 
-def new_client(browser, backend, user, errors, path=""):
-    context = browser.new_context(viewport={"width": 360, "height": 844}, ignore_https_errors=True)
-    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.6')")
+def new_client(browser, backend, user, errors, path="", **device):
+    options = {"viewport": {"width": 360, "height": 844}, "ignore_https_errors": True, **device}
+    context = browser.new_context(**options)
+    context.add_init_script("localStorage.setItem('floatwars.news.seenVersion','Beta 1.9.7')")
     nick = backend.nicks.get(user, "Gość483")
     context.add_init_script(f"localStorage.setItem('floatwars.player.nick', {json.dumps(nick)})")
     context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
@@ -627,8 +623,8 @@ def test_six_players_and_reconnect(browser):
             const a = simulation.factions.get(1);
             const b = simulation.factions.get(2);
             return a.name === 'Łucja Gość' && b.name === 'Gracz testowy 2' &&
-                a.flag.image === guest && b.flag.image === player &&
-                Boolean(renderer.getPhotoFlag(a.flag.image)) && Boolean(renderer.getPhotoFlag(b.flag.image));
+                renderer.playerFlagOverrides.get(1)?.image === guest && renderer.playerFlagOverrides.get(2)?.image === player &&
+                Boolean(renderer.getPhotoFlag(guest)) && Boolean(renderer.getPhotoFlag(player));
         }""", [guest_image, signed_image])
     assert len({page.evaluate("window.turnProof.hash") for page in pages}) == 1
     assert backend.room_joins[late_id] >= 2

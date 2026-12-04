@@ -1,3 +1,4 @@
+import { timeoutSignal } from './browserCompat.js';
 import { locateMapCapitals, PALETTE, TERRAIN } from './mapsConfig.js';
 import {
   classifyTerrainGrid,
@@ -16,7 +17,7 @@ const ATLAS_SOURCES = [
 /**
  * Silnik rasteryzacji map FloatWars:
  * - Wczytuje geometrię world-atlas z aplikacji, z zapasowym źródłem CDN i generatorem offline.
- * - Rysuje kontynenty na ukrytym canvasie w granicach (lat/lon) wybranej strefy.
+ * - Rasteryzuje kontynenty metodą skanowania wierszy w granicach (lat/lon) wybranej strefy.
  * - Rasteryzuje wynik do tablicy Uint8Array (0=woda, 1=ląd, 2=wybrzeże, 3=wyżyny).
  * - Generuje ostry bufor ImageData do błyskawicznego renderowania bez wygładzania.
  */
@@ -51,7 +52,7 @@ export class MapEngine {
   }
 
   async fetchAtlas(url, timeoutMs) {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const response = await fetch(url, { signal: timeoutSignal(timeoutMs) });
     if (!response.ok) throw new Error('Atlas jest niedostępny.');
     const polygons = decodeTopoJsonLand(await response.json());
     if (!polygons.length) throw new Error('Atlas nie zawiera kontynentów.');
@@ -111,63 +112,62 @@ export class MapEngine {
     return builtMap;
   }
 
-  /**
-   * Rysuje wielokąty geograficzne na ukrytym canvasie i zamienia je na binarną maskę lądu.
-   */
+  /** Nakłada maski wielokątów regułą parzystości, próbkując środek każdego kafelka. */
   rasterizeLandMask(mapConfig, polygons = this.landPolygons ?? []) {
     const { width, height } = mapConfig;
-    const offscreen = document.createElement('canvas');
-    offscreen.width = width;
-    offscreen.height = height;
+    const mask = new Uint8Array(width * height);
+    const scale = 256;
+    const half = scale / 2;
 
-    const ctx = offscreen.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      return new Uint8Array(width * height);
-    }
-
-    ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = '#ffffff';
-    ctx.imageSmoothingEnabled = false;
-
-    for (let p = 0; p < polygons.length; p += 1) {
-      const rings = polygons[p];
-      ctx.beginPath();
-
-      for (let r = 0; r < rings.length; r += 1) {
-        const ring = rings[r];
-        if (ring.length < 3) continue;
-
-        let prevLon = ring[0][0];
-        const first = projectLatLonToGrid(ring[0][1], ring[0][0], mapConfig);
-        ctx.moveTo(first.x, first.y);
-
-        for (let i = 1; i < ring.length; i += 1) {
-          const lon = ring[i][0];
-          const lat = ring[i][1];
-          const pt = projectLatLonToGrid(lat, lon, mapConfig);
-
-          // Unikaj poziomych artefaktów przy przekraczaniu antypołudnika (±180°)
-          if (Math.abs(lon - prevLon) > 180) {
-            ctx.moveTo(pt.x, pt.y);
-          } else {
-            ctx.lineTo(pt.x, pt.y);
+    for (const polygon of polygons) {
+      const rows = new Map();
+      for (const ring of polygon) {
+        let path = [];
+        const paths = [path];
+        let previousLongitude;
+        for (const [longitude, latitude] of ring) {
+          if (previousLongitude !== undefined && Math.abs(longitude - previousLongitude) > 180) {
+            path = [];
+            paths.push(path);
           }
-          prevLon = lon;
+          previousLongitude = longitude;
+          const point = projectLatLonToGrid(latitude, longitude, mapConfig);
+          path.push([Math.round(point.x * scale), Math.round(point.y * scale)]);
         }
-        ctx.closePath();
+        // Pierścień jest cykliczny, więc odcinki z jego początku i końca łączą się.
+        if (paths.length > 1 && Math.abs(ring[0][0] - previousLongitude) <= 180) {
+          paths[0] = paths.pop().concat(paths[0]);
+        }
+        for (const points of paths) {
+          if (points.length < 3) continue;
+          for (let i = 0; i < points.length; i += 1) {
+            let [x0, y0] = points[i];
+            let [x1, y1] = points[(i + 1) % points.length];
+            if (y0 === y1) continue;
+            if (y0 > y1) {
+              [x0, x1] = [x1, x0];
+              [y0, y1] = [y1, y0];
+            }
+            const dy = y1 - y0;
+            const first = Math.max(0, Math.ceil((y0 - half) / scale));
+            const end = Math.min(height, Math.ceil((y1 - half) / scale));
+            for (let y = first; y < end; y += 1) {
+              const numerator = (x0 - half) * dy + (y * scale + half - y0) * (x1 - x0);
+              const x = Math.ceil(numerator / (dy * scale));
+              let cuts = rows.get(y);
+              if (!cuts) rows.set(y, (cuts = []));
+              cuts.push(Math.max(0, Math.min(width, x)));
+            }
+          }
+        }
       }
-
-      ctx.fill('evenodd');
+      for (const [y, cuts] of rows) {
+        cuts.sort((a, b) => a - b);
+        const row = y * width;
+        for (let i = 1; i < cuts.length; i += 2) mask.fill(1, row + cuts[i - 1], row + cuts[i]);
+      }
     }
-
-    const imgData = ctx.getImageData(0, 0, width, height).data;
-    const landMask = new Uint8Array(width * height);
-
-    for (let i = 0; i < width * height; i += 1) {
-      landMask[i] = imgData[i * 4 + 3] >= 120 ? 1 : 0;
-    }
-
-    return landMask;
+    return mask;
   }
 
   /**

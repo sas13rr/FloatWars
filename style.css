@@ -5471,3 +5471,9 @@ body.admin-page {
   color: #b7dbf7;
   font-size: .72rem;
 }
+
+#online-sync-retry:not([hidden]) {
+  margin-left: .4rem;
+  pointer-events: auto;
+  white-space: normal;
+}

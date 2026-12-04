@@ -613,7 +613,9 @@ export function selectNationCapitals(capitals, nationCount) {
   const sorted = [...capitals].sort((a, b) => {
     const tierDiff = (a.tier || 3) - (b.tier || 3);
     if (tierDiff !== 0) return tierDiff;
-    return String(a.id).localeCompare(String(b.id));
+    const x = String(a.id);
+    const y = String(b.id);
+    return x < y ? -1 : x > y ? 1 : 0;
   });
 
   return sorted.slice(0, Math.min(limit, sorted.length));

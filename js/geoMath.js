@@ -209,6 +209,13 @@ export function decodeTopoJsonLand(topology) {
   return polygons;
 }
 
+// Szerokości pasm obejmują zakres [−π/2, π/2]. Stały szereg omija różnice implementacji Math.cos.
+function latitudeCosine(angle) {
+  const x = angle * angle;
+  return 1 + x * (-1 / 2 + x * (1 / 24 + x * (-1 / 720 + x * (1 / 40320 +
+    x * (-1 / 3628800 + x * (1 / 479001600 + x * (-1 / 87178291200 + x / 20922789888000)))))));
+}
+
 function rasterizeMountainRanges(grid, width, height, mapConfig, relief) {
   const { minLon, maxLon, minLat, maxLat } = mapConfig.bounds;
   const pxPerLonDegree = width / (maxLon - minLon);
@@ -223,7 +230,7 @@ function rasterizeMountainRanges(grid, width, height, mapConfig, relief) {
       const from = projectLatLonToGrid(fromLat, fromLon, mapConfig);
       const to = projectLatLonToGrid(toLat, toLon, mapConfig);
       const meanLatitude = ((fromLat + toLat) / 2) * (Math.PI / 180);
-      const kmPerLonDegree = KM_PER_LATITUDE_DEGREE * Math.cos(meanLatitude);
+      const kmPerLonDegree = KM_PER_LATITUDE_DEGREE * latitudeCosine(meanLatitude);
       const radiusX = (radiusKm / kmPerLonDegree) * pxPerLonDegree;
 
       const marginX = radiusX * MOUNTAIN_MAX_EDGE;

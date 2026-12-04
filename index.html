@@ -57,7 +57,7 @@
             <h1 class="brand-title topbar-title">FloatWars</h1>
             <button id="btn-open-release-news" type="button" class="release-news-pill" aria-haspopup="dialog" aria-controls="release-news-modal">
               <span aria-hidden="true">📰</span>
-              <span><span data-news-version>Beta 1.9.6</span> • Newsy</span>
+              <span><span data-news-version>Beta 1.9.7</span> • Newsy</span>
               <span id="release-news-unread" class="changelog-unread" aria-hidden="true" hidden></span>
             </button>
           </div>
@@ -1369,10 +1369,11 @@
 
       <dialog id="release-news-modal" class="escape-modal-panel release-news-modal" aria-labelledby="release-news-title">
         <div class="release-news-header">
-          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.6</span>
-          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.6</span> — Co nowego?</h2>
+          <span class="release-news-version" data-news-version aria-hidden="true">Beta 1.9.7</span>
+          <h2 id="release-news-title" class="escape-modal-title">FloatWars <span data-news-version>Beta 1.9.7</span> — Co nowego?</h2>
         </div>
         <ul class="release-news-list">
+          <li><span class="release-news-icon" aria-hidden="true">🌐</span><div><strong>Poprawka gry między Androidem, iPhone’em i PC</strong><span>Gra szybciej odzyskuje pierwsze tury i wznawia połączenie po wybudzeniu karty.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🧭</span><div><strong>Widok taktyczny i patrole</strong><span>Przy oddaleniu zobaczysz ikony budynków, a na mapie pojawią się patrole okrętów, reakcje graczy, czaszka Zdrajcy i domykane kieszenie.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">☢</span><div><strong>Celowanie rakietami i szybszy start</strong><span>PPM lub przytrzymanie otwiera rozkazy. Przed strzałem widać zasięg skażenia. Gracze startują z 2,5K wojska, a podboje i złoża dają więcej złota.</span></div></li>
           <li><span class="release-news-icon" aria-hidden="true">🛠</span><div><strong>Budynki i ulepszenia w osobnych zakładkach</strong><span>Gospodarstwo jest obok Miasta, a żołnierze graczy odnawiają się o 18% szybciej niż AI na poziomie Normalnym.</span></div></li>
@@ -1391,7 +1392,10 @@
         </form>
       </dialog>
 
-      <output id="online-connection-status" class="online-connection-status" role="status" hidden></output>
+      <div id="online-connection-status" class="online-connection-status" hidden>
+        <span id="online-connection-message" role="status"></span>
+        <button id="online-sync-retry" type="button" class="dip-qc-btn" hidden>Odnów synchronizację</button>
+      </div>
 
       <dialog id="online-version-dialog" class="escape-modal-panel online-vote-dialog" aria-labelledby="online-version-title">
         <h2 id="online-version-title" class="escape-modal-title">Masz starą wersję gry — odśwież stronę</h2>

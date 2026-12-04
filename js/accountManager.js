@@ -1,3 +1,4 @@
+import { browserUuid, timeoutSignal } from './browserCompat.js';
 import { normalizeNickname, NICKNAME_RULE } from './playerNickname.js';
 import { normalizePlayerFlag } from './playerFlag.js';
 import {
@@ -229,8 +230,8 @@ export class AccountManager {
 
   getLobbyGuestSession() {
     try {
-      return JSON.parse(sessionStorage.getItem(`floatwars.lobby.guest:${this.supabaseUrl}`) ?? 'null');
-    } catch { return null; }
+      return JSON.parse(sessionStorage.getItem(`floatwars.lobby.guest:${this.supabaseUrl}`) ?? 'null') ?? this.memoryLobbyGuest ?? null;
+    } catch { return this.memoryLobbyGuest ?? null; }
   }
 
   getLobbyClientId() {
@@ -238,7 +239,10 @@ export class AccountManager {
   }
 
   storeLobbyGuestSession(session) {
-    sessionStorage.setItem(`floatwars.lobby.guest:${this.supabaseUrl}`, JSON.stringify(session));
+    this.memoryLobbyGuest = session;
+    try {
+      sessionStorage.setItem(`floatwars.lobby.guest:${this.supabaseUrl}`, JSON.stringify(session));
+    } catch { /* Sesja nadal działa w pamięci bieżącej karty. */ }
   }
 
   async getLobbySession() {
@@ -262,10 +266,10 @@ export class AccountManager {
     this.registeringLobbyGuest ??= (async () => {
       let session = await this.getLobbySession();
       if (!session) {
-        const login = crypto.randomUUID();
+        const login = browserUuid();
         const { ok, data } = await this.authRequest('/auth/v1/signup', {
           email: `${login}@guest.floatwars.example`,
-          password: crypto.randomUUID(),
+          password: browserUuid(),
         });
         session = ok ? this.toCloudSession(data, login) : null;
         if (!session) return false;
@@ -364,7 +368,7 @@ export class AccountManager {
     try {
       const session = await this.getCloudSession();
       if (!session || session.userId !== expectedUser) return { ok: false, error: 'Zaloguj się ponownie.' };
-      const { ok, data } = await this.authRequest(`/rest/v1/rpc/${name}`, body, session.accessToken, AbortSignal.timeout(4000));
+      const { ok, data } = await this.authRequest(`/rest/v1/rpc/${name}`, body, session.accessToken, timeoutSignal(4000));
       if (this.session?.userId !== expectedUser) return { ok: false, error: 'Sesja konta się zmieniła.' };
       if (ok) return { ok: true, data };
       const messages = {
